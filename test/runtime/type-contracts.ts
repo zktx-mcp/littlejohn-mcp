@@ -85,7 +85,7 @@ type _RuntimeApplicationContextKeys = Assert<Equal<
 >>;
 type _ChainContextKeys = Assert<Equal<
   keyof ChainOwnerApplicationContext<TestActiveWallet>,
-  "routes" | "signal" | "startupResources" | "supportManifest" | "walletConnection" | "activeWallet" | "chain"
+  "routes" | "signal" | "startupResources" | "supportManifest" | "walletConnection" | "activeWallet" | "chain" | "additionalChains"
 >>;
 type _ChainActiveWallet = Assert<Equal<
   ChainOwnerApplicationContext<TestActiveWallet>["activeWallet"],
@@ -95,7 +95,7 @@ type _InterfaceContextKeys = Assert<Equal<
   keyof InterfaceOwnerApplicationContext,
   "routes" | "signal" | "startupResources" | "supportManifest" | "walletConnection" | "walletOperations" |
   "chainReads" | "uniswapV2Quote" | "tokenInspection" | "tokenCatalogQueries" | "tokenCatalogManagement" |
-  "accountAssets" | "tradeHistory" | "exchange" | "signing" | "activity" | "reviewPresentations" | "uniswapV4Pools" |
+  "accountAssets" | "tradeHistory" | "exchange" | "signing" | "activity" | "reviewPresentations" | "admitReviewDiscard" | "uniswapV4Pools" |
   "cardStore" | "snapshots" | "clock" | "prices"
 >>;
 type _InterfaceWalletOperations = Assert<Equal<
@@ -128,7 +128,7 @@ type _ChainPortConfiguration = Assert<Equal<
   ChainOwnerBootstrapPort["configuration"],
   RuntimeRpcConfiguration
 >>;
-type _RuntimeConfigurationKeys = Assert<Equal<keyof RuntimeConfiguration, "chain" | "rpc" | "wallet">>;
+type _RuntimeConfigurationKeys = Assert<Equal<keyof RuntimeConfiguration, "chain" | "rpc" | "ethereumRpc" | "wallet">>;
 type _RuntimeChainConfigurationKeys = Assert<Equal<keyof RuntimeChainConfiguration, "chainId">>;
 type _RuntimeRpcConfigurationKeys = Assert<Equal<keyof RuntimeRpcConfiguration, "chain" | "endpoint">>;
 type _OwnerOnlyStateFileLeaseSizeInput = Assert<Equal<
@@ -155,7 +155,7 @@ type _WalletConnectedObservationKeys = Assert<Equal<keyof Extract<WalletConnecti
   "status" | "connectionId" | "expiresAt" | "namespaces">>;
 type _ChainReadKeys = Assert<Equal<
   keyof ChainReadCapabilityPort,
-  "accountBalance" | "addressInspect" | "chainStatus" | "transactionInspect"
+  "accountBalance" | "addressInspect" | "chainStatus" | "transactionInspect" | "additionalReads"
 >>;
 type _WalletHandoffKeys = Assert<Equal<
   keyof WalletOwnerHandoff<TestActiveWallet>,
@@ -168,7 +168,7 @@ type _WalletHandoffActiveWallet = Assert<Equal<
 type _ChainHandoffKeys = Assert<Equal<
   keyof ChainOwnerHandoff,
   "supportManifest" | "addressTargets" | "invocations" | "chainReads" | "tokenInspection" | "tokenAdditionReads" |
-  "officialAssetReads" | "accountAssetReads" | "currentBlockReads" | "protocolReads" | "transactions"
+  "officialAssetReads" | "accountAssetReads" | "currentBlockReads" | "protocolReads" | "transactions" | "additionalNetworks"
 >>;
 type _RuntimeHandleKeys = Assert<Equal<
   keyof LocalRuntime,

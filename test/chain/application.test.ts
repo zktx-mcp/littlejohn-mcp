@@ -932,7 +932,7 @@ describe("chain owner application", () => {
 
     const pending = application.tokenAdditionReads.inspectAndVerifyOfficial({
       asset: { kind: "erc20", chainId: configuredChainId, address: tokenAddress },
-      officialMember: { assetUid, contractAddress: tokenAddress },
+      officialMember: { status: "active", assetUid, contractAddress: tokenAddress },
       block: null,
     }, new AbortController().signal);
     await inspectionCodeStarted;

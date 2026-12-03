@@ -2379,7 +2379,7 @@ export const verifyPackagedIntegration = async (prepared) => {
       stockTokenAddress: fakeRpc.stockTokenTradeHistory.tokenAddress,
     }), "Packaged V4 pool candidates");
     if (pools.data?.stockTokenAddress !== fakeRpc.stockTokenTradeHistory.tokenAddress ||
-        pools.data?.officialMember !== true || !Array.isArray(pools.data?.candidates) ||
+        pools.data?.assetStatus !== "active" || !Array.isArray(pools.data?.candidates) ||
         pools.data.candidates.length === 0 || pools.data.candidates.some((entry) =>
           entry.stockTokenAddress !== fakeRpc.stockTokenTradeHistory.tokenAddress)) {
       throw new TypeError("Packaged pool listing lost the admitted asset or its candidates.");

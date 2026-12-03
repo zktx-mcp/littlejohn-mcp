@@ -46,6 +46,7 @@ const createStockTokenTradeHistoryOfficialObservationClaim = (
   : {
       snapshot: data.snapshot,
       symbol: data.symbol,
+      ...(data.reason === "official_asset_not_active" ? { member: data.member } : {}),
       ...(data.reason === "official_asset_symbol_ambiguous"
         ? { candidateAssetUids: data.candidateAssetUids }
         : {}),

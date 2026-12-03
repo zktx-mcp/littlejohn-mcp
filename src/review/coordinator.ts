@@ -113,9 +113,9 @@ export class ExchangeCoordinator {
   cancel(operationId: string) {
     this.#assertOpen();
     const id = operationIdSchema.parse(operationId);
-    if (this.#dependencies.materials.read(id)?.kind !== "transaction") return Object.freeze({ operationId: id, status: "unavailable" as const });
-    this.#dependencies.materials.discard(id);
-    return Object.freeze({ operationId: id, status: "discarded" as const });
+    const material = this.#dependencies.materials.read(id);
+    const discarded = material?.kind === "transaction" && this.#dependencies.materials.discardUnprepared(material);
+    return Object.freeze({operationId: id, status: discarded ? "discarded" as const : "unavailable" as const});
   }
 
   // Only the later App-only/TTY control binding receives this method. No grant

@@ -15,6 +15,7 @@ import {
   tokenCatalogOperationKinds,
 } from "../token-catalog/state.js";
 import {
+  officialAssetStatusSchema,
   officialAssetSnapshotRevisionByteLength,
   officialAssetSourceDefinition,
 } from "../registry/official-asset-contract.js";
@@ -308,6 +309,7 @@ CREATE TABLE robinhood_asset_snapshot (
   source_uri TEXT NOT NULL CHECK (source_uri = ${sqlString(officialAssetSourceDefinition.sourceUri)}),
   source_observed_at TEXT NOT NULL CHECK (${canonicalSqlTextCheck("source_observed_at")}),
   raw_response_digest TEXT NOT NULL CHECK (${canonicalHash32SqlCheck("raw_response_digest")}),
+  refresh_failed INTEGER NOT NULL DEFAULT 0 CHECK (refresh_failed IN (0, 1)),
   member_set_digest TEXT NOT NULL CHECK (${canonicalHash32SqlCheck("member_set_digest")}),
   candidate_list_digest TEXT NOT NULL CHECK (${canonicalHash32SqlCheck("candidate_list_digest")}),
   revision TEXT NOT NULL CHECK (${canonicalOfficialAssetSnapshotRevisionSqlCheck("revision")}),
@@ -318,6 +320,7 @@ CREATE TABLE robinhood_asset (
   chain_id TEXT NOT NULL CHECK (${canonicalEvmChainIdSqlCheck("chain_id")}),
   contract_address TEXT NOT NULL CHECK (${canonicalEvmAddressSqlCheck("contract_address")}),
   asset_uid TEXT NOT NULL CHECK (${canonicalHash32SqlCheck("asset_uid")}),
+  asset_status TEXT NOT NULL CHECK (asset_status IN (${officialAssetStatusSchema.options.map(sqlString).join(", ")})),
   source_name TEXT CHECK (source_name IS NULL OR (${canonicalSqlTextCheck("source_name")} AND length(CAST(source_name AS BLOB)) <= ${tokenDisplayTextLimits.utf8Bytes})),
   source_symbol TEXT CHECK (source_symbol IS NULL OR (${canonicalSqlTextCheck("source_symbol")} AND length(CAST(source_symbol AS BLOB)) <= ${tokenDisplayTextLimits.utf8Bytes})),
   PRIMARY KEY (chain_id, contract_address),

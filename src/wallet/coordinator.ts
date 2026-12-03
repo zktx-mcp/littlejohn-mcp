@@ -444,12 +444,17 @@ export class WalletCoordinator implements WalletCoordinatorPort {
     }
   }
 
+  #connectDecision() {
+    const {additionalChains, requiredMethods, optionalMethods, requiredEvents} = this.#requirements;
+    return { ...(additionalChains && { additionalChains }), requiredMethods, optionalMethods, requiredEvents };
+  }
+
   #resolveCapturedAccount(snapshot: ActiveWalletReadSnapshot, chainId: EvmChainId, requiredMethods: readonly string[]): ResolvedWalletAccount {
     if (snapshot.connection.status !== "connected" || snapshot.sessionSource === undefined) {
       throw new WalletOperationError(snapshot.connection.status === "unknown" ? "runtime_state_unavailable" :
         snapshot.connection.status === "unresolved" ? "wallet_session_unusable" : "wallet_not_connected");
     }
-    if (chainId !== this.#requirements.chain.chainId) throw new WalletOperationError("wallet_account_unavailable");
+    if (chainId !== this.#requirements.chain.chainId && !this.#requirements.additionalChains?.includes(chainId)) throw new WalletOperationError("wallet_account_unavailable");
     const eligible = eligibleWalletAccounts(snapshot.connection.namespaces, chainId, requiredMethods);
     const preference = this.#wallet.projection.readPreference(chainId);
     const connectionId = snapshot.connection.connectionId;
@@ -466,7 +471,7 @@ export class WalletCoordinator implements WalletCoordinatorPort {
 
   async getAccountSelection(inputValue: WalletAccountSelectionInput, signal?: AbortSignal): Promise<WalletAccountSelection> {
     const input = walletAccountSelectionInputSchema.parse(inputValue);
-    if (input.chainId !== this.#requirements.chain.chainId) throw new WalletOperationError("invalid_input");
+    if (input.chainId !== this.#requirements.chain.chainId && !this.#requirements.additionalChains?.includes(input.chainId)) throw new WalletOperationError("invalid_input");
     const captured = await this.#captureActiveWallet(signal);
     this.#assertCaller(signal);
     const attribution = this.#authority.sessionAttribution;
@@ -568,11 +573,7 @@ export class WalletCoordinator implements WalletCoordinatorPort {
           createdAt,
           actionExpiresAt: addUtcMilliseconds(createdAt, walletReviewActionLifetimeMilliseconds),
           target: { chainId: this.#requirements.chain.chainId },
-          decision: {
-            requiredMethods: this.#requirements.requiredMethods,
-            optionalMethods: this.#requirements.optionalMethods,
-            requiredEvents: this.#requirements.requiredEvents,
-          },
+          decision: this.#connectDecision(),
           precondition: {
             connectionRevision: record.revision,
             connection: record.connection,
@@ -607,6 +608,13 @@ export class WalletCoordinator implements WalletCoordinatorPort {
     return this.#cancel(parseWalletOperationCancellation(input));
   }
 
+  readStoredOperation(operationId: string): WalletManagementOperation {
+    this.#assertOpen();
+    const operation = this.#wallet.operations.read(parseWalletOperationId(operationId));
+    if (operation === null) throw new WalletOperationError("wallet_operation_not_found");
+    return operation;
+  }
+
   async getPresentation(operationId: string): Promise<WalletOperationPresentation> {
     return this.#readExactOperation(operationId, true);
   }
@@ -614,15 +622,11 @@ export class WalletCoordinator implements WalletCoordinatorPort {
   #readExactOperation(operationId: string): Promise<WalletManagementOperation>;
   #readExactOperation(operationId: string, presentation: true): Promise<WalletOperationPresentation>;
   async #readExactOperation(operationId: string, presentation = false): Promise<WalletManagementOperation | WalletOperationPresentation> {
-    this.#assertOpen();
-    const id = parseWalletOperationId(operationId);
-    let operation = this.#wallet.operations.read(id);
-    if (operation === null) throw new WalletOperationError("wallet_operation_not_found");
+    let operation = this.readStoredOperation(operationId);
     if (!isWalletOperationTerminalState(operation.state)) {
       const convergence = this.#convergePublicState();
       if (convergence !== undefined) await convergence;
-      operation = this.#wallet.operations.read(id);
-      if (operation === null) throw new WalletOperationError("wallet_operation_not_found");
+      operation = this.readStoredOperation(operationId);
     }
     if (this.#productRecovery !== null || this.#cleanupRecovery !== null) this.#scheduleReconcile();
     if (presentation) {
@@ -708,11 +712,7 @@ export class WalletCoordinator implements WalletCoordinatorPort {
         evaluated.observation.proposalCount !== 0 || evaluated.sessions.length !== 0 ||
         review.target.chainId !== this.#requirements.chain.chainId ||
         canonicalJsonStringify(review.decision as unknown as CanonicalJson) !==
-          canonicalJsonStringify({
-            requiredMethods: this.#requirements.requiredMethods,
-            optionalMethods: this.#requirements.optionalMethods,
-            requiredEvents: this.#requirements.requiredEvents,
-          } as unknown as CanonicalJson)
+          canonicalJsonStringify(this.#connectDecision() as unknown as CanonicalJson)
       ) throw new WalletOperationError("state_conflict");
     } else {
       if (
@@ -890,13 +890,9 @@ export class WalletCoordinator implements WalletCoordinatorPort {
     if (
       entry.review.target.chainId !== this.#requirements.chain.chainId ||
       canonicalJsonStringify(reviewedDecision as unknown as CanonicalJson) !==
-        canonicalJsonStringify({
-          requiredMethods: this.#requirements.requiredMethods,
-          optionalMethods: this.#requirements.optionalMethods,
-          requiredEvents: this.#requirements.requiredEvents,
-        } as unknown as CanonicalJson)
+        canonicalJsonStringify(this.#connectDecision() as unknown as CanonicalJson)
     ) return {status: "unavailable"};
-    const matched = walletAccountPermissions(session.connection.namespaces, entry.review.target.chainId).some((permission) =>
+    const matched = [entry.review.target.chainId, ...(reviewedDecision.additionalChains ?? [])].flatMap(chainId => walletAccountPermissions(session.connection.namespaces, chainId)).some((permission) =>
       reviewedDecision.requiredMethods.every((method) => permission.methods.includes(method)) &&
       reviewedDecision.requiredEvents.every((event) => permission.events.includes(event)));
     return {status: matched ? "matched" : "partial", session};
@@ -1526,10 +1522,10 @@ export class WalletCoordinator implements WalletCoordinatorPort {
     catch (error) { this.#latchProjectionFailure(previous.record); throw error; }
     const sameRecovery = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right);
     const latches = [...this.#revalidationSources].sort(compareCodePointSequences);
-    const preference = observedSourceIds === null ? undefined : this.#wallet.projection.readPreference(this.#requirements.chain.chainId);
+    const preferences = observedSourceIds === null ? [] : [this.#requirements.chain.chainId, ...(this.#requirements.additionalChains ?? [])].map(chainId => this.#wallet.projection.readPreference(chainId));
     const lostPermission = observedSourceIds !== null && (
       [...this.#permissions.values()].some((entry) => !observedSourceIds.includes(entry.connectionId)) ||
-      (preference?.connectionId !== null && preference?.connectionId !== undefined && !observedSourceIds.includes(preference.connectionId)));
+      preferences.some(preference => preference.connectionId !== null && !observedSourceIds.includes(preference.connectionId)));
     const sourceChanged = sessionAttribution?.source.sourceId !== previous.sessionAttribution?.source.sourceId;
     const unchanged = !sourceChanged && !lostPermission && recoveryTransition === undefined && sameConnection(current.connection, connection) &&
       sameRecovery(current.productRecovery, this.#productRecovery) && sameRecovery(current.cleanupRecovery, this.#cleanupRecovery) &&
@@ -1563,7 +1559,7 @@ export class WalletCoordinator implements WalletCoordinatorPort {
     }
     const connection = record.connection;
     const next = new Map<string, Readonly<{connectionId: string; permission: WalletAccountPermission; expiresAt: string; revision: UnsignedDecimal}>>();
-    for (const permission of walletAccountPermissions(connection.namespaces, this.#requirements.chain.chainId)) {
+    for (const permission of [this.#requirements.chain.chainId, ...(this.#requirements.additionalChains ?? [])].flatMap(chainId => walletAccountPermissions(connection.namespaces, chainId))) {
       const key = deriveCaip10Account(permission.account);
       const previous = this.#permissions.get(key);
       const unchanged = previous !== undefined && previous.connectionId === connection.connectionId && previous.expiresAt === connection.expiresAt &&

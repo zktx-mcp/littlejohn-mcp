@@ -1,3 +1,4 @@
+import {checkPrivateDiscard} from "./private-discard-check.js";
 import {PresentationWorkBudget} from "../../../src/interfaces/presentation-work.js";
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -32,12 +33,13 @@ const setup = async (blocked = false) => {
   const createReview = vi.fn(application.exchange.start);
   const domains: CardDomains = { exchange: {...application.exchange, start: createReview}, signing: application.signing,
     wallet: { prepareReview: unexpected, getReviewSource: () => {throw new Error("Unexpected Wallet source");}, discardPreparedReview: () => {},
-      getAccountSelection: unexpected, selectAccount: unexpected, review: unexpected, decide: unexpected, get: unexpected, getPresentation: unexpected, cancel: unexpected },
+      getAccountSelection: unexpected, selectAccount: unexpected, review: unexpected, decide: unexpected, get: unexpected, readStoredOperation: () => {throw new Error("Unexpected stored Wallet operation read.");}, getPresentation: unexpected, cancel: unexpected },
     token: { prepareReview: unexpected, getReviewSource: () => {throw new Error("Unexpected Token source");}, discardPreparedReview: () => {},
-      review: unexpected, decide: unexpected, getOperation: () => { throw new Error("Unexpected Token read"); } } };
+      review: unexpected, decide: unexpected, readStoredOperation: () => { throw new Error("Unexpected Token read"); } } };
   const readPresentation = vi.fn(application.presentations.readPresentation);
-  const cards = new PresentationCardApplication({work: new PresentationWorkBudget(), ownerSignal: new AbortController().signal, clock: base.deps.clock, store: base.database.presentationCardStore(),
-    snapshots: base.database.presentationSnapshotStore(), reviews: { readPresentation }, domains, readExecution: { execute: unexpected } });
+  const dependencies = {work: new PresentationWorkBudget(), ownerSignal: new AbortController().signal, clock: base.deps.clock, store: base.database.presentationCardStore(),
+    admitReviewDiscard: application.admitReviewDiscard, snapshots: base.database.presentationSnapshotStore(), reviews: { readPresentation }, domains, readExecution: { execute: unexpected } };
+  const cards = new PresentationCardApplication(dependencies);
 
   closes.push(async () => { reply({ status: "wallet_rejected" }); await cards.close(); await application.close(); await base.close(); });
   const start = async () => {
@@ -47,10 +49,32 @@ const setup = async (blocked = false) => {
     const review = exchangeReviewSchema.parse(blocked ? await createReview.mock.results[0]!.value : application.exchange.get(state.record.operationId));
     return { review, record: state.record, context: { cardId: state.record.cardId, cardOpenRequestId: Buffer.alloc(32, 91).toString("base64url") } };
   };
-  return { base, cards, application, request, started, reply, response, readTransaction, readPresentation, transactions, start };
+  return { base, cards, dependencies, application, request, started, reply, response, readTransaction, readPresentation, transactions, start };
 };
 
 describe("transaction card handoff", () => {
+  it("preserves a shared transaction Review when COMMIT fails and discards it only on a successful retry", async () => {
+    const test = await setup();
+    await checkPrivateDiscard(test.dependencies, test.base.path, "transaction", test.base.input.request, "COMMIT");
+    expect(test.request).not.toHaveBeenCalled();
+  });
+
+  it("does not let direct cancellation discard a prepared transaction", async () => {
+    const test = await setup(); const {review} = await test.start();
+    if (review.state !== "ready_for_wallet_review") throw new Error("Ready transaction required.");
+    const id = review.observation.data.operationId;
+    const prepared = await test.application.exchange.prepareConfirm({review, initiatedBy: "mcp_app"}, new AbortController().signal);
+    try {
+      expect(test.application.presentations.readPresentation(id)).toEqual({status: "unavailable", reason: "runtime_unavailable"});
+      expect(test.application.exchange.cancel(id)).toEqual({operationId: id, status: "unavailable"});
+      expect(test.application.exchange.get(id)).toEqual(review);
+      expect(test.request).not.toHaveBeenCalled();
+      test.reply({status: "wallet_rejected"});
+      expect(await prepared.execute()).toMatchObject({kind: "wallet_result", outcome: {status: "wallet_rejected"}});
+      expect(test.request).toHaveBeenCalledOnce();
+    } finally {prepared.discard();}
+  });
+
   it("retains the original transaction source after a temporary RPC denial and sends only after fresh explicit input", async () => {
     const test = await setup(); const {review, record, context} = await test.start();
     if (review.state !== "ready_for_wallet_review") throw new Error("Ready fixture required.");

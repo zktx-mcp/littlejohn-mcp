@@ -13,7 +13,7 @@ import { createEvmAbiCodec } from "../chain/index.js";
 import { createSigningCodec } from "../chain/evm-standard.js";
 import { uniswapV4PackageRegistration } from "../protocols/uniswap-v4/register.js";
 import { uniswapV4PoolsCapability } from "../protocols/uniswap-v4/pools.js";
-import { nativeAssetUnitDefinition } from "../registry/native-asset.js";
+import { nativeAssetUnitFor } from "../registry/native-asset.js";
 import { createObservationAuthority, sourceReferenceSchema } from "../core/index.js";
 import {
   accountAssetCapabilityIds,
@@ -62,6 +62,7 @@ import type {
 import type {
   ChainOwnerApplication,
   ChainOwnerApplicationFactory,
+  ChainNetworkPorts,
 } from "../chain/application.js";
 import { createSourcifyContractSourceVerification } from "../intelligence/sourcify.js";
 import type { ContractSourceVerificationPort } from "../intelligence/ports.js";
@@ -154,6 +155,7 @@ export interface WalletOwnerHandoff<ActiveWallet extends object> {
 }
 
 export interface ChainOwnerHandoff {
+  readonly additionalNetworks?: ReadonlyMap<string, ChainNetworkPorts>;
   readonly supportManifest: RuntimeSupportManifest;
   readonly addressTargets: AddressTargetResolverPort;
   readonly invocations: ChainInvocationPort;
@@ -322,7 +324,7 @@ export type StockTokenPriceOwnerApplicationStage = (
   protocols: ProtocolOwnerHandoff,
   registry: RegistryOwnerHandoff,
 ) => Promise<StockTokenPriceOwnerApplication> | StockTokenPriceOwnerApplication;
-export type ReviewOwnerHandoff = Pick<ReviewApplication, "exchange" | "activity" | "signing" | "presentations">;
+export type ReviewOwnerHandoff = Pick<ReviewApplication, "exchange" | "activity" | "signing" | "presentations" | "admitReviewDiscard">;
 export type ReviewOwnerApplication = ReviewApplication & HttpOwnerApplication;
 export type ReviewOwnerApplicationStage<ActiveWallet extends object> = (
   context: ApplicationStageContext,
@@ -464,6 +466,7 @@ const snapshotTokenCatalogConsumerPorts = (
         input.tokenCatalogManagement.review(request),
       decide: (...args: Parameters<TokenCatalogManagementApplicationPort["decide"]>) =>
         input.tokenCatalogManagement.decide(...args),
+      readStoredOperation: (operationId: string) => input.tokenCatalogManagement.readStoredOperation(operationId),
       getOperation: (request: Parameters<TokenCatalogManagementApplicationPort["getOperation"]>[0]) =>
         input.tokenCatalogManagement.getOperation(request),
     }),
@@ -548,7 +551,10 @@ export const composeOwnerApplicationStages = async <ActiveWallet extends object,
             }, walletHandoff), application => {
                 assertRuntimeRouteRegistryDescendant(before, application.routes);
                 assertChainRuntimeSupportManifestExtension(initialSupportManifest, application.supportManifest);
-                const reads = snapshotChainReads(application.chainReads);
+                const additionalNetworks = new Map(application.additionalNetworks);
+                const additionalReads = new Map([...additionalNetworks].map(([chainId, network]) => [chainId,
+                  Object.freeze({...snapshotChainReads(network.chainReads), tokenInspection: snapshotTokenInspection(network.tokenInspection)})] as const));
+                const reads = Object.freeze({...snapshotChainReads(application.chainReads), additionalReads});
                 const addressTargets = application.addressTargets;
                 const invocations = application.invocations;
                 const tokenInspection = snapshotTokenInspection(application.tokenInspection);
@@ -599,7 +605,7 @@ export const composeOwnerApplicationStages = async <ActiveWallet extends object,
                         supportManifest: application.supportManifest,
                         addressTargets,
                         invocations,
-                        chainReads: reads,
+                        chainReads: reads, additionalNetworks,
                         tokenInspection,
                         tokenAdditionReads,
                         officialAssetReads,
@@ -633,7 +639,7 @@ export const composeOwnerApplicationStages = async <ActiveWallet extends object,
         const registryHandoff = registry === undefined ? undefined : Object.freeze({
             officialAssets: Object.freeze({
                 synchronize: (signal: AbortSignal) => registry.officialAssets.synchronize(signal),
-                readStored: () => registry.officialAssets.readStored(),
+                readStored: (requireCurrent?: boolean) => registry.officialAssets.readStored(requireCurrent),
             }),
         }) satisfies RegistryOwnerHandoff;
         let tokenCatalog: TokenCatalogApplication | undefined;
@@ -743,7 +749,7 @@ export const composeOwnerApplicationStages = async <ActiveWallet extends object,
             }, context.signal);
             currentRoutes = reviewApplication.routes;
             reviewHandoff = Object.freeze({ exchange: reviewApplication.exchange, activity: reviewApplication.activity,
-                signing: reviewApplication.signing, presentations: reviewApplication.presentations });
+                signing: reviewApplication.signing, presentations: reviewApplication.presentations, admitReviewDiscard: reviewApplication.admitReviewDiscard });
         }
         let composedSupport = mergeRuntimeSupportManifests(initialSupportManifest, supportParts);
         if (stages.interfaces !== undefined) {
@@ -905,25 +911,36 @@ export class LocalRuntime {
       const walletProjection = database.walletStore();
       const profile = ownerStore.readProfile();
       const clock = createCanonicalClock(now);
-      const invocationAuthority = createCapabilityInvocationAuthority(clock, configuration.chain.chainId);
-      const rpcSource = createRpcSourceAuthority({
-        credential,
-        endpoint: configuration.rpc.endpoint,
-        clock,
-      });
       const contractSourceVerification = contractSourceVerificationFactory === undefined
         ? createSourcifyContractSourceVerification({ clock })
         : contractSourceVerificationFactory(clock);
       const walletSource = createWalletSourceAuthority({ credential, profileId: profile.profileId, clock });
       const stockTokenTradeHistorySources =
         createStockTokenTradeHistoryObservationAuthorities(clock);
-      const nativeUnitAuthority = createObservationAuthority({ clock, sourceClass: "official_document", owner: "Native asset definition",
-        reference: sourceReferenceSchema.parse({ kind: "public", sourceId: "native-ether-definition", uri: nativeAssetUnitDefinition.chainSource }) });
-      const chainAuthorities = [rpcSource.observationAuthority, contractSourceVerification.observationAuthorityRegistration,
-        stockTokenTradeHistorySources.officialAsset, stockTokenTradeHistorySources.archive, nativeUnitAuthority];
-      const chainPorts = Object.freeze({
-        observations: new ObservationAuthorityRegistry(clock, chainAuthorities),
-      });
+      const createNetworkScope = (rpc: typeof configuration.rpc) => {
+        const chainId = rpc.chain.chainId;
+        const unit = nativeAssetUnitFor(chainId);
+        if (!unit) throw new TypeError("Unsupported native asset.");
+        const sourceAuthority = createRpcSourceAuthority({ credential, endpoint: rpc.endpoint, clock });
+        const nativeUnitAuthority = createObservationAuthority({
+          clock, sourceClass: "official_document", owner: "Native asset definition",
+          reference: sourceReferenceSchema.parse({ kind: "public", sourceId: "native-ether-definition", uri: unit.chainSource }),
+        });
+        const chainAuthorities = [
+          sourceAuthority.observationAuthority, contractSourceVerification.observationAuthorityRegistration, nativeUnitAuthority,
+          ...(rpc === configuration.rpc ? [stockTokenTradeHistorySources.officialAsset, stockTokenTradeHistorySources.archive] : []),
+        ];
+        const invocationAuthority = createCapabilityInvocationAuthority(clock, chainId);
+        const chainPorts = Object.freeze({ observations: new ObservationAuthorityRegistry(clock, chainAuthorities) });
+        const bootstrap = Object.freeze({
+          configuration: rpc, sourceAuthority, contractSourceVerification: contractSourceVerification.port,
+          capabilityAuthority: Object.freeze({clock, invocationAuthority, invocationPorts: chainPorts}),
+        });
+        return {bootstrap, chainAuthorities, nativeUnitAuthority, invocationAuthority, chainPorts};
+      };
+      const primary = createNetworkScope(configuration.rpc);
+      const { invocationAuthority, chainPorts, nativeUnitAuthority, chainAuthorities } = primary;
+      const additional = configuration.ethereumRpc ? [createNetworkScope(configuration.ethereumRpc)] : [];
       const walletCapabilityAuthority: WalletCapabilityAuthorityPort = Object.freeze({
         clock,
         invocationAuthority,
@@ -957,22 +974,10 @@ export class LocalRuntime {
       const chainStage: ChainOwnerApplicationStage<ActiveWallet> | undefined = chainApplicationFactory === undefined
         ? undefined
         : ({ routes, signal, startupResources }, wallet) => chainApplicationFactory({
-          routes,
-          signal,
-          startupResources,
-          supportManifest: initialSupportManifest,
-          walletConnection: wallet.walletConnection,
-          activeWallet: wallet.activeWallet,
-          chain: Object.freeze({
-            configuration: configuration.rpc,
-            sourceAuthority: rpcSource,
-            capabilityAuthority: Object.freeze({
-              clock,
-              invocationAuthority,
-              invocationPorts: chainPorts,
-            }),
-            contractSourceVerification: contractSourceVerification.port,
-          }),
+          routes, signal, startupResources, supportManifest: initialSupportManifest,
+          walletConnection: wallet.walletConnection, activeWallet: wallet.activeWallet,
+          chain: primary.bootstrap,
+          ...(additional.length > 0 && {additionalChains: additional.map(scope => scope.bootstrap)}),
         });
       const protocolStage: ProtocolOwnerApplicationStage<ActiveWallet> | undefined =
         chainStage === undefined
@@ -996,6 +1001,8 @@ export class LocalRuntime {
         ({ routes, signal, startupResources }, chain, registry) => createTokenCatalogApplicationFactory({
           routes, signal, startupResources, supportManifest: initialSupportManifest,
           addressTargets: chain.addressTargets, additionChainReads: chain.tokenAdditionReads,
+          ...(chain.additionalNetworks && {additionalNetworks: new Map([...chain.additionalNetworks].map(([chainId, network]) =>
+            [chainId, {addressTargets: network.addressTargets, additionChainReads: network.tokenAdditionReads}]))}),
           officialAssets: registry.officialAssets, store: database.tokenCatalogStore(),
           readStore: database.tokenCatalogReadStore(), accountTokenSelectionStore: database.accountTokenSelectionStore(),clock,
         });
@@ -1007,6 +1014,7 @@ export class LocalRuntime {
               routes,
               supportManifest: initialSupportManifest,
               addressTargets: chain.addressTargets,
+              ...(chain.additionalNetworks && {additionalNetworks: chain.additionalNetworks}),
               selections: tokenCatalog.accountTokenSelectionStore,
               officialAssets: registry.officialAssets,
               chainInvocations: chain.invocations,
@@ -1063,6 +1071,14 @@ export class LocalRuntime {
               officialAssets: registry.officialAssets, officialAssetReads: chain.officialAssetReads,
               officialAssetObservationAuthority: stockTokenTradeHistorySources.officialAsset,
               evm: uniswapV4PackageRegistration.createNativeOperations(codec) },
+            additionalReceiptChains: new Map(additional.map(({bootstrap, nativeUnitAuthority}) => {
+              const chainId = bootstrap.configuration.chain.chainId;
+              const network = chain.additionalNetworks?.get(chainId);
+              if (!network) throw new TypeError("Configured receipt network is unavailable.");
+              return [chainId, {codec, nativeUnitAuthority, chain: {clock,
+                invocationAuthority: bootstrap.capabilityAuthority.invocationAuthority, invocationPorts: bootstrap.capabilityAuthority.invocationPorts,
+                chainInvocations: chain.invocations, reads: network.protocolReads, transactions: network.transactions}}] as const;
+            })),
             receiptInvocationPorts: chainPorts, nativeUnitAuthority, codec, signingCodec: createSigningCodec(), walletRequests,
             ledger: database.transactionLedgerStore(),
           });
@@ -1095,6 +1111,7 @@ export class LocalRuntime {
                 activity: exchange.activity,
                 signing: exchange.signing,
                 reviewPresentations: exchange.presentations,
+                admitReviewDiscard: exchange.admitReviewDiscard,
                 cardStore: database.presentationCardStore(),
                 snapshots: database.presentationSnapshotStore(),
                 clock,
@@ -1137,6 +1154,9 @@ export class LocalRuntime {
         } }),
         onPortOwnershipAcquired: () => {
           database.configuredChainStore().insertConfiguredChainIfAbsent(configuration.chain.chainId);
+          if (configuration.ethereumRpc !== undefined) {
+            database.configuredChainStore().insertConfiguredChainIfAbsent(configuration.ethereumRpc.chain.chainId);
+          }
         },
         ...(applicationFactory === undefined ? {} : { applicationFactory }),
       });

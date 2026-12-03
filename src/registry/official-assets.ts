@@ -24,7 +24,6 @@ import {
 } from "./official-asset-source-contract.js";
 
 const robinhoodOfficialAssetSourceSettings = deepFreezeValue({
-  activeStatus: "ASSET_STATUS_ACTIVE",
   deploymentChainId: productChainNumericId,
   responseByteLimit: 1_048_576,
   deploymentLimit: 8,
@@ -42,9 +41,17 @@ const responseDeploymentSchema = z.object({
   contractAddress: z.unknown(),
 }).strip();
 
+const providerStatuses = {
+  "ASSET_STATUS_ACTIVE": "active",
+  "ASSET_STATUS_INACTIVE": "inactive",
+  "ASSET_STATUS_UNSPECIFIED": "unspecified",
+} as const;
+
+const providerStatusNames = Object.keys(providerStatuses) as [keyof typeof providerStatuses, ...(keyof typeof providerStatuses)[]];
+
 const responseAssetSchema = z.object({
   id: z.unknown(),
-  status: z.unknown(),
+  status: z.enum(providerStatusNames),
   deployments: z.array(responseDeploymentSchema)
     .max(robinhoodOfficialAssetSourceSettings.deploymentLimit),
   tokenName: z.unknown().optional(),
@@ -70,50 +77,37 @@ const normalizeSourceResponse = (
   parsed: unknown,
 ): readonly OfficialAssetSourceMember[] => {
   const response = sourceResponseSchema.parse(parsed);
-  const members = response.assets.map((entry): OfficialAssetSourceMember => {
-    if (entry.status !== robinhoodOfficialAssetSourceSettings.activeStatus) {
-      throw new TypeError("The official asset response contains a non-active status.");
-    }
+  const members: OfficialAssetSourceMember[] = [];
+  const uids = new Set<string>();
+  const deployedAddresses = new Set<string>();
+  for (const entry of response.assets) {
     const assetUid = parseHash32(entry.id);
-    const normalizedDeployments = entry.deployments.map((deployment) => ({
-      chainId: deployment.chainId,
-      contractAddress: parseEvmAddressInput(deployment.contractAddress),
-    }));
-    const deployments = normalizedDeployments.filter(
-      (deployment) =>
-        deployment.chainId === robinhoodOfficialAssetSourceSettings.deploymentChainId,
-    );
-    if (deployments.length !== 1) {
-      throw new TypeError("The official asset response requires one Robinhood Chain deployment.");
+    if (uids.has(assetUid)) throw new TypeError("The official asset response contains a duplicate UID.");
+    uids.add(assetUid);
+    const chains = new Set<number>();
+    let contractAddress: ReturnType<typeof parseEvmAddressInput> | undefined;
+    for (const deployment of entry.deployments) {
+      const address = parseEvmAddressInput(deployment.contractAddress);
+      const identity = `${deployment.chainId}:${address}`;
+      if (chains.has(deployment.chainId) || deployedAddresses.has(identity)) {
+        throw new TypeError("The official asset response contains an ambiguous deployment.");
+      }
+      chains.add(deployment.chainId);
+      deployedAddresses.add(identity);
+      if (deployment.chainId === robinhoodOfficialAssetSourceSettings.deploymentChainId) contractAddress = address;
     }
-    const contractAddress = deployments[0]?.contractAddress;
-    if (contractAddress === undefined) {
-      throw new TypeError("The official asset response requires one Robinhood Chain deployment.");
-    }
+    if (contractAddress === undefined) continue;
     const sourceName = normalizedSourceLabel(entry.tokenName);
     const sourceSymbol = normalizedSourceLabel(entry.tokenSymbol);
-    return assertOfficialAssetSourceMember({
+    members.push(assertOfficialAssetSourceMember({
+      status: providerStatuses[entry.status],
       assetUid,
       contractAddress,
       ...(sourceName === undefined ? {} : { sourceName }),
       ...(sourceSymbol === undefined ? {} : { sourceSymbol }),
-    });
-  }).sort(compareMembers);
-
-  for (let index = 1; index < members.length; index += 1) {
-    const previous = members[index - 1] as OfficialAssetSourceMember;
-    const current = members[index] as OfficialAssetSourceMember;
-    if (previous.assetUid === current.assetUid) {
-      throw new TypeError("The official asset response contains a duplicate UID.");
-    }
+    }));
   }
-  const addresses = new Set<string>();
-  for (const member of members) {
-    if (addresses.has(member.contractAddress)) {
-      throw new TypeError("The official asset response contains a duplicate token address.");
-    }
-    addresses.add(member.contractAddress);
-  }
+  members.sort(compareMembers);
   return deepFreezeValue(members);
 };
 

@@ -90,24 +90,24 @@ const defineProjectionTestCapability = <Data extends { readonly value: string }>
 describe("generated capability projections", () => {
   const golden = {
     "account.balance": [
-      "b1f78b224258be61f63c6b2dbc8e1d9eda760685e67af2efdf4c1c421392d6b2",
+      "19527df110229accbb546592afe2d6253dd2b073d4bb47b6ab7fb9b3b340ac5a",
       "9f1202d070b5ec1e43c92abff41d79400c80e8485b3bf9668ea9f93cd8ebf1d8",
       "588b7aa66101d1fa258cedc432b76ffc693eb7d464b611535cf8e49c04069198",
     ],
     "chain.status": [
-      "e26cb5e8480ef708cd739ac63103c97908c1c9469d32ca96bfa7a51184490bcd",
+      "1b6f72c20af47bbcac095d82f1ce611dba5d08475f9d9defa4c3444fcdf43623",
       "6fb26fe20929c508a38ba2678e667715f7496d213047466779f9656f36908175",
       "d31833f8a299568efb4aff8935bdff06ae3d7fbe91cd5f65567eead4093d2f4d",
     ],
     "address.inspect": [
-      "b4d66f57174e56af70ab5eb698580b94f837f901ee41cc76d1c547def8af40d3",
+      "6213eabae2a2ee4296db8ab069c1e284f7022d6a8286c8881f43fe0513095cc1",
       "66be9a18afe4b1c5c78a157ef4598efc23bf61b12fdbf5bcf15621bdfe5880e8",
       "0e4e8ee161099d5b8d14a7352d9a82a0fc527629fbae368ed5a4a73c153a0ffa",
     ],
     "transaction.inspect": [
-      "c229b4dfb207cbec37d109faa9fbdb95084fd4f43a9dba7ea2c1c9c8b80936f7",
-      "48723ff69ba8bcaac0e0023a5169ef59ad659d691f13e5afdfa6e09f4d796d2f",
-      "d723a7a88241de2778990eaccefd32a74114f34d925ac5a1489b66f1a6649a2c",
+      "a71fae22a29104078f9401e1452623d4ae06c07cc1f124cf1d88102e38620ece",
+      "c48e3c8762e947b412b4c5c53cc6ccef0e2ae0bec562dc4fb5e2483a86942d3a",
+      "4473fb8f8285b07377e06a52e576aaa722ef8ed6455cd6c3191168a6425dec87",
     ],
     "wallet.connection": [
       "3c5e10f6236f85d6270dcca3742df813ab1d9a9e7fc575f025dc5f0a96679d4e",

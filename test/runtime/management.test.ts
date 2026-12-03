@@ -1,3 +1,7 @@
+import {createWalletOwnerApplicationFactory} from "../../src/wallet/application.js";
+import {createChainOwnerApplicationFactory} from "../../src/chain/application.js";
+import {createErc20CallEncoder} from "../../src/chain/evm-standard.js";
+import {createInterfaceOwnerApplication} from "../../src/interfaces/application.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { chmodSync } from "node:fs";
 import { lstat, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
@@ -66,6 +70,45 @@ describe("Runtime management result handoff", () => {
     expect(historical.output).toHaveLength(1);
     expect(JSON.parse(historical.output[0]!)).toMatchObject({ ok: false, error: { code: "runtime_state_unavailable" } });
     expect(await readdir(directory)).toEqual([]);
+  });
+
+  it("serves both networks in one backend and refuses a client with a different Ethereum endpoint", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "littlejohn-networks-"));
+    cleanup.push(() => rm(directory, {recursive: true, force: true}));
+    const environment = {LITTLEJOHN_MCP_DATA_DIR: directory, LITTLEJOHN_MCP_RPC_URL: "https://robinhood.example/",
+      LITTLEJOHN_MCP_ETHEREUM_RPC_URL: "https://ethereum.example/"};
+    const empty = {proposalCount: 0, sessions: [], revision: 0n};
+    const forbidden = (): never => { throw new Error("A chain read must not issue a wallet request."); };
+    const runtime = await LocalRuntime.create({
+      environment,
+      walletApplicationFactory: createWalletOwnerApplicationFactory(() => ({
+        observe: async () => empty, startConnection: forbidden, startRequest: forbidden, hasPendingRequest: () => false,
+        disconnectSession: forbidden, containPendingConnectionState: async () => {}, contain: async () => {},
+        activate: () => ({getAvailability: () => "available", initialObservation: {status: "available", observation: empty},
+          releaseEvents: () => {}, unsubscribe: () => {}}),
+      })),
+      chainApplicationFactory: createChainOwnerApplicationFactory(url => ({
+        async request(method) {
+          const eth = url === environment.LITTLEJOHN_MCP_ETHEREUM_RPC_URL;
+          if (!eth && url !== environment.LITTLEJOHN_MCP_RPC_URL) throw new Error("Unexpected RPC endpoint");
+          if (method === "eth_chainId") return eth ? "0x1" : "0x1237";
+          if (method === "eth_getBlockByNumber") return {number: "0x10", hash: "0x" + (eth ? "01" : "ab").repeat(32), timestamp: "0x65a00000"};
+          if (method === "eth_getBalance") return eth ? "0x11" : "0x7";
+          throw new Error("Unexpected RPC method " + method);
+        },
+      }), createErc20CallEncoder),
+      interfaceApplicationFactory: createInterfaceOwnerApplication,
+    });
+    cleanup.push(() => runtime.stop());
+    expect(await runtime.startExclusive()).toBe(true);
+    for (const [chainId, raw] of [["eip155:1", "17"], ["eip155:4663", "7"]] as const) {
+      const result = await runtime.dispatchRuntimeRequest({requestClass: "public_read", method: "POST", path: "/api/v1/account-balance-queries",
+        body: {chainId, account: {kind: "address", address: "0x" + "11".repeat(20)}, includeNative: true, tokens: [], block: {kind: "latest"}}});
+      expect(result).toMatchObject({status: 200, body: {data: {block: {chainId}, native: {amount: {raw, asset: {chainId}}}}, meta: {chainId}}});
+    }
+    await expect(runRuntimeManagement({kind: "status", json: true}, undefined,
+      {...environment, LITTLEJOHN_MCP_ETHEREUM_RPC_URL: "https://different.example/"}))
+      .rejects.toMatchObject({failure: {error: {code: "port_conflict"}}});
   });
 
   it("rejects an absent management profile without stopping the existing owner or creating state", async () => {

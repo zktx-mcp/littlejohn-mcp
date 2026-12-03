@@ -6,7 +6,7 @@ import {defineEvmReadCapability} from "../evm/capability.js";
 import {evmAccountIdentitySchema, evmAddressSchema} from "../evm/identities.js";
 import {uint256DecimalSchema} from "../evm/amounts.js";
 import { reviewedRequestReferenceSchema } from "../review/request-reference.js";
-import { nativeAssetUnitDefinition } from "../registry/native-asset.js";
+import { nativeAssetUnitFor } from "../registry/native-asset.js";
 import { receiptActivityFailureCodes } from "./errors.js";
 import { ReceiptActivityError } from "./errors.js";
 import type { ReceivedWalletTransaction } from "./admission.js";
@@ -40,7 +40,7 @@ const declaration = (_input: ReceiptInspectionInput, data: ReceiptInspectionData
     id: data.status === "included" ? data.quantityObservationId : undefined },
     ...(data.status !== "included" ? [] : [
       ...(data.unitsObservationId === null ? [] : [{ target: units, value: receiptUnitClaim(data), block: data.block, id: data.unitsObservationId }]),
-      { target: native, value: captureCanonicalJson(nativeAssetUnitDefinition), block: undefined, id: data.nativeUnitsObservationId },
+      { target: native, value: captureCanonicalJson(nativeAssetUnitFor(data.block.chainId)), block: undefined, id: data.nativeUnitsObservationId },
     ]),
   ];
   const requirements = entries.map((entry) => {

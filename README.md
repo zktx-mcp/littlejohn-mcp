@@ -1,6 +1,6 @@
 # Little John MCP
 
-Little John MCP is a local Robinhood Chain MCP application and interactive CLI. It
+Little John MCP is a local Robinhood Chain and Ethereum Mainnet MCP application and interactive CLI. It
 reads assets and contracts, constructs USDG / Stock Token exchange decisions,
 requests the directly confirmed transaction in the connected wallet through WalletConnect, and records
 received hashes and actual transaction results locally.
@@ -79,6 +79,18 @@ uses its fixed loopback port; a foreign owner is an error, not a reason to selec
 another port. Complete configuration behavior belongs to
 [Architecture](https://github.com/zktx-mcp/littlejohn-mcp/blob/main/docs/ARCHITECTURE.md#local-process-model).
 
+### Ethereum Mainnet
+
+To enable Ethereum alongside Robinhood Chain, set `LITTLEJOHN_MCP_ETHEREUM_RPC_URL`
+to your Ethereum Mainnet HTTPS RPC endpoint in each app's Little John MCP
+configuration. Use the same settings for apps sharing the backend. Ask, for
+example, “Show the ETH balance of this address on Ethereum Mainnet.”
+For CLI reads, use `littlejohn-mcp read chain-status --chain eip155:1`.
+With `littlejohn-mcp wallet connect --chain eip155:1`, the balance lookup
+after connection uses Ethereum. The wallet decides which networks to grant.
+Requests without a chain use Robinhood Chain. Stock Token prices, charts and
+exchange reviews currently use Robinhood Chain.
+
 ## Backend lifetime and maintenance
 
 Normal MCP and CLI use automatically start an independent local backend. It
@@ -122,6 +134,11 @@ resources were released; inspect the original operation after recovery and do
 not resend an uncertain transaction or signing request.
 
 ## Use the application
+
+Little John uses Robinhood Chain unless you name a network. “What is the price
+of ether?” asks about ETH on Robinhood Chain. “On Ethereum Mainnet, show this
+transaction” selects Ethereum for that lookup. The current price and chart
+tools cover Robinhood Stock Tokens priced in USDG; they cannot quote native ETH.
 
 In an App-capable MCP Host, ask for the desired asset read or transaction decision
 in ordinary language. Select the Stock Token, pool, sent or received quantity,
@@ -182,7 +199,7 @@ An `address` selector and the exact read/discard syntax are described by
 value starting with `0x` remains text. Typed input uses `"kind":"typed_data"`
 with `types`, `primaryType`, `domain` and `message`; integer values are exact
 decimal strings. It declares `EIP712Domain` explicitly and uses a distinct
-message type. A supplied domain chain must be Robinhood Chain.
+message type. A supplied domain chain must match the selected network.
 
 An existing send-only session needs explicit disconnect/connect approval for
 the additional signing methods. Missing permission never triggers automatic
@@ -224,6 +241,13 @@ Default profile locations follow the operating system's application-state
 directory. Owner-only files include the product database, separate WalletConnect
 restoration store and local control credential. Do not treat an incompatible
 profile as an automatic migration or erase it merely to bypass a startup error.
+
+If startup reports `runtime_state_reset_required`, the installed package
+requires a fresh data folder. Stop the original backend and confirm release.
+If you choose to discard the old profile, remove only its entire Little John
+data folder and start again at the same path. This discards local history,
+cards, display choices, and the local WalletConnect session. Connect the wallet
+again when needed. Onchain assets and transactions remain on their network.
 
 Exact authority and result meanings are defined by
 [Transaction Policy](https://github.com/zktx-mcp/littlejohn-mcp/blob/main/docs/TRANSACTION_POLICY.md). Third-party notices and licenses

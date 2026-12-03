@@ -1,13 +1,14 @@
-import { presentationCopy as copy, statusCopy, connectionCopy, connectionStatusCopy, walletOperationCopy, failureCopy, failureDetailsFields, visibilityText, networkText, permissionText, tokenTextIssue, freshnessText, coverageText, addressCodeCopy, savedSignatureText, type StatusCopy, type PresentationRole } from "../../presentation-copy.js";
+import { presentationCopy as copy, statusCopy, connectionCopy, connectionStatusCopy, walletOperationCopy, failureCopy, failureDetailsFields, visibilityText, networkText, requestedWalletNetworks, walletNamespaceAccountFields, robinhoodStatusText, permissionText, tokenTextIssue, freshnessText, coverageText, addressCodeCopy, savedSignatureText, type StatusCopy, type PresentationRole } from "../../presentation-copy.js";
 import { projectAccountAssetCollectionView, officialSnapshotStatusText } from "../../account-assets-presentation.js";
-import { tokenReviewPresentation } from "../../token-presentation.js";
+import { selectionTargetFields, selectionAccountFields, tokenReviewPresentation } from "../../token-presentation.js";
 import type { ViewIssue } from "./tool-result.js";
 import {
   poolPriceValueText, poolPriceFeeText, poolPriceStatusText,
-  stockTokenPriceLimitations, stockTokenPriceUnavailableText,
+  stockTokenListingRow, stockTokenPriceLimitations, stockTokenPriceUnavailableText,
 } from "../../stock-token-price-presentation.js";
 import type { ApplicationFailure } from "../../../core/client.js";
-import { exchangeReviewSections, transactionRecordSections, type TransactionPresentationSection } from "../../exchange-presentation.js";
+import { receiptApplicationContracts } from "../../../receipt-activity/application-contracts.js";
+import { exchangeReviewSections, transactionLookupSections, transactionRecordSections, transactionListSections, type TransactionPresentationSection } from "../../exchange-presentation.js";
 import { signingReviewFields, signingOutcomeText } from "../../signing-presentation.js";
 import { walletOutcomeText } from "../../exchange-presentation.js";
 import { cardErrorRegistry, type CardRecord, type CardOperationProjection } from "../card-contract.js";
@@ -17,7 +18,6 @@ import {formatAmount} from "../../../evm/amounts.js";
 import {getCapabilityDefinitionSnapshot, canonicalJsonStringify, captureCanonicalJson, type CanonicalJson, type CapabilitySuccess} from "../../../core/client.js";
 import {type ContractAnalysis, type ContractControlFailureReason} from "../../../intelligence/analysis-contract.js";
 import {type WalletConnectionData} from "../../../wallet/connection-contract.js";
-import {walletAccountChain} from "../../../wallet/account-admission.js";
 import {deriveCaip10Account, type EvmAccountIdentity} from "../../../evm/identities.js";
 import type {WalletAccountSelection, WalletSelectAccountSuccess} from "../../../wallet/account-selection-contract.js";
 import {
@@ -81,6 +81,7 @@ type EvidenceStatus = "current" | "stale" | "complete" | "partial" | "unavailabl
 type SummaryField = readonly [label: string, value: string, evidenceRole?: EvidenceStatus];
 
 interface PresentationRenderContext {
+  readonly normalizedInput?: CanonicalJson;
   registerTradeHistoryChart(description: TradeHistoryChartMountDescription): void;
 }
 
@@ -276,7 +277,7 @@ const tradeHistoryValues = (series: StockTokenTradeHistoryAvailableData): HTMLTa
 const renderAccountAssets = (value: AccountAssetCollectionSuccess): DocumentFragment => {
   const view = projectAccountAssetCollectionView(value);
   const output = document.createDocumentFragment();
-  output.append(summary([[copy.label.account, view.account.address], [copy.label.balance, view.nativeBalance]]),
+  output.append(summary([[copy.label.account, view.account.address], [copy.label.network, networkText(view.account.chainId)], [copy.label.balance, view.nativeBalance]]),
     element("p", "supporting-copy", copy.scope.selectedTokens));
   for (const explanation of view.balanceExplanations) output.append(element("p", "supporting-copy", explanation));
   const list = element("ul", "item-list");
@@ -284,7 +285,9 @@ const renderAccountAssets = (value: AccountAssetCollectionSuccess): DocumentFrag
     const item = element("li", "item");
     item.append(element("h2", "section-title", asset.identity.label), summary([
       ...asset.quantity.fields,
-      [copy.label.tokenAddress, asset.identity.address], [copy.label.officialListing, asset.classification.label],
+      [copy.label.tokenAddress, asset.identity.address],
+      ...(asset.classification.kind === "robinhood_stock_token" ? [[copy.label.robinhoodAssetStatus, asset.classification.status] as const] : []),
+      ...(asset.classification.label === null ? [] : [[copy.label.officialListing, asset.classification.label] as const]),
     ]));
     for (const limitation of asset.quantity.limitations) item.append(element("p", "supporting-copy", limitation));
     for (const warning of asset.identity.warnings) item.append(element("p", "supporting-copy", warning));
@@ -298,7 +301,7 @@ const renderAccountAssets = (value: AccountAssetCollectionSuccess): DocumentFrag
   if (view.assets.length === 0) output.append(element("p", "supporting-copy", copy.scope.empty));
   if (view.nextCursor !== null) output.append(element("p", "supporting-copy", copy.scope.moreItems));
   output.append(disclosure(copy.label.dataSource, [summary([[copy.label.asOf, view.block.blockTimestamp], [copy.label.block, view.block.blockNumber],
-    [copy.label.officialListing, officialSnapshotStatusText(view.viewRevision)]])]));
+    ...(view.viewRevision.officialSnapshotStatus === "not_applicable" ? [] : [[copy.label.officialListing, officialSnapshotStatusText(view.viewRevision)] as const])])]));
   return output;
 };
 
@@ -330,7 +333,7 @@ const renderAddressInspection = (result: AddressInspectionResult): DocumentFragm
   const data = result.data;
   const output = document.createDocumentFragment();
   const answer = addressCodeCopy[data.status];
-  output.append(summary([[copy.label.account, data.address]]), element("h2", "section-title", answer.label), element("p", "supporting-copy", answer.message));
+  output.append(summary([[copy.label.account, data.address], [copy.label.network, networkText(data.block.chainId)]]), element("h2", "section-title", answer.label), element("p", "supporting-copy", answer.message));
   if (data.status === "runtime_code_observed") {
     const analysis = data.analysis;
     const functions = analysis.declaredFunctions.status === "observed" ? analysis.declaredFunctions.signatures.join("\n")
@@ -363,6 +366,7 @@ const renderStockTokenTradeHistory = (
     output.append(summary([
       [copy.label.status, copy.label.unavailable, "unavailable"],
       ["Reason", stockTokenTradeHistoryUnavailableReasonLabel(reason)],
+      ...("member" in value ? [[copy.label.robinhoodAssetStatus, robinhoodStatusText(value.member.status)] as SummaryField] : []),
       ...("archive" in value
         ? [
             [
@@ -441,7 +445,7 @@ const renderTokenInspection = (result: TokenInspectionSuccess): DocumentFragment
   const unit = value.totalSupply.decimals;
   const symbol = value.metadata.symbol.status === "available" ? value.metadata.symbol.value : "";
   const supply = unit.status === "available" ? formatAmount(value.totalSupply.raw, unit.value) : value.totalSupply.raw === "0" ? "0" : undefined;
-  output.append(summary([[copy.label.tokenAddress, value.asset.address],
+  output.append(summary([[copy.label.tokenAddress, value.asset.address], [copy.label.network, networkText(value.asset.chainId)],
     [copy.label.name, value.metadata.name.status === "available" ? value.metadata.name.value : copy.label.unavailable],
     [copy.label.symbol, symbol || copy.label.unavailable],
     [copy.label.totalSupply, supply === undefined ? copy.label.amountUnavailable : `${supply}${symbol === "" ? "" : ` ${symbol}`}`]]));
@@ -456,16 +460,12 @@ const renderTokenInspection = (result: TokenInspectionSuccess): DocumentFragment
   return output;
 };
 
-const selectionFields = (selection: TokenSelectionDetail["selection"]): readonly SummaryField[] => [
-  [copy.label.account, selection.account.address], [copy.label.token, selection.asset.address],
-  [copy.title.tokenVisibility, visibilityText(selection.included)],
-];
 const renderTokenSelection = (value: TokenSelectionDetail): DocumentFragment => {
-  const output = document.createDocumentFragment(); output.append(summary(selectionFields(value.selection)), element("p", "supporting-copy", copy.scope.tokenVisibility)); return output;
+  const output = document.createDocumentFragment(); output.append(summary(selectionTargetFields(value.selection.account, value.selection.asset, value.selection.included)), element("p", "supporting-copy", copy.scope.tokenVisibility)); return output;
 };
 const renderTokenSelections = (value: TokenSelectionListResult): DocumentFragment => {
   const output = document.createDocumentFragment();
-  if (value.selections[0] !== undefined) output.append(summary([[copy.label.account, value.selections[0].account.address]]));
+  output.append(summary(selectionAccountFields(value.account)));
   const list = element("ul", "item-list");
   for (const selection of value.selections) list.append(element("li", "item", `${selection.asset.address} · ${visibilityText(selection.included)}`));
   output.append(list, element("p", "supporting-copy", value.selections.length === 0 ? copy.scope.empty : copy.scope.tokenVisibility));
@@ -481,8 +481,9 @@ const renderWalletNamespaces = (connection: Extract<WalletConnectionData, {statu
     const other = namespace.methods.filter(method => !Object.hasOwn(copy.permission, method));
     if (known.length > 0) region.append(summary([[copy.label.approvedPermissions, known.map(permissionText).join(", ")]]));
     if (other.length > 0) region.append(disclosure(copy.label.connectionDetails, [summary([[copy.label.otherPermissions, other.join(", ")]])]));
-    for (const account of namespace.accounts) region.append(summary([[copy.label.account, account], [copy.label.network, networkText(walletAccountChain(account))]]));
-    if (namespace.accounts.length === 0) region.append(element("p", "supporting-copy", copy.scope.empty));
+    const accounts = walletNamespaceAccountFields(namespace);
+    for (const fields of accounts) region.append(summary(fields));
+    if (accounts.length === 0) region.append(element("p", "supporting-copy", copy.scope.empty));
     output.append(region);
   }
   return output;
@@ -504,13 +505,13 @@ const renderWalletReview = (value: WalletReviewResult): DocumentFragment => {
   if (value.status === "current_connection") { output.append(renderStatus(connectionCopy.connected)); return output; }
   if (value.status === "already_disconnected") { output.append(renderStatus(value.reason === "expired" ? connectionCopy.expired : connectionCopy.disconnected)); return output; }
   const review = value.review;
-  output.append(summary([[copy.label.network, networkText(review.target.chainId)]]));
   if (review.kind === "connect") {
+    output.append(summary([[copy.label.requestedNetworks, requestedWalletNetworks(review).map(networkText).join(", ")]]));
     output.append(element("h2", "section-title", copy.label.requestedPermissions), summary([
       [copy.label.required, review.decision.requiredMethods.map(permissionText).join(", ")],
       [copy.label.optional, review.decision.optionalMethods.map(permissionText).join(", ")],
     ]), element("p", "supporting-copy", copy.scope.connect), disclosure(copy.label.connectionDetails, [summary([
-      [copy.label.network, review.target.chainId], [copy.label.required, [...review.decision.requiredMethods, ...review.decision.requiredEvents].join(", ")],
+      [copy.label.requestedNetworks, requestedWalletNetworks(review).join(", ")], [copy.label.required, [...review.decision.requiredMethods, ...review.decision.requiredEvents].join(", ")],
       [copy.label.optional, review.decision.optionalMethods.join(", ")],
     ])]));
   }
@@ -563,12 +564,13 @@ const renderFailureDetails = (error: Pick<ApplicationFailure["error"], "code" | 
 
 const renderWalletOperationValue = (value: Readonly<{
   state: WalletManagementOperation["state"]; action: "connect" | "disconnect";
-  deadline: string; account?: EvmAccountIdentity; network?: string;
+  deadline: string; account?: EvmAccountIdentity; network?: string; proposedNetworks?: readonly string[];
   failure?: Pick<ApplicationFailure["error"], "code" | "category" | "message">;
 }>): HTMLElement => {
   const result = renderStatus(value.failure === undefined ? walletOperationCopy(value.state, value.action) : failureCopy(value.failure));
   const fields: SummaryField[] = [];
   if (value.account !== undefined) fields.push([copy.label.account, value.account.address]);
+  if (value.proposedNetworks !== undefined) fields.push([copy.label.requestedNetworks, value.proposedNetworks.map(networkText).join(", ")]);
   if (value.network !== undefined) fields.push([copy.label.network, networkText(value.network)]);
   if (["starting_connection", "awaiting_wallet_approval", "validating_session", "cancelling", "disconnecting"].includes(value.state)) fields.push([copy.label.availableUntil, value.deadline]);
   if (fields.length > 0) result.append(summary(fields));
@@ -578,19 +580,19 @@ const renderWalletOperationValue = (value: Readonly<{
 const renderWalletOperation = (operation: WalletManagementOperation): DocumentFragment => {
   const output = document.createDocumentFragment();
   output.append(renderWalletOperationValue({state: operation.state, action: operation.kind, deadline: operation.review.actionExpiresAt,
-    network: operation.review.target.chainId, ...(operation.state === "failed" ? {failure: operation.failure.error} : {})}));
+    ...(operation.review.kind === "connect" ? {proposedNetworks: requestedWalletNetworks(operation.review)} : {}), ...(operation.state === "failed" ? {failure: operation.failure.error} : {})}));
   return output;
 };
-const renderTokenResult = (value: Readonly<{action: "add" | "remove"; account: EvmAccountIdentity; token: string; included: boolean; completedAt: string}>): HTMLElement => {
+const renderTokenResult = (value: Readonly<{action: "add" | "remove"; account: EvmAccountIdentity; asset: TokenSelectionDetail["selection"]["asset"]; included: boolean; completedAt: string}>): HTMLElement => {
   const output = renderStatus(value.action === "add" ? statusCopy.shown : statusCopy.hidden);
-  output.append(summary([[copy.label.account, value.account.address], [copy.label.token, value.token],
+  output.append(summary([...selectionTargetFields(value.account, value.asset, value.included),
     [copy.label.completedAt, value.completedAt]]));
   return output;
 };
 const renderTokenSelectionOperation = (operation: TokenCatalogOperation): DocumentFragment => {
   const selection = operation.result.selection.selection;
   const output = document.createDocumentFragment();
-  output.append(renderTokenResult({action: operation.kind, account: selection.account, token: selection.asset.address, included: selection.included, completedAt: operation.completedAt}));
+  output.append(renderTokenResult({action: operation.kind, account: selection.account, asset: selection.asset, included: selection.included, completedAt: operation.completedAt}));
   return output;
 };
 
@@ -633,7 +635,7 @@ const renderStockTokenPrices = (result: PresentationContractResult<typeof presen
   if (value.status !== "available") {
     output.append(element("p", "status-copy status-unavailable", stockTokenPriceUnavailableText(value)));
     if (value.status === "selection_unavailable") for (const member of value.candidates) {
-      output.append(summary([[copy.label.symbol, member.sourceSymbol ?? copy.label.unavailable], [copy.label.tokenAddress, member.contractAddress]]));
+      output.append(summary([[copy.label.symbol, member.sourceSymbol ?? copy.label.unavailable], [copy.label.tokenAddress, member.contractAddress], [copy.label.robinhoodAssetStatus, robinhoodStatusText(member.status)]]));
     }
     return output;
   }
@@ -665,10 +667,10 @@ const renderStockTokens = (result: PresentationContractResult<typeof presentatio
   const output = document.createDocumentFragment();
   output.append(element("p", "status-copy", copy.scope.officialListing));
   output.append(summary([[copy.label.asOf, result.data.snapshot.sourceObservedAt]]));
-  for (const member of result.data.members) {
+  for (const member of result.data.members.map(stockTokenListingRow)) {
     const section = element("section", "result-section");
-    section.append(element("h2", "section-title", member.sourceSymbol ?? "Symbol unavailable"));
-    section.append(summary([[copy.label.name, member.sourceName ?? copy.label.unavailable], [copy.label.tokenAddress, member.contractAddress]]));
+    section.append(element("h2", "section-title", member.symbol));
+    section.append(summary([[copy.label.name, member.name ?? copy.label.unavailable], [copy.label.tokenAddress, member.address], [copy.label.robinhoodAssetStatus, member.status]]));
     output.append(section);
   }
   return output;
@@ -683,9 +685,10 @@ const rendererBindings = Object.freeze([
     fragment.append(summary(signingReviewFields(review)));
     return fragment;
   }),
-  bindRenderer(presentationContracts.activityTransaction, (record) => renderTransactionSections(transactionRecordSections(record))),
-  bindRenderer(presentationContracts.activityTransactions, (page) => renderTransactionSections(page.records.length === 0 ?
-    [{ title: copy.title.transactions, lines: [copy.scope.empty, copy.scope.history] }] : page.records.flatMap(transactionRecordSections), false)),
+  bindRenderer(presentationContracts.activityTransaction, (record, context) => renderTransactionSections(
+    record === null ? transactionLookupSections(null, receiptApplicationContracts.get.parseInput(context.normalizedInput))
+      : transactionRecordSections(record))),
+  bindRenderer(presentationContracts.activityTransactions, page => renderTransactionSections(transactionListSections(page), false)),
   bindRenderer(presentationContracts.accountAssets, renderAccountAssets),
   bindRenderer(presentationContracts.addressInspection, renderAddressInspection),
   bindRenderer(presentationContracts.stockTokenTradeHistory, renderStockTokenTradeHistory),
@@ -901,6 +904,7 @@ export const renderSigningResult = (outcome: SigningOutcome, signature: string) 
 export const renderPresentation = (
   entry: PresentationContractEntry,
   result: CanonicalJson,
+  normalizedInput?: CanonicalJson,
 ): RenderedPresentation => {
   if (entry.presentationKind === "operation") {
     throw new TypeError("An operation cannot create a top-level presentation.");
@@ -919,6 +923,7 @@ export const renderPresentation = (
   let tradeHistoryChart: TradeHistoryChartMountDescription | null = null;
   const facts = element("div", entry.cardKind === undefined ? "result-facts" : "request-facts");
   facts.append(renderer(result, {
+    ...(normalizedInput === undefined ? {} : {normalizedInput}),
     registerTradeHistoryChart: (description) => {
       if (tradeHistoryChart !== null) {
         throw new TypeError("A presentation cannot register more than one trade-history chart.");
@@ -989,7 +994,7 @@ export const renderCardOperation = (value: CardOperationProjection, qr?: WalletQ
   const node = value.kind === "wallet" ? renderWalletOperationValue({state: value.state, action: value.action, deadline: value.actionExpiresAt,
     ...(value.account === null ? {} : {account: value.account, network: value.account.chainId}),
     ...(value.failureCode === null ? {} : {failure: cardErrorRegistry.get(value.failureCode)})})
-    : renderTokenResult({action: value.action, account: value.account, token: value.asset.address, included: value.included, completedAt: value.completedAt});
+    : renderTokenResult({action: value.action, account: value.account, asset: value.asset, included: value.included, completedAt: value.completedAt});
   if (qr !== undefined) node.append(renderQr(qr));
   return node;
 };

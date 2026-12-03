@@ -5,11 +5,14 @@ import type { CapabilityBinding } from "../core/index.js";
 import { uniswapV2InterfaceErrorMappings } from "../protocols/uniswap-v2/errors.js";
 import {
   CapabilityBindingRegistry,
+  safeParseCapabilityInput, createApplicationFailure,
   captureCanonicalJson,
   type AnyReadCapabilityDefinition,
   type ApplicationFailure,
   type CanonicalJson,
 } from "../core/index.js";
+import {productChainId} from "../registry/client.js";
+import {chainErrorRegistry} from "../chain/errors.js";
 import { chainInterfaceErrorMappings } from "../chain/error-mappings.js";
 import {
   tokenCatalogInterfaceErrorMappings,
@@ -72,7 +75,7 @@ const failure = (applicationFailure: ApplicationFailure): RouteResult => ({
 });
 
 const invoke = async (
-  bindings: CapabilityBindingRegistry,
+  bindings: Pick<CapabilityBindingRegistry, "invoke">,
   definition: AnyReadCapabilityDefinition,
   context: RouteContext,
 ): Promise<RouteResult> => {
@@ -81,7 +84,7 @@ const invoke = async (
 };
 
 const readRoutes = (
-  bindings: CapabilityBindingRegistry,
+  bindings: Pick<CapabilityBindingRegistry, "invoke">,
   identities: readonly ReadInterfaceIdentity[],
 ) => identities.map((identity) => ({
   method: identity.http.method,
@@ -99,7 +102,8 @@ export const createPublicReadBindings = (input: {
   readonly uniswapV4Pools: CapabilityBinding<typeof uniswapV4PoolsCapability>;
   readonly tradeHistory: StockTokenTradeHistoryReadCapabilityPort;
   readonly prices: StockTokenPriceReadPort;
-}): CapabilityBindingRegistry => new CapabilityBindingRegistry(interfaceReadCapabilityRegistry, [
+}): Pick<CapabilityBindingRegistry, "invoke"> => {
+  const primary = new CapabilityBindingRegistry(interfaceReadCapabilityRegistry, [
     input.chainReads.accountBalance,
     input.chainReads.addressInspect,
     input.chainReads.chainStatus,
@@ -112,10 +116,39 @@ export const createPublicReadBindings = (input: {
     input.uniswapV4Pools,
     input.walletConnection.connection,
   ]);
+  const networks = new Map<string, CapabilityBindingRegistry>();
+  for (const [chainId, reads] of input.chainReads.additionalReads ?? []) {
+    networks.set(chainId, new CapabilityBindingRegistry(interfaceReadCapabilityRegistry,
+      [reads.accountBalance, reads.addressInspect, reads.chainStatus, reads.transactionInspect, reads.tokenInspection]));
+  }
+  const networkReads = new Set<AnyReadCapabilityDefinition>([
+    accountBalanceInterface.definition, addressInspectInterface.definition,
+    chainStatusInterface.definition, transactionInspectInterface.definition, tokenInspectInterface.definition,
+  ]);
+  return {
+    invoke(definition, value, call) {
+      if (networkReads.has(definition)) {
+        let input;
+        try { input = safeParseCapabilityInput(definition, captureCanonicalJson(value)); }
+        catch { return Promise.resolve(createApplicationFailure(chainErrorRegistry, "invalid_input")); }
+        if (input.success && typeof input.data === "object" && input.data !== null) {
+          const scoped = "asset" in input.data ? input.data.asset : input.data;
+          const chainId = scoped && typeof scoped === "object" && "chainId" in scoped ? scoped.chainId : undefined;
+          if (typeof chainId === "string" && chainId !== productChainId) {
+            const registry = networks.get(chainId);
+            if (!registry) return Promise.resolve(createApplicationFailure(chainErrorRegistry, "chain_response_unavailable"));
+            return registry.invoke(definition, input.data, call);
+          }
+        }
+      }
+      return primary.invoke(definition, value, call);
+    },
+  };
+};
 
 export const extendPublicInterfaceRoutes = (input: {
   readonly routes: RuntimeRouteRegistry;
-  readonly bindings: CapabilityBindingRegistry;
+  readonly bindings: Pick<CapabilityBindingRegistry, "invoke">;
   readonly supportManifest: RuntimeSupportManifest;
 }): RuntimeRouteRegistry => {
   const bindings = input.bindings;
@@ -125,12 +158,17 @@ export const extendPublicInterfaceRoutes = (input: {
     readRoutes(bindings, [walletConnectionInterface]),
     walletInterfaceErrorMappings,
   );
-  const chainRoutes = walletRoutes.extend(readRoutes(bindings, [
+  const chainRoutes = walletRoutes.extend([...readRoutes(bindings, [
     accountBalanceInterface,
     addressInspectInterface,
     chainStatusInterface,
     transactionInspectInterface,
-  ]), chainInterfaceErrorMappings);
+  ]), {
+    method: chainStatusInterface.http.method,
+    mutation: "none", pathPattern: chainStatusInterface.http.path + "/{chainId}", successStatus: 200,
+    handler: (context: RouteContext) => invoke(bindings, chainStatusInterface.definition,
+      { ...context, body: { chainId: context.params["chainId"] } }),
+  }], chainInterfaceErrorMappings);
   const tokenRoutes = chainRoutes.extend([
     ...readRoutes(bindings, [tokenInspectInterface]),
     {

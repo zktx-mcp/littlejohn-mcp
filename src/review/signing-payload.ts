@@ -1,6 +1,7 @@
+import { isTypedSigningAddress } from "../evm/address-input.js";
 import { z } from "zod";
 import {captureCanonicalJson, canonicalJsonStringify, deepFreezeValue, isWellFormedText, guardJsonSchema, jsonObject, utf8ByteLength} from "../core/client.js";
-import {productChainNumericId} from "../registry/client.js";
+import {deriveEip155Reference, type EvmChainId} from "../evm/identities.js";
 import { requestReviewLimits } from "./request-limits.js";
 import { walletSigningMethods } from "../wallet/session-requirements.js";
 
@@ -62,7 +63,7 @@ export const signingTypedDataValues = (payload: TypedSigningPayload) => {
     }
     if (type === "string") return typeof value === "string" && isWellFormedText(value) ? value : invalid();
     if (type === "bool") return typeof value === "boolean" ? value : invalid();
-    if (type === "address") return typeof value === "string" && /^0x[0-9a-fA-F]{40}$/u.test(value) ? value : invalid();
+    if (type === "address") return isTypedSigningAddress(value) ? value : invalid();
     if (type === "bytes" || type.startsWith("bytes")) {
       if (typeof value !== "string" || !/^0x(?:[0-9a-fA-F]{2})*$/u.test(value) ||
           (type !== "bytes" && value.length !== 2 + 2 * Number(type.slice(5)))) return invalid();
@@ -96,11 +97,13 @@ export const signingPayloadSchema = guardJsonSchema(z.discriminatedUnion("kind",
       if (payload.encoding === "hex" && !/^0x(?:[0-9a-fA-F]{2})*$/u.test(payload.value)) invalid();
     } else {
       signingTypedDataValues(payload);
-      if (Object.hasOwn(payload.domain, "chainId") && payload.domain["chainId"] !== String(productChainNumericId)) invalid();
     }
   } catch { context.addIssue({ code: "custom", message: "Signing data violates its declared types or input envelope." }); }
 }));
 export type SigningPayload = z.infer<typeof signingPayloadSchema>;
+export const signingPayloadMatchesChain = (payload: SigningPayload, chainId: EvmChainId): boolean =>
+  payload.kind === "personal" || !Object.hasOwn(payload.domain, "chainId") ||
+  payload.domain["chainId"] === deriveEip155Reference(chainId);
 export const admitSigningPayload = (value: unknown): SigningPayload =>
   deepFreezeValue(signingPayloadSchema.parse(captureCanonicalJson(value)));
 export const signingMethod = (payload: SigningPayload) => walletSigningMethods[payload.kind];

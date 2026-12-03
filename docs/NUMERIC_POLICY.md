@@ -717,7 +717,7 @@ memory-only and cannot guarantee that a later disk write succeeds. Failed writes
 preserve the preceding row and do not change an observed Wallet hash.
 
 Native fee units use `registry/native-asset.ts`, whose versioned record identifies
-Robinhood Chain's ETH and the Ethereum denomination of `10^18` wei per ETH.
+ETH on the selected supported chain and the Ethereum denomination of `10^18` wei per ETH.
 The record cites the [Robinhood network specification](https://docs.robinhood.com/chain/connecting/)
 and [Ether denomination specification](https://ethereum.org/developers/docs/intro-to-ether/).
 RPC supplies actual wei and gas quantities; it does not supply the unit definition.
@@ -734,6 +734,11 @@ ERC-20 decimals retain their independent deployed-contract source.
   and never enter a legacy or dynamic-fee calculation.
 - Every interpreted fee value binds the native asset, raw integer, decimals
   observation, and transaction block anchor.
+- A stored receipt gas charge is the exact product of gas used and effective
+  gas price, in the native asset of the receipt block. Explicit transaction
+  inspection reports the total for included supported fee types and leaves it
+  unavailable for unsupported types. Robinhood bundles its L1 posting charge
+  into the gas paid. [Robinhood gas and fees](https://docs.robinhood.com/chain/gas-and-fees/)
 - A pending transaction's reported raw gas rate is not an interpreted fee value
   and follows the unanchored pending-transaction boundary above.
 

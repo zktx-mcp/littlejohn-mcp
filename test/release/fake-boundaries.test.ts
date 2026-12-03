@@ -278,6 +278,7 @@ describe("release fake boundaries", () => {
         LITTLEJOHN_MCP_RELEASE_ASSET_SOURCE_URL: "http://inherited.invalid/assets",
         littlejohn_mcp_release_asset_source_url: "http://alias.invalid/assets",
         LITTLEJOHN_MCP_RPC_URL: "http://inherited.invalid",
+        LITTLEJOHN_MCP_ETHEREUM_RPC_URL: "https://unapproved.invalid",
         LiTtLeJoHn_McP_RpC_Url: "http://alias.invalid",
         NODE_EXTRA_CA_CERTS: "/inherited/ca.pem",
         node_extra_ca_certs: "/alias/ca.pem",

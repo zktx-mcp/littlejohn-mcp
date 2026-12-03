@@ -28,7 +28,7 @@ export class ImmutableReadApplication {
 
   constructor(private readonly ports: Readonly<{
     signal: AbortSignal; work: PresentationWorkBudget; snapshots: PresentationSnapshotStore;
-    bindings: CapabilityBindingRegistry; accountAssets: AccountAssetApplicationPort;
+    bindings: Pick<CapabilityBindingRegistry, "invoke">; accountAssets: AccountAssetApplicationPort;
     token: TokenCatalogQueryApplicationPort; activity: ReceiptActivityPort;
   }>) {
     const abort = (): void => {for (const controller of this.#controllers) controller.abort();};

@@ -1,3 +1,4 @@
+import {readRuntimeConfiguration} from "../../src/runtime/configuration.js";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import {
@@ -138,8 +139,9 @@ afterEach(async () => {
 const createHarness = (
   steps: readonly RpcStep[],
   wallet = disconnectedWallet(),
+  network?: Parameters<typeof createChainHandlerHarness>[0]["network"],
 ): ChainHandlerHarness => {
-  const created = createChainHandlerHarness({ rpc: new ScriptedRpc(steps), encoder, wallet });
+  const created = createChainHandlerHarness({ rpc: new ScriptedRpc(steps), encoder, wallet, ...(network && {network}) });
   openHarnesses.push(created);
   return created;
 };
@@ -795,6 +797,23 @@ describe("Robinhood Chain read handlers", () => {
     expect(result.data.type).toBe("3");
     expect(result.data.fee).toEqual({ kind: "unsupported", type: "3" });
     expect(result.warnings.map(({ code }) => code)).toContain("unsupported_transaction_type");
+  });
+
+  it.each([["0x2", "105000"], ["0x3", null]] as const)("reports a supported receipt total and withholds an unsupported total for %s", async (type, expected) => {
+    const network = readRuntimeConfiguration({LITTLEJOHN_MCP_ETHEREUM_RPC_URL: "https://ethereum.example"}).ethereumRpc!;
+    const service = createHarness([
+      rpcValue("eth_chainId", "0x1"),
+      rpcValue("eth_getTransactionByHash", {...includedTransaction(), type, chainId: "0x1", accessList: [],
+        gasPrice: "0x5", maxFeePerGas: "0x6", maxPriorityFeePerGas: "0x1"}),
+      rpcValue("eth_getTransactionReceipt", {...includedReceipt(), type, effectiveGasPrice: "0x5",
+        ...(type === "0x3" ? {blobGasUsed: "0x20000", blobGasPrice: "0x2"} : {})}),
+      rpcValue("eth_getBlockByHash", block("0x10")),
+    ], disconnectedWallet(), network);
+    const result = await service.invoke(transactionInspectCapability, {transactionHash, chainId: network.chain.chainId});
+    expectSuccess(result);
+    expect(result.data.inclusion).toMatchObject({status: "included", receipt: {
+      totalNetworkFee: expected === null ? null : {raw: expected, asset: {kind: "native", chainId: network.chain.chainId}},
+    }});
   });
 
   it("binds an included receipt and canonical ERC-20 event to one exact block", async () => {

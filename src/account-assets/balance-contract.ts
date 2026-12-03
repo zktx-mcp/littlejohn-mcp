@@ -1,3 +1,4 @@
+import {productChainId} from "../registry/client.js";
 import {z} from "zod";
 
 import {canonicalAmountSchema, erc20AssetIdentitySchema, type CanonicalAmount} from "../evm/amounts.js";
@@ -9,7 +10,7 @@ import {evmAddressInputSchema} from "../evm/address-input.js";
 import {jsonObject} from "../core/client.js";
 import {blockSelectorSchema, chainAnchorSchema} from "../evm/primitives.js";
 import {isStrictlyOrderedUnique} from "../core/client.js";
-import {evmAddressSchema} from "../evm/identities.js";
+import {evmAddressSchema, evmChainIdSchema} from "../evm/identities.js";
 
 const canonicalTokenInputSchema = (minimum: 0 | 1) => z.array(evmAddressInputSchema)
   .min(minimum)
@@ -18,12 +19,14 @@ const canonicalTokenInputSchema = (minimum: 0 | 1) => z.array(evmAddressInputSch
 
 export const accountBalanceInputSchema = z.discriminatedUnion("includeNative", [
   jsonObject({
+    chainId: evmChainIdSchema.optional(),
     account: addressTargetSchema,
     includeNative: z.literal(true),
     tokens: canonicalTokenInputSchema(0),
     block: blockSelectorSchema,
   }).strict(),
   jsonObject({
+    chainId: evmChainIdSchema.optional(),
     account: addressTargetSchema,
     includeNative: z.literal(false),
     tokens: canonicalTokenInputSchema(1),
@@ -113,6 +116,7 @@ export const assertAccountBalanceRequestSemantics = (
   input: AccountBalanceInput,
   data: AccountBalanceData,
 ): void => {
+  if ((input.chainId ?? productChainId) !== data.block.chainId) throw new TypeError("Requested chain mismatch.");
   if (input.account.kind === "address" && input.account.address !== data.account) {
     throw new TypeError("Account target mismatch.");
   }

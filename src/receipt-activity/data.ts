@@ -1,3 +1,4 @@
+import {productChainId} from "../registry/client.js";
 import { z } from "zod";
 import {canonicalAmountSchema, uint256DecimalSchema, type CanonicalAmount} from "../evm/amounts.js";
 import {chainAnchorSchema} from "../evm/primitives.js";
@@ -5,7 +6,7 @@ import {evmAccountIdentitySchema, evmAddressSchema, sameEvmAccountIdentity} from
 import { hash32Schema, jsonObject, observationIdSchema, utcTimestampSchema, canonicalJsonStringify, captureCanonicalJson, isStrictlyOrderedUnique } from "../core/client.js";
 import { readCapabilityLimits } from "../evm/read-limits.js";
 import { uniswapV4ExpectedEffectSchema } from "../protocols/uniswap-v4/effects.js";
-import { nativeAssetUnitDefinition } from "../registry/native-asset.js";
+import { nativeAssetUnitFor } from "../registry/native-asset.js";
 import { reviewedRequestReferenceSchema } from "../review/request-reference.js";
 import { evaluateReceiptEffects } from "./verification.js";
 
@@ -59,10 +60,11 @@ export const receiptInspectionDataSchema = z.discriminatedUnion("status", [
       value.fees.amount.asset.kind !== "native" || value.fees.amount.asset.chainId !== value.account.chainId ||
       value.fees.amount.quantityObservationId !== value.quantityObservationId ||
       value.fees.amount.decimals.status !== "available" ||
-      value.fees.amount.decimals.value !== nativeAssetUnitDefinition.decimals ||
+      value.fees.amount.decimals.value !== nativeAssetUnitFor(value.block.chainId)?.decimals ||
       value.fees.amount.decimals.observationId !== value.nativeUnitsObservationId ||
       !uint256DecimalSchema.safeParse(value.fees.amount.raw).success ||
       BigInt(value.fees.amount.raw) !== BigInt(value.fees.gasUsed) * BigInt(value.fees.effectiveGasPrice)) invalid();
+  if (value.block.chainId !== productChainId && (value.conditions !== null || value.events.some(event => event.kind !== "erc20_approval") || value.postState.length !== 0)) invalid();
   const tokens = value.conditions === null ? [] : value.conditions.kind === "swap"
     ? [value.conditions.tokenIn, value.conditions.tokenOut] : [value.conditions.token];
   for (const amount of [...value.movements.map((entry) => entry.amount),

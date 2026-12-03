@@ -1,7 +1,7 @@
 import {assertObservationAuthorityRegistrationOwns, bindCapability, captureCanonicalJson, type HandlerInvocationContext, type InvocationBoundaryPorts, type ObservationWriter} from "../core/index.js";
 import {productUsdgAsset} from "../registry/client.js";
 import { normalizePinnedEvmReadFailure, type ChainInvocationContext } from "../chain/index.js";
-import { projectOfficialAssetSnapshotEvidence } from "../registry/index.js";
+import { isActiveOfficialAsset, projectOfficialAssetSnapshotEvidence } from "../registry/index.js";
 import { CapabilityReadExecutionOwner } from "../runtime/read-execution.js";
 import { PoolPriceReadError, poolPriceFailureStatus } from "../protocols/pool-price-contract.js";
 import {
@@ -56,6 +56,9 @@ export const createStockTokenPriceApplication = (dependencies: StockTokenPriceDe
           reason: matches.length === 0 ? "official_asset_not_found" : "official_asset_ambiguous", candidates: matches,
         };
         const member = matches[0]!;
+        if (!isActiveOfficialAsset(member)) return {
+          status: "selection_unavailable", snapshot, reason: "official_asset_not_active", candidates: matches,
+        };
         const sourceObservation = await dependencies.source.read(member.contractAddress, chainContext.signal);
         const source = admitPoolCandidateSourceResult(member.contractAddress, sourceObservation.result);
         assertObservationAuthorityRegistrationOwns(dependencies.source.observationAuthorityRegistration,

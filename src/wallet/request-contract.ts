@@ -4,7 +4,7 @@ import {dynamicFeeTransactionRequestSchema, type DynamicFeeTransactionRequest} f
 import { reviewedRequestReferenceSchema, type ReviewedRequestReference } from "../review/request-reference.js";
 import { exchangeLimits } from "../review/limits.js";
 import { signingResponseContextSchema } from "../review/signing-contracts.js";
-import { signingPayloadSchema, signingMethod } from "../review/signing-payload.js";
+import { signingPayloadSchema, signingPayloadMatchesChain, signingMethod } from "../review/signing-payload.js";
 import { requestReviewLimits } from "../review/request-limits.js";
 import { dataSignatureSchema } from "../intelligence/signature-contract.js";
 
@@ -37,7 +37,7 @@ export const walletSigningInputSchema = jsonObject({
   context: signingResponseContextSchema, sessionSourceId: fixedIdentifierSchema,
   sendExpiresAt: utcTimestampSchema,
 }).strict().superRefine((value, context) => {
-  if (signingMethod(value.payload) !== value.context.method ||
+  if (!signingPayloadMatchesChain(value.payload, value.context.account.chainId) || signingMethod(value.payload) !== value.context.method ||
       utf8ByteLength(canonicalJsonStringify(captureCanonicalJson(value))) > requestReviewLimits.reviewUtf8Bytes) {
     context.addIssue({ code: "custom", message: "The signing request differs from its method or envelope." });
   }

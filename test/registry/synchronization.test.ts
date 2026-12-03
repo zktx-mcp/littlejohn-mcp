@@ -56,7 +56,7 @@ describe("official asset synchronization", () => {
     const owner = new AbortController();
     const synchronization = createOfficialAssetSynchronization({
       source: Object.freeze({ read: sourceRead }),
-      store: Object.freeze({ readSnapshot: () => stored, replaceSnapshot }),
+      store: Object.freeze({ markRefreshFailed: vi.fn(), readSnapshot: () => stored, replaceSnapshot }),
       signal: owner.signal,
     });
 
@@ -102,7 +102,7 @@ describe("official asset synchronization", () => {
     });
     synchronization = createOfficialAssetSynchronization({
       source,
-      store: Object.freeze({ readSnapshot: () => undefined, replaceSnapshot: vi.fn() }),
+      store: Object.freeze({ markRefreshFailed: vi.fn(), readSnapshot: () => undefined, replaceSnapshot: vi.fn() }),
       signal: new AbortController().signal,
     });
 
@@ -142,7 +142,7 @@ describe("official asset synchronization", () => {
     const observation = await sourceObservation();
     const prior = committed(observation, 2);
     const store: OfficialAssetSnapshotStore = Object.freeze({
-      readSnapshot: () => prior,
+      markRefreshFailed: vi.fn(), readSnapshot: () => prior,
       replaceSnapshot: vi.fn(),
     });
     const synchronization = createOfficialAssetSynchronization({
@@ -161,6 +161,7 @@ describe("official asset synchronization", () => {
       storedRevision: prior.revision,
       reason: "source_unavailable",
     });
+    expect(store.markRefreshFailed).toHaveBeenCalledWith(prior.revision);
     expect(store.replaceSnapshot).not.toHaveBeenCalled();
     await synchronization.close();
   });
@@ -185,7 +186,7 @@ describe("official asset synchronization", () => {
     const synchronization = createOfficialAssetSynchronization({
       source,
       store: Object.freeze({
-        readSnapshot: () => undefined,
+        markRefreshFailed: vi.fn(), readSnapshot: () => undefined,
         replaceSnapshot,
       }),
       signal: new AbortController().signal,
@@ -218,7 +219,7 @@ describe("official asset synchronization", () => {
     const synchronization = createOfficialAssetSynchronization({
       source: Object.freeze({ read: sourceRead }),
       store: Object.freeze({
-        readSnapshot: () => stored,
+        markRefreshFailed: vi.fn(), readSnapshot: () => stored,
         replaceSnapshot: (input: RobinhoodOfficialAssetSourceObservation) =>
           (stored = committed(input, 3)),
       }),
@@ -243,7 +244,7 @@ describe("official asset synchronization", () => {
     const localFailure = new Error("local source bug");
     const sourceFailure = createOfficialAssetSynchronization({
       source: Object.freeze({ read: async () => { throw localFailure; } }),
-      store: Object.freeze({ readSnapshot: () => undefined, replaceSnapshot: vi.fn() }),
+      store: Object.freeze({ markRefreshFailed: vi.fn(), readSnapshot: () => undefined, replaceSnapshot: vi.fn() }),
       signal: new AbortController().signal,
     });
     await expect(sourceFailure.synchronize(new AbortController().signal)).rejects.toBe(localFailure);
@@ -253,7 +254,7 @@ describe("official asset synchronization", () => {
     const storage = createOfficialAssetSynchronization({
       source: Object.freeze({ read: vi.fn() }),
       store: Object.freeze({
-        readSnapshot: () => { throw storageFailure; },
+        markRefreshFailed: vi.fn(), readSnapshot: () => { throw storageFailure; },
         replaceSnapshot: vi.fn(),
       }),
       signal: new AbortController().signal,

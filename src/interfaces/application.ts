@@ -11,6 +11,7 @@ import { extendReviewPresentationRoutes } from "./review-presentation-routes.js"
 import type { SigningApplicationPort } from "../review/signing-application-contracts.js";
 import type { ExchangeApplicationPort } from "../review/application-contracts.js";
 import type { ReceiptActivityPort } from "../receipt-activity/application-contracts.js";
+import type {AdmitReviewDiscard} from "../review/material-port.js";
 import type { ReviewPresentationSource } from "../runtime/presentation-snapshot.js";
 import type { uniswapV4PoolsCapability } from "../protocols/uniswap-v4/pools.js";
 import type { AccountAssetApplicationPort } from "../account-assets/index.js";
@@ -45,6 +46,7 @@ export interface InterfaceOwnerApplicationContext
   readonly signing: SigningApplicationPort;
   readonly activity: ReceiptActivityPort;
   readonly reviewPresentations: ReviewPresentationSource;
+  readonly admitReviewDiscard: AdmitReviewDiscard;
   readonly uniswapV4Pools: CapabilityBinding<typeof uniswapV4PoolsCapability>;
   readonly walletConnection: WalletConnectionReadCapabilityPort;
   readonly walletOperations: WalletManagementPort;
@@ -79,7 +81,7 @@ export const createInterfaceOwnerApplicationFactory = (): InterfaceOwnerApplicat
     const publicRoutes = extendPublicInterfaceRoutes({ routes: context.routes, bindings: readBindings, supportManifest });
     const tokenRoutes = extendTokenCatalogQueryRoutes({
       routes: publicRoutes,
-      inspection: context.tokenInspection,
+      inspection: context.tokenInspection, readBindings,
       queries: context.tokenCatalogQueries,
     });
     const work = new PresentationWorkBudget();
@@ -89,7 +91,7 @@ export const createInterfaceOwnerApplicationFactory = (): InterfaceOwnerApplicat
     const cards = new PresentationCardApplication({
       work, ownerSignal: context.signal,
       clock: context.clock, store: context.cardStore, snapshots: context.snapshots,
-      reviews: context.reviewPresentations, domains: {
+      reviews: context.reviewPresentations, admitReviewDiscard: context.admitReviewDiscard, domains: {
         wallet: context.walletOperations, token: context.tokenCatalogManagement,
         signing: context.signing, exchange: context.exchange,
       },

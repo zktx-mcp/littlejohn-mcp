@@ -2,12 +2,12 @@ import {walletBoundAccountReferenceSchema} from "../wallet/bound-account-contrac
 import { z } from "zod";
 import {addressTargetSchema} from "../evm/address-target.js";
 import {canonicalJsonStringify, captureCanonicalJson, deepFreezeValue, fixedIdentifierSchema, hash32Schema, jsonObject, operationIdSchema, sha256Bytes, unsignedDecimalSchema, utcTimestampSchema, utf8ByteLength} from "../core/client.js";
-import {evmAccountIdentitySchema, sameEvmAccountIdentity} from "../evm/identities.js";
-import {productChainId} from "../registry/client.js";
+import {evmChainIdSchema, evmAccountIdentitySchema, sameEvmAccountIdentity} from "../evm/identities.js";
+import {productChainId, productChainIds} from "../registry/client.js";
 import { dataSignatureBytes, dataSignatureSchema } from "../intelligence/signature-contract.js";
 import { requestReviewLimits } from "./request-limits.js";
 import { requestInitiatedBySchema } from "./direct-decision.js";
-import { signingMethod, signingPayloadSchema } from "./signing-payload.js";
+import { signingMethod, signingPayloadMatchesChain, signingPayloadSchema } from "./signing-payload.js";
 import { walletSessionRequirements } from "../wallet/session-requirements.js";
 
 const bounded = (value: unknown, context: z.RefinementCtx): void => {
@@ -15,12 +15,16 @@ const bounded = (value: unknown, context: z.RefinementCtx): void => {
     context.addIssue({ code: "custom", message: "The complete signing decision exceeds its input envelope." });
   }
 };
-export const signingCommandSchema = jsonObject({ account: addressTargetSchema, payload: signingPayloadSchema }).strict().superRefine(bounded);
+export const signingCommandSchema = jsonObject({
+  chainId: evmChainIdSchema.refine(chainId => productChainIds.includes(chainId)).optional(),
+  account: addressTargetSchema, payload: signingPayloadSchema,
+}).strict().superRefine(bounded).refine(value => signingPayloadMatchesChain(value.payload, value.chainId ?? productChainId),
+  "Signing domain differs from the selected network.");
 export type SigningCommand = z.infer<typeof signingCommandSchema>;
 export const signingMethodSchema = z.enum(walletSessionRequirements.optionalMethods);
 export const signingResponseContextSchema = jsonObject({
   operationId: operationIdSchema,
-  account: evmAccountIdentitySchema.refine((account) => account.chainId === productChainId),
+  account: evmAccountIdentitySchema.refine((account) => productChainIds.includes(account.chainId)),
   method: signingMethodSchema, messageHash: hash32Schema,
 }).strict();
 export type SigningResponseContext = z.infer<typeof signingResponseContextSchema>;
@@ -33,7 +37,7 @@ export const signingReviewSchema = signingResponseContextSchema.extend({
   bounded(value, context);
   if (value.permission.connectionId.length === 0 || !sameEvmAccountIdentity(value.permission.account, value.account) ||
       value.permission.requiredMethods.length !== 1 || value.permission.requiredMethods[0] !== value.method ||
-      signingMethod(value.payload) !== value.method || value.actionExpiresAt <= value.createdAt ||
+      !signingPayloadMatchesChain(value.payload, value.account.chainId) || signingMethod(value.payload) !== value.method || value.actionExpiresAt <= value.createdAt ||
       Date.parse(value.actionExpiresAt) - Date.parse(value.createdAt) > requestReviewLimits.reviewLifetimeMilliseconds) {
     context.addIssue({ code: "custom", message: "Signing Review method or lifetime is inconsistent." });
   }

@@ -58,12 +58,12 @@ const fixture = async (carriage: "intact" | "missing" | "changed" = "intact", op
       if (options.failTerminalWrite && after.kind !== "preparing" && after.outcome?.kind === "signing") throw new Error("The terminal card write failed.");
       return store.replace(before, after);
     } },
-    snapshots: database.presentationSnapshotStore(), reviews: source.materials,
+    admitReviewDiscard: source.materials.admitReviewDiscard, snapshots: database.presentationSnapshotStore(), reviews: source.materials,
     domains: {
       signing: { prepareConfirm: source.coordinator.prepareConfirm.bind(source.coordinator), start: source.coordinator.start.bind(source.coordinator), confirm: source.coordinator.confirm.bind(source.coordinator),
         cancel: source.coordinator.cancel.bind(source.coordinator), get: (operationId) => ({ operationId, review: source.coordinator.get(operationId) }) },
-      wallet: { prepareReview: unexpected, discardPreparedReview: () => {}, getReviewSource: () => { throw new Error("Unexpected wallet Review source."); }, getAccountSelection: unexpected, selectAccount: unexpected, review: unexpected, decide: unexpected, get: unexpected, getPresentation: unexpected, cancel: unexpected },
-      token: { prepareReview: unexpected, discardPreparedReview: () => {}, getReviewSource: () => { throw new Error("Unexpected Token Review source."); }, review: unexpected, decide: unexpected, getOperation: () => { throw new Error("Unexpected Token read."); } },
+      wallet: { prepareReview: unexpected, discardPreparedReview: () => {}, getReviewSource: () => { throw new Error("Unexpected wallet Review source."); }, getAccountSelection: unexpected, selectAccount: unexpected, review: unexpected, decide: unexpected, get: unexpected, readStoredOperation: () => {throw new Error("Unexpected stored Wallet operation read.");}, getPresentation: unexpected, cancel: unexpected },
+      token: { prepareReview: unexpected, discardPreparedReview: () => {}, getReviewSource: () => { throw new Error("Unexpected Token Review source."); }, review: unexpected, decide: unexpected, readStoredOperation: () => { throw new Error("Unexpected Token read."); } },
       exchange: { prepareConfirm: unexpected, start: unexpected, confirm: unexpected, get: () => { throw new Error("Unexpected transaction read."); }, cancel: () => { throw new Error("Unexpected transaction cancellation."); } },
     } });
   const signal = new AbortController();

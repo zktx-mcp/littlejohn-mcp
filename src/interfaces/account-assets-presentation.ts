@@ -1,6 +1,6 @@
 import { formatAmount } from "../evm/amounts.js";
-import { nativeAssetUnitDefinition } from "../registry/client.js";
-import { presentationCopy as copy, tokenTextIssue } from "./presentation-copy.js";
+import { nativeAssetUnitFor } from "../registry/client.js";
+import { presentationCopy as copy, robinhoodStatusText, tokenTextIssue } from "./presentation-copy.js";
 import type { TokenOptionalTextUnavailableReason, TokenSelection } from "../token-catalog/client.js";
 
 import type {
@@ -27,9 +27,11 @@ export interface AccountAssetHumanIdentityView {
 }
 
 export type AccountAssetClassificationView =
+  | Readonly<{kind: "erc20"; label: null; limitation: null}>
   | Readonly<{
       kind: "robinhood_stock_token";
       label: "Robinhood Stock Token";
+      status: string;
       limitation: null;
     }>
   | Readonly<{
@@ -76,9 +78,11 @@ const classificationView = (
     return Object.freeze({
       kind: "robinhood_stock_token",
       label: copy.classification.robinhood_stock_token,
+      status: robinhoodStatusText(classification.member.status),
       limitation: null,
     });
   }
+  if (classification.kind === "erc20") return {kind: "erc20", label: null, limitation: null};
   if (classification.kind === "custom_erc20") {
     return Object.freeze({
       kind: "custom_erc20",
@@ -175,6 +179,7 @@ export const projectAccountAssetCollectionView = (result: AccountAssetCollection
   });
 };
 
-export const nativeAccountBalanceText = (native: AccountAssetCollectionSuccess["native"]): string =>
-  native.asset.kind === "native" && native.asset.chainId === nativeAssetUnitDefinition.asset.chainId
-    ? `${formatAmount(native.rawBalance, nativeAssetUnitDefinition.decimals)} ETH` : copy.label.amountUnavailable;
+export const nativeAccountBalanceText = (native: AccountAssetCollectionSuccess["native"]): string => {
+  const unit = nativeAssetUnitFor(native.asset.chainId);
+  return unit === undefined ? copy.label.amountUnavailable : `${formatAmount(native.rawBalance, unit.decimals)} ETH`;
+};

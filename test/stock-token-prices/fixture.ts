@@ -30,7 +30,7 @@ export const v4Pool = "0xc748f4671a867db48b552f6b7650bf3255e05f80f00e3f7aad1b17c
 export const dynamicPool = "0xa2347ba69167e5602f74640ffbf737ee7cdd825e4726d3462564fc6533070147";
 export const block = chainAnchorSchema.parse({ chainId: "eip155:4663", blockNumber: "100",
   blockHash: `0x${"1".repeat(64)}`, blockTimestamp: "2026-09-16T08:00:00.000Z" });
-export const member: OfficialAssetSourceMember = { assetUid: parseHash32(`0x${"7".repeat(64)}`),
+export const member: OfficialAssetSourceMember = { status: "active", assetUid: parseHash32(`0x${"7".repeat(64)}`),
   contractAddress: stock, sourceName: "Apple", sourceSymbol: "AAPL" };
 export const candidateRow = (version = "v4", poolId = v4Pool) => ({ chainId: "robinhood", dexId: "uniswap",
   labels: [version], pairAddress: poolId, baseToken: { address: stock }, quoteToken: { address: usdg }, priceUsd: "999999999" });

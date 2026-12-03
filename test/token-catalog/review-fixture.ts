@@ -22,7 +22,7 @@ export const tokenReviewFixture = (options: Readonly<{
       decision: { name: options.missingMetadata ? { status: "unavailable", reason: "unsafe_text" } : { status: "available", value: "Example Token" },
         symbol: { status: "available", value: "TOK" }, officialClassification: options.classification ?? "unlisted", warningCodes: ["partial_result"] },
       fixedEvidence: { inspectionBlock: block, officialSnapshotRevision: revision,
-        officialEvidence: options.classification === "official" ? { assetUid: `0x${"cd".repeat(32)}`, snapshotRevision: revision, verificationBlock: block } : null },
+        officialEvidence: options.classification === "official" ? { status: "active", assetUid: `0x${"cd".repeat(32)}`, snapshotRevision: revision, verificationBlock: block } : null },
     }),
   };
   return parseTokenSelectionReview({ ...base, reviewDigest: tokenSelectionReviewDigest(base) });

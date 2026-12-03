@@ -4,6 +4,8 @@ import {resolve} from "node:path";
 
 import { describe, expect, it } from "vitest";
 
+import {connectedAccountResult} from "../../wallet/connection-result-fixture.js";
+import {stockTokensHumanSummary} from "../../../src/interfaces/stock-token-price-presentation.js";
 import {presentationContractRegistry, presentationContracts} from "../../../src/interfaces/mcp-app/registry.js";
 import {renderApplicationFailure, renderOperation, renderPresentation, renderWalletDisconnectTargets, renderCardOperation, renderWalletAccountControls, renderReviewControls} from "../../../src/interfaces/mcp-app/view/renderers.js";
 import {operationReviewContext} from "../../../src/interfaces/mcp-app/view/operation-lifecycle.js";
@@ -19,7 +21,7 @@ import { parseWalletManagementOperation, parseWalletReview, walletReviewDigest }
 import { createWalletFailure } from "../../../src/wallet/operation-error.js";
 import { captureCanonicalJson } from "../../../src/core/client.js";
 import {createFieldIssue} from "../../../src/core/evidence.js";
-import { createPriceFixture } from "../../stock-token-prices/fixture.js";
+import { createPriceFixture, member as stockMember } from "../../stock-token-prices/fixture.js";
 import { stockTokenPricesCapability, stockTokensCapability } from "../../../src/stock-token-prices/contracts.js";
 import { createApplicationFailure } from "../../../src/core/client.js";
 import { stockTokenPricesErrorRegistry } from "../../../src/stock-token-prices/contracts.js";
@@ -67,6 +69,19 @@ describe("account balance meaning", () => {
 });
 
 describe("Wallet decision and result meaning", () => {
+  it.each([
+    {networks: ["eip155:1"], names: ["Ethereum Mainnet"]},
+    {networks: ["eip155:1", "eip155:4663"], names: ["Ethereum Mainnet", "Robinhood Chain"]},
+  ])("shows only observed account networks in the connection card ($names)", async ({networks, names}) => {
+    const accounts = networks.map(network => `${network}:${address}`);
+    const result = await connectedAccountResult(accounts);
+    const entry = presentationContracts.walletConnection;
+    const value = entry.parseResult({}, result);
+    const card = renderPresentation(entry, value).node;
+    const shown = [...card.querySelectorAll("dl")].map(list => fields(list).get("Network")).filter(Boolean);
+    expect(shown).toEqual(names);
+  });
+
   it.each(["1", "2"])("does not infer multiple connections from an unresolved result with count %s", async (sessionCount) => {
     const data = {status: "unresolved", sessionCount};
     const harness = createCapabilityHarness();
@@ -209,13 +224,16 @@ const fields = (list: Element | null): ReadonlyMap<string, string> => {
 };
 
 describe("Wallet disconnect Review presentation", () => {
-  it("shows the complete unresolved session set without inventing an account", () => {
+  it.each([false, true])("only attributes networks to sessions with known facts (first session available: %s)", (known) => {
     const sourceIds = [1, 2].map((value) => `wallet-session:${Buffer.alloc(32, value).toString("base64url")}`).sort();
     const input = {
       contractVersion: "1", domain: "wallet", kind: "disconnect", operationId: Buffer.alloc(32, 3).toString("base64url"),
       createdAt: "2026-07-14T00:00:00.000Z", actionExpiresAt: "2026-07-14T00:05:00.000Z",
       target: { chainId: "eip155:4663" }, decision: { action: "disconnect_session" },
-      precondition: { connectionRevision: "3", targetSet: {kind: "inline", targets: sourceIds.map((sourceId) => ({status: "unavailable", sourceId, reason: "adapter_invalid"}))} },
+      precondition: { connectionRevision: "3", targetSet: {kind: "inline", targets: sourceIds.map((sourceId, index) => index === 0 && known
+        ? {status: "available", sourceId, connection: {status: "connected", connectionId: sourceId, expiresAt: "2026-07-15T00:00:00.000Z",
+          namespaces: [{key: "eip155", accounts: [`eip155:1:${address}`], methods: ["eth_sendTransaction"], events: []}]}}
+        : {status: "unavailable", sourceId, reason: "adapter_invalid"})} },
     };
     const review = parseWalletReview({ ...input, reviewDigest: walletReviewDigest(input) });
     const rendered = renderPresentation(presentationContracts.walletReview, captureCanonicalJson({ status: "review", review }));
@@ -225,9 +243,49 @@ describe("Wallet disconnect Review presentation", () => {
     expect(rendered.node.textContent).toContain("does not transfer assets");
     for (const id of sourceIds) expect(rendered.node.textContent).toContain(id);
     const labels = [...rendered.node.querySelectorAll("dt")].map((label) => label.textContent);
-    expect(labels).not.toContain("Account");
+    const sessions = [...rendered.node.querySelectorAll(".wallet-disconnect-targets > section")];
+    expect(labels.includes("Account")).toBe(known);
+    expect(sessions[0]?.textContent?.includes("Ethereum Mainnet")).toBe(known);
+    expect(sessions[1]?.textContent).toContain("adapter_invalid");
+    expect([...sessions[1]!.querySelectorAll("dt")].map(node => node.textContent)).not.toContain("Network");
+    expect(rendered.node.textContent).not.toContain("Robinhood Chain");
     expect(labels).not.toContain("Session expires");
   });
+});
+
+describe("chain identity on saved results", () => {
+  it.each([["eip155:1", "Ethereum Mainnet"], ["eip155:4663", "Robinhood Chain"]])("preserves the %s subject and distinguishes a missing record from a stored hash", (chainId, network) => {
+    const account = {chainId, address}, transactionHash = "0x" + "ab".repeat(32);
+    const cases = [
+      [presentationContracts.activityTransaction, {account, transactionHash}, null],
+      [presentationContracts.activityTransaction, {account, transactionHash},
+        {account, transactionHash, origin: {kind: "user_lookup"}, receivedAt: "2026-07-21T00:00:00.000Z", observedTransaction: null, inspection: null}],
+      [presentationContracts.activityTransactions, {account, cursor: null}, {account, records: [], nextCursor: null}],
+      [presentationContracts.tokenSelections, {account: {kind: "address", address}, chainId}, {account, selections: [], nextCursor: null}],
+    ] as const;
+    for (const [entry, input, data] of cases) {
+      const normalized = entry.parseInput(input);
+      const result = entry.parseResult(normalized, data);
+      const labels = fields(renderPresentation(entry, result, normalized).node.querySelector("dl"));
+      expect(labels.get("Network")).toBe(network);
+      expect(labels.get("Account")).toBe(address);
+      if (entry === presentationContracts.activityTransaction) expect(labels.get("Transaction hash")).toBe(transactionHash);
+    }
+  });
+
+  it.each([["active", "Active"], ["inactive", "Inactive"], ["unspecified", "Not specified"]] as const)(
+    "presents the %s provider status for the same catalog member", async (status, label) => {
+      const fixture = createPriceFixture({members: [{...stockMember, status}]});
+      try {
+        const value = await fixture.bindings.invoke(stockTokensCapability, {}, {signal: new AbortController().signal});
+        if (!value.ok) throw new Error(JSON.stringify(value));
+        const entry = presentationContracts.stockTokens;
+        const result = entry.parseResult({}, value);
+        const card = renderPresentation(entry, result).node;
+        expect(fields(card.querySelector("section dl")).get("Robinhood asset status")).toBe(label);
+        expect(stockTokensHumanSummary(value.data)).toContain(`Robinhood asset status: ${label}`);
+      } finally { await fixture.close(); }
+    });
 });
 
 describe("Address inspection presentation", () => {
@@ -248,18 +306,18 @@ describe("Address inspection presentation", () => {
     warnings: [],
   });
 
-  it("renders empty code without an analysis panel or address-type claim", () => {
+  it.each([["eip155:1", "Ethereum Mainnet"], ["eip155:4663", "Robinhood Chain"]])("renders empty code on %s without an address-type claim", (chainId, network) => {
     const entry = presentationContracts.addressInspection;
     const rendered = renderPresentation(entry, success({
       status: "no_runtime_code_observed",
       address,
-      block,
+      block: {...block, chainId},
       runtimeCode: "0x",
     }) as never);
 
     expect(rendered.node.querySelector("h1")?.textContent).toBe("Address information");
     expect(fields(rendered.node.querySelector("dl"))).toEqual(new Map<string, string>([
-      ["Account", address],
+      ["Account", address], ["Network", network],
     ]));
     expect(rendered.node.textContent).not.toMatch(/Source checks|Declared functions/iu);
     expect(rendered.node.textContent).toContain(
@@ -476,8 +534,8 @@ describe("Token selection operation presentation", () => {
     const rendered = renderOperation(entry, admitted);
 
     expect(fields(rendered.node.querySelector("dl"))).toEqual(new Map<string, string>([
-      ["Account", operation.result.selection.selection.account.address],
-      ["Token", operation.result.selection.selection.asset.address],
+      ["Account", operation.result.selection.selection.account.address], ["Network", "Robinhood Chain"],
+      ["Token", operation.result.selection.selection.asset.address], ["Token visibility", kind === "add" ? "Shown" : "Hidden"],
       ["Completed at", operation.completedAt],
     ]));
     if (kind === "remove") expect(rendered.node.querySelector("details")).toBeNull();

@@ -86,6 +86,18 @@ const officialAssetNotFoundSchema = jsonObject({
   snapshot: officialAssetSnapshotEvidenceSchema,
 }).strict();
 
+const officialAssetNotActiveSchema = jsonObject({
+  status: z.literal("unavailable"),
+  reason: z.literal("official_asset_not_active"),
+  ...requestShape,
+  snapshot: officialAssetSnapshotEvidenceSchema,
+  member: officialAssetSourceMemberSchema,
+}).strict().superRefine((value, context) => {
+  if (value.member.status === "active" || value.member.sourceSymbol !== value.symbol) {
+    context.addIssue({ code: "custom", message: "Inactive market result differs from its selected member." });
+  }
+});
+
 const officialAssetSymbolAmbiguousSchema = jsonObject({
   status: z.literal("unavailable"),
   reason: z.literal("official_asset_symbol_ambiguous"),
@@ -196,6 +208,7 @@ const tradeHistoryAvailableSchema = jsonObject({
 
 export const stockTokenTradeHistoryDataSchema = z.union([
   officialAssetNotFoundSchema,
+  officialAssetNotActiveSchema,
   officialAssetSymbolAmbiguousSchema,
   stockFactoryUnavailableSchema,
   tokenDecimalsUnavailableSchema,
@@ -261,7 +274,7 @@ export const assertStockTokenTradeHistoryIntrinsicData = (
 ): void => {
   if (!("officialAsset" in data)) return;
   const member = data.officialAsset.member;
-  if (data.symbol !== member.sourceSymbol || data.block.chainId !== productChainId) {
+  if (member.status !== "active" || data.symbol !== member.sourceSymbol || data.block.chainId !== productChainId) {
     throw new TypeError("Trade-history official identity is inconsistent.");
   }
   if ("reason" in data && data.reason === "stock_factory_unavailable") {
@@ -269,7 +282,7 @@ export const assertStockTokenTradeHistoryIntrinsicData = (
       data.stockFactory.member.assetUid !== member.assetUid ||
       data.stockFactory.member.contractAddress !== member.contractAddress ||
       data.stockFactory.member.sourceName !== member.sourceName ||
-      data.stockFactory.member.sourceSymbol !== member.sourceSymbol
+      data.stockFactory.member.sourceSymbol !== member.sourceSymbol || data.stockFactory.member.status !== member.status
     ) {
       throw new TypeError("Trade-history StockFactory unavailable identity is inconsistent.");
     }

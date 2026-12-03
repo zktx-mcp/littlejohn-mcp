@@ -23,7 +23,12 @@ export type RequestReviewMaterial =
 export type ConsumedRequest =
   | (Readonly<{ kind: "transaction" }> & ConsumedExchangeRequest)
   | Readonly<{ kind: "signing"; payload: SigningPayload; context: SigningResponseContext }>;
+export type AdmitReviewDiscard = (source: Readonly<{
+  kind: RequestReviewMaterial["kind"]; operationId: string; resultDigest: string; expiresAt: string;
+}>) => Readonly<{status: "ready"; afterCommit: () => void}> | Readonly<{status: "missing" | "prepared" | "inconsistent"}>;
+
 export interface RequestReviewMaterialStore {
+  readonly admitReviewDiscard: AdmitReviewDiscard;
   reserve(operationId: string, createdAt: string, expiresAt: string): RequestReviewReservation;
   publish(reservation: RequestReviewReservation, material: RequestReviewMaterial): void;
   read(operationId: string): RequestReviewMaterial | null;
@@ -31,7 +36,6 @@ export interface RequestReviewMaterialStore {
   takePrepared(prepared: PreparedRequestMaterial): ConsumedRequest;
   discardPrepared(prepared: PreparedRequestMaterial): void;
   discardUnprepared(material: RequestReviewMaterial): boolean;
-  discard(operationId: string): void;
   release(reservation: RequestReviewReservation): void;
   close(): void;
 }

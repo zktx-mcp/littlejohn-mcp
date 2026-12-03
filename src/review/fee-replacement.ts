@@ -3,7 +3,7 @@ import {admitDynamicFeeTransactionRequest, dynamicFeeRequestCommitment, type Dyn
 import {evmAccountIdentitySchema} from "../evm/identities.js";
 import {productUsdgAsset} from "../registry/client.js";
 import { createErc20CallEncoder, decodeAbiBooleanResult, decodeAbiUint256Result, normalizePinnedEvmReadFailure } from "../chain/index.js";
-import { findOfficialAssetMember, projectOfficialAssetSnapshotEvidence } from "../registry/index.js";
+import { isActiveOfficialAsset, findOfficialAssetMember, projectOfficialAssetSnapshotEvidence } from "../registry/index.js";
 import { isContractAnalysisTargetNotFoundError } from "../intelligence/contract-analysis.js";
 import { uniswapV4ContractAddresses } from "../protocols/uniswap-v4/client.js";
 import { uniswapV4ConditionContracts } from "../protocols/uniswap-v4/contract-profile.js";
@@ -75,7 +75,7 @@ export const observeFeeReplacement = async (
             const current = await dependencies.officialAssets.synchronize(context.signal);
             if (current.status === "unavailable") throw new ExchangeError(current.reason);
             const member = findOfficialAssetMember(current.snapshot, stockToken);
-            if (member === undefined) throw new ExchangeError("exchange_contract_unavailable");
+            if (!isActiveOfficialAsset(member)) throw new ExchangeError("exchange_asset_not_active");
             const verified = await dependencies.officialAssetReads.verifyAtBlock(member, block, chainContext);
             if (verified.status !== "verified") throw new ExchangeError("exchange_contract_unavailable");
             official = { member, snapshot: projectOfficialAssetSnapshotEvidence(current.snapshot), verification: verified.verification };

@@ -1,8 +1,9 @@
 import { z } from "zod";
 
 import {deepFreezeValue, hash32Schema} from "../core/client.js";
-import {evmAddressSchema} from "../evm/identities.js";
-import {productChainId} from "./product-identity.js";
+import {evmAddressSchema, type EvmAddress, type EvmChainId} from "../evm/identities.js";
+import {ethereumDefaults} from "./product-assets.js";
+import {ethereumMainnetId, productChainId} from "./product-identity.js";
 import { defaultStockTokenCount } from "./default-stock-token-contract.js";
 
 const defaultStockTokenEntrySchema = z.object({
@@ -52,11 +53,16 @@ export const defaultStockTokenManifest = deepFreezeValue(defaultStockTokenManife
   ],
 }));
 
-export const defaultStockTokenRank = (
+export const defaultAssetsForChain = (chainId: EvmChainId): readonly {readonly contractAddress: EvmAddress}[] => {
+  if (chainId === productChainId) return defaultStockTokenManifest.assets;
+  if (chainId === ethereumMainnetId) return ethereumDefaults;
+  return [];
+};
+
+export const defaultTokenRank = (
   contractAddress: string,
+  chainId: EvmChainId,
 ): number | undefined => {
-  const rank = defaultStockTokenManifest.assets.findIndex(
-    (asset) => asset.contractAddress === contractAddress,
-  );
+  const rank = defaultAssetsForChain(chainId).findIndex(asset => asset.contractAddress === contractAddress);
   return rank < 0 ? undefined : rank;
 };

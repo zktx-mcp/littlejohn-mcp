@@ -26,6 +26,13 @@ export const createRuntimeFailure = (code: string): ApplicationFailure =>
 
 const runtimeOperationFailures = new WeakMap<object, ApplicationFailure>();
 
+/** Private cause attached before a stored read is converted to its public failure. */
+export class StoredRowReadError extends Error {
+  constructor(readonly reason: "inconsistent" | "unavailable") {
+    super(reason);
+  }
+}
+
 export class RuntimeOperationError extends Error {
   readonly failure: ApplicationFailure;
 

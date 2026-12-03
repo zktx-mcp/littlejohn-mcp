@@ -69,10 +69,10 @@ const fixture = async (signing?: ReturnType<typeof createSigningFixture>, readEx
     configurationMac: deriveRuntimeConfigurationMac(credential, readRuntimeConfiguration({})), now: () => clock.now(), onPortOwnershipAcquired: () => undefined,
     applicationFactory: async ({ routes, signal }) => {
       cards = new PresentationCardApplication({work: new PresentationWorkBudget(), ownerSignal: signal, readExecution: readExecution ?? { execute: unexpected }, clock, store: base.database.presentationCardStore(),
-        snapshots: base.database.presentationSnapshotStore(), reviews: { readPresentation },
+        admitReviewDiscard: application.admitReviewDiscard, snapshots: base.database.presentationSnapshotStore(), reviews: { readPresentation },
         domains: { signing: application.signing, exchange: application.exchange,
-          wallet: { prepareReview: unexpected, getReviewSource: () => {throw new Error("Unexpected Wallet source");}, discardPreparedReview: () => {}, getAccountSelection: unexpected, selectAccount: unexpected, review: unexpected, decide: unexpected, get: unexpected, getPresentation: unexpected, cancel: unexpected },
-          token: { prepareReview: unexpected, getReviewSource: () => {throw new Error("Unexpected Token source");}, discardPreparedReview: () => {}, review: unexpected, decide: unexpected, getOperation: () => { throw new Error("Unexpected Token read"); } },
+          wallet: { prepareReview: unexpected, getReviewSource: () => {throw new Error("Unexpected Wallet source");}, discardPreparedReview: () => {}, getAccountSelection: unexpected, selectAccount: unexpected, review: unexpected, decide: unexpected, get: unexpected, readStoredOperation: () => {throw new Error("Unexpected stored Wallet operation read.");}, getPresentation: unexpected, cancel: unexpected },
+          token: { prepareReview: unexpected, getReviewSource: () => {throw new Error("Unexpected Token source");}, discardPreparedReview: () => {}, review: unexpected, decide: unexpected, readStoredOperation: () => { throw new Error("Unexpected Token read"); } },
         } });
 
       return { routes: extendCardRoutes(extendReviewPresentationRoutes(extendSigningRoutes(extendExchangeRoutes({ routes, exchange: application.exchange,

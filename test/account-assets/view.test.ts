@@ -218,6 +218,7 @@ describe("account asset human projection", () => {
                 assetUid: hash,
                 contractAddress: address,
                 sourceName: null,
+                status: "active",
                 sourceSymbol: null,
               },
               reason: "source_unavailable",

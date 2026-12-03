@@ -8,6 +8,20 @@ import { candidateRow, createPriceFixture, member, stock, v3Pool, v4Pool, dynami
 import { poolPriceFeeText } from "../../src/interfaces/stock-token-price-presentation.js";
 
 describe("Stock Token price execution", () => {
+  it.each(["inactive", "unspecified"] as const)("keeps the %s member in the catalog but blocks its price before discovery", async status => {
+    const fixture = createPriceFixture({members: [{...member, status}]});
+    try {
+      const signal = new AbortController().signal;
+      expect(await fixture.bindings.invoke(stockTokensCapability, {}, {signal})).toMatchObject({
+        ok: true, data: {members: [{contractAddress: stock, status}]},
+      });
+      expect(await fixture.bindings.invoke(stockTokenPricesCapability, {symbol: "AAPL"}, {signal})).toMatchObject({
+        ok: true, data: {status: "selection_unavailable", reason: "official_asset_not_active", candidates: [{status}]},
+      });
+      expect(fixture.fetcher).not.toHaveBeenCalled();
+    } finally {await fixture.close();}
+  });
+
   it("binds each API fact to its own registered owner and rejects source substitution", async () => {
     const fixture = createPriceFixture();
     try {

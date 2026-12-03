@@ -16,7 +16,7 @@ import {
 } from "../chain/index.js";
 import type { TransactionChainReadPort } from "../chain/transaction-reads.js";
 import {
-  findOfficialAssetMember, projectOfficialAssetSnapshotEvidence,
+  isActiveOfficialAsset, findOfficialAssetMember, projectOfficialAssetSnapshotEvidence,
   type OfficialAssetReadPort,
 } from "../registry/index.js";
 import { getUniswapV4PoolCandidate, uniswapV4ContractAddresses } from "../protocols/uniswap-v4/client.js";
@@ -97,7 +97,7 @@ const captureExchange = async (
         const official = await dependencies.officialAssets.synchronize(context.signal);
         if (official.status === "unavailable") throw new ExchangeError(official.reason);
         const member = findOfficialAssetMember(official.snapshot, request.stockTokenAddress);
-        if (member === undefined) throw new ExchangeError("exchange_contract_unavailable");
+        if (!isActiveOfficialAsset(member)) throw new ExchangeError("exchange_asset_not_active");
         const data = await dependencies.chainInvocations.run(context.signal, async (chainContext) => {
           const { reads, transactions, evm } = dependencies;
           if (previous !== undefined) {

@@ -51,6 +51,10 @@ const createTokenCatalogConsumerPorts = (
       assertOpen();
       return application.decide(input, cardAdmission);
     },
+    readStoredOperation(operationId: string) {
+      assertOpen();
+      return application.readStoredOperation(operationId);
+    },
     getOperation(input: Parameters<TokenCatalogApplicationPort["getOperation"]>[0]) {
       assertOpen();
       return application.getOperation(input);
@@ -91,6 +95,7 @@ export interface TokenCatalogApplication extends TokenCatalogConsumerPorts {
 }
 
 export interface TokenCatalogApplicationFactoryInput {
+  readonly additionalNetworks?: TokenCatalogCoordinatorDependencies["additionalNetworks"];
   readonly routes: RuntimeRouteRegistry;
   readonly supportManifest: RuntimeSupportManifest;
   readonly addressTargets: TokenCatalogCoordinatorDependencies["addressTargets"];
@@ -117,6 +122,7 @@ export const createTokenCatalogApplicationFactory = async (
   try {
     const coordinator = new TokenCatalogCoordinator({
       addressTargets: input.addressTargets,
+      ...(input.additionalNetworks && {additionalNetworks: input.additionalNetworks}),
       additionChainReads: input.additionChainReads,
       officialAssets: input.officialAssets,
       store: input.store,
@@ -127,6 +133,7 @@ export const createTokenCatalogApplicationFactory = async (
     const application = createTokenCatalogApplication({
       dependencies: {
         addressTargets: input.addressTargets,
+      ...(input.additionalNetworks && {additionalNetworks: input.additionalNetworks}),
         store: input.readStore,
       },
       operations: coordinator,

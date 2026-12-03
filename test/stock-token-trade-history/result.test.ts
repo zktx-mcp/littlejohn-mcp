@@ -24,7 +24,7 @@ import { stockFactoryVerificationSchema } from "../../src/registry/index.js";
 import {stockTokenTradeHistorySourceResolution} from "../../src/stock-token-trade-history/source-semantics.js";
 import {deriveStockTokenTradeHistoryPublicData} from "../../src/stock-token-trade-history/source-semantics.js";
 import { stockTokenTradeHistoryDataSchema } from "../../src/stock-token-trade-history/result.js";
-import results from "../interfaces/stock-token-trade-history-results.json" with { type: "json" };
+import {stockTokenTradeHistoryAvailableFixture, stockTokenTradeHistoryUnavailableFixture} from "../interfaces/stock-token-trade-history-fixture.js";
 import {
   createStockTokenTradeHistoryCrossPoolFixture,
   createStockTokenTradeHistoryIncompleteWithSwapFixture,
@@ -34,11 +34,11 @@ import {
 const request = { symbol: "AAPL", period: { count: 1, unit: "day" as const } };
 const availableData = () => assertStockTokenTradeHistoryData(
   request,
-  results.available.data as unknown as StockTokenTradeHistoryData,
+  stockTokenTradeHistoryAvailableFixture().data as unknown as StockTokenTradeHistoryData,
 );
 const unavailableData = () => assertStockTokenTradeHistoryData(
   request,
-  results.unavailable.data as unknown as StockTokenTradeHistoryData,
+  stockTokenTradeHistoryUnavailableFixture().data as unknown as StockTokenTradeHistoryData,
 );
 
 describe("Stock Token trade-history period and result ownership", () => {

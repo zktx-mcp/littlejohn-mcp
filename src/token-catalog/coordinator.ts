@@ -1,3 +1,5 @@
+import {tokenNetworkFor} from "./network.js";
+import {productChainId} from "../registry/client.js";
 import type {PreparedTokenSelectionReview, TokenSelectionReviewSource} from "./review-source.js";
 import type {CardDecisionAdmission} from "../interfaces/mcp-app/card-contract.js";
 import { randomBytes } from "node:crypto";
@@ -102,7 +104,7 @@ export class TokenCatalogCoordinator implements TokenCatalogOperationCoordinator
       if (this.#dependencies.store.readOperation(operationId) !== null) {
         throw new TokenCatalogOperationError("state_conflict");
       }
-      const target = await this.#resolveTarget(input.account, signal);
+      const target = await this.#resolveTarget(input.account, input.asset.chainId, signal);
       if (input.asset.chainId !== target.account.chainId) {
         throw new TokenCatalogOperationError("invalid_input");
       }
@@ -115,9 +117,9 @@ export class TokenCatalogCoordinator implements TokenCatalogOperationCoordinator
         if (previous?.included === true) {
           throw new TokenCatalogOperationError("token_selection_already_included");
         }
-        const snapshot = this.#readOfficialSnapshot();
-        const member = findOfficialAssetMember(snapshot, input.asset.address) ?? null;
-        const chainResult = await this.#dependencies.additionChainReads.inspectAndVerifyOfficial({
+        const snapshot = input.asset.chainId === productChainId ? await this.#initialSnapshot(signal) : null;
+        const member = snapshot === null ? null : findOfficialAssetMember(snapshot, input.asset.address) ?? null;
+        const chainResult = await this.#network(input.asset.chainId).additionChainReads.inspectAndVerifyOfficial({
           asset: input.asset,
           officialMember: member,
           block: null,
@@ -130,12 +132,12 @@ export class TokenCatalogCoordinator implements TokenCatalogOperationCoordinator
           input.asset,
           previous,
           selectionSetRevision,
-          snapshot.revision,
+          snapshot?.revision ?? null,
           signal,
         );
         const projection = createTokenAdditionReviewProjection({
           inspection: chainResult.inspection,
-          officialSnapshotRevision: snapshot.revision,
+          officialSnapshotRevision: snapshot?.revision ?? null,
           officialMember: member,
           officialVerification: chainResult.officialVerification,
         });
@@ -236,9 +238,10 @@ export class TokenCatalogCoordinator implements TokenCatalogOperationCoordinator
         TokenCatalogCoordinatorDependencies["store"]["applySelectionChange"]
       >[0]["officialVerification"] = null;
       if (action.review.kind === "add") {
-        const snapshot = this.#readOfficialSnapshot(action.review.fixedEvidence.officialSnapshotRevision);
-        const member = this.#reviewedOfficialMember(action.review, snapshot);
-        const chainResult = await this.#dependencies.additionChainReads.inspectAndVerifyOfficial({
+        const revision = action.review.fixedEvidence.officialSnapshotRevision;
+        const snapshot = revision === null ? null : this.#readOfficialSnapshot(revision);
+        const member = snapshot === null ? null : this.#reviewedOfficialMember(action.review, snapshot);
+        const chainResult = await this.#network(action.review.target.asset.chainId).additionChainReads.inspectAndVerifyOfficial({
           asset: action.review.target.asset,
           officialMember: member,
           block: action.review.fixedEvidence.inspectionBlock,
@@ -248,7 +251,7 @@ export class TokenCatalogCoordinator implements TokenCatalogOperationCoordinator
         }
         const projection = createTokenAdditionReviewProjection({
           inspection: chainResult.inspection,
-          officialSnapshotRevision: snapshot.revision,
+          officialSnapshotRevision: snapshot?.revision ?? null,
           officialMember: member,
           officialVerification: chainResult.officialVerification,
         });
@@ -261,13 +264,13 @@ export class TokenCatalogCoordinator implements TokenCatalogOperationCoordinator
         ) throw new TokenCatalogOperationError("state_conflict");
         inspection = chainResult.inspection;
         officialVerification = chainResult.officialVerification;
-        this.#assertOfficialSnapshot(action.review.fixedEvidence.officialSnapshotRevision);
+        if (revision !== null) this.#assertOfficialSnapshot(revision);
       }
 
       const committedTarget = await this.#assertAccountTargetPrecondition(action.review, decisionTarget, signal);
       this.#assertOpen();
       if (signal.aborted) throw new TokenCatalogOperationError("request_aborted");
-      if (committedTarget?.active) this.#dependencies.addressTargets.assertBoundAccountCurrent(committedTarget.permission);
+      if (committedTarget?.active) this.#network(committedTarget.account.chainId).addressTargets.assertBoundAccountCurrent(committedTarget.permission);
       if (Date.parse(action.review.actionExpiresAt) <= Date.parse(this.#now())) throw new TokenCatalogOperationError("token_review_expired");
       this.#assertSelectionPrecondition(action.review);
       const operation = this.#dependencies.store.applySelectionChange({
@@ -347,11 +350,16 @@ export class TokenCatalogCoordinator implements TokenCatalogOperationCoordinator
     return this.#dependencies.clock.now();
   }
 
+  #network(chainId: TokenSelectionReviewRequest["asset"]["chainId"]) {
+    return tokenNetworkFor(this.#dependencies, this.#dependencies.additionalNetworks, chainId);
+  }
+
   async #resolveTarget(
     target: TokenSelectionReviewRequest["account"],
+    chainId: TokenSelectionReviewRequest["asset"]["chainId"],
     signal: AbortSignal,
   ): Promise<ResolvedAddressTarget> {
-    const resolution = requireAvailableAddressTarget(await this.#dependencies.addressTargets.resolve(target, signal));
+    const resolution = requireAvailableAddressTarget(await this.#network(chainId).addressTargets.resolve(target, signal));
     this.#assertOpen();
     return resolution;
   }
@@ -363,7 +371,7 @@ export class TokenCatalogCoordinator implements TokenCatalogOperationCoordinator
   ): Promise<ResolvedAddressTarget | null> {
     const expected = review.precondition.accountTarget;
     if (expected.kind === "address") return null;
-    const current = await this.#dependencies.addressTargets.validateBoundAccount(expected.permission, signal);
+    const current = await this.#network(expected.permission.account.chainId).addressTargets.validateBoundAccount(expected.permission, signal);
     if (
       !sameEvmAccountIdentity(current.account, review.target.account) ||
       !current.active ||
@@ -397,7 +405,7 @@ export class TokenCatalogCoordinator implements TokenCatalogOperationCoordinator
     signal: AbortSignal,
   ): Promise<void> {
     if (target.active) {
-      const currentTarget = await this.#resolveTarget(target.target, signal);
+      const currentTarget = await this.#resolveTarget(target.target, target.account.chainId, signal);
       if (!sameResolvedAddressTarget(target, currentTarget)) {
         throw new TokenCatalogOperationError("state_conflict");
       }
@@ -414,10 +422,19 @@ export class TokenCatalogCoordinator implements TokenCatalogOperationCoordinator
     if (officialSnapshotRevision !== null) this.#assertOfficialSnapshot(officialSnapshotRevision);
   }
 
-  #readOfficialSnapshot(expectedRevision?: string): CommittedOfficialAssetSnapshot {
-    const snapshot = this.#dependencies.officialAssets.readStored();
-    if (snapshot === undefined) throw new TokenCatalogOperationError("runtime_state_unavailable");
-    if (expectedRevision !== undefined && snapshot.revision !== expectedRevision) {
+  async #initialSnapshot(signal: AbortSignal): Promise<CommittedOfficialAssetSnapshot> {
+    const stored = this.#dependencies.officialAssets.readStored(true);
+    if (stored !== undefined) return stored;
+    if (this.#dependencies.officialAssets.readStored() !== undefined) throw new TokenCatalogOperationError("token_official_snapshot_stale");
+    const result = await this.#dependencies.officialAssets.synchronize(signal);
+    if (result.status === "unavailable") throw new TokenCatalogOperationError(result.reason);
+    return result.snapshot;
+  }
+
+  #readOfficialSnapshot(expectedRevision: string): CommittedOfficialAssetSnapshot {
+    const snapshot = this.#dependencies.officialAssets.readStored(true);
+    if (snapshot === undefined) throw new TokenCatalogOperationError("state_conflict");
+    if (snapshot.revision !== expectedRevision) {
       throw new TokenCatalogOperationError("state_conflict");
     }
     return snapshot;
@@ -435,7 +452,7 @@ export class TokenCatalogCoordinator implements TokenCatalogOperationCoordinator
     const evidence = review.fixedEvidence.officialEvidence;
     if (
       (member === null) !== (evidence === null) ||
-      (member !== null && evidence !== null && member.assetUid !== evidence.assetUid)
+      (member !== null && evidence !== null && (member.assetUid !== evidence.assetUid || member.status !== evidence.status))
     ) throw new TokenCatalogOperationError("state_conflict");
     return member;
   }

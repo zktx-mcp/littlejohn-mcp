@@ -558,6 +558,21 @@ describe("WalletConnect public adapter boundary", () => {
     await containCreatedClient(created);
   });
 
+  it("offers both configured networks as optional scopes in the same WalletConnect proposal", async () => {
+    const configuration = readRuntimeConfiguration({LITTLEJOHN_MCP_ETHEREUM_RPC_URL: "https://ethereum.example"});
+    const created = await createClient({configuration: configuration.wallet});
+    const attempt = await created.acquisition.client.startConnection();
+    try {
+      expect(created.sdk.connectInputs).toEqual([{optionalNamespaces: {eip155: {
+        chains: ["eip155:4663", "eip155:1"], methods: ["eth_sendTransaction", "personal_sign", "eth_signTypedData_v4"],
+        events: ["accountsChanged", "chainChanged"],
+      }}}]);
+    } finally {
+      const cancelled = attempt.cancel(); created.sdk.approval.reject(new Error("proposal expired"));
+      await cancelled; await containCreatedClient(created);
+    }
+  });
+
   it("admits one unchanged storage revision in the exact read order", async () => {
     const trace: string[] = [];
     const created = await createClient({
@@ -1674,7 +1689,7 @@ describe("WalletConnect production SDK projection", () => {
     const dependencies = await loadWalletConnectProductionDependencies(async (key) => key === "signClient" ? { SignClient } : qrModule());
     const logger = { level: "warn", child: () => logger, trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {} };
     const sdk = await dependencies.sdkFactory({ projectId: "1".repeat(32), name: "Little John MCP", metadata: {
-      name: "Little John MCP", description: "Local Robinhood Chain wallet connection", url: "http://127.0.0.1:46630", icons: [],
+      name: "Little John MCP", description: "Local EVM wallet connection", url: "http://127.0.0.1:46630", icons: [],
     }, storage: owner.storage, storageOwner: owner, telemetryEnabled: false, logger });
     try {
       const input = signingInput(kind);
@@ -1730,7 +1745,7 @@ describe("WalletConnect production SDK projection", () => {
       name: "Little John MCP",
       metadata: {
         name: "Little John MCP",
-        description: "Local Robinhood Chain wallet connection",
+        description: "Local EVM wallet connection",
         url: "http://127.0.0.1:46630",
         icons: [],
       },

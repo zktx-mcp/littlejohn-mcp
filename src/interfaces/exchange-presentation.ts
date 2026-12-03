@@ -15,13 +15,13 @@ export interface TransactionPresentationSection {
   readonly fields?: readonly (readonly [string, string])[];
   readonly role?: PresentationRole;
 }
-const tokenName = (address: string): string => address === productUsdgAsset.address ? "USDG" : `${copy.label.token} ${address}`;
+const tokenName = (address: string, chainId: string): string => chainId === productUsdgAsset.chainId && address === productUsdgAsset.address ? "USDG" : `${copy.label.token} ${address}`;
 const reviewAmount = (review: ReadyExchangeReview, address: string, raw: string): string => {
   const data = review.observation.data;
   const decimals = "replacement" in data ? data.tokenUnits.find(unit => unit.asset.address === address)?.decimals
     : address === data.intent.input.token ? data.intent.input.decimals : address === data.intent.output.token ? data.intent.output.decimals : undefined;
   return decimals === undefined ? `${copy.label.amountUnavailable} (${copy.label.rawAmount}: ${raw}; ${address})`
-    : `${formatAmount(raw, decimals)} ${tokenName(address)}`;
+    : `${formatAmount(raw, decimals)} ${tokenName(address, data.intent.account.chainId)}`;
 };
 export const exchangeReviewSections = (review: ExchangeReview): readonly TransactionPresentationSection[] => {
   if (review.state !== "ready_for_wallet_review") {
@@ -76,14 +76,27 @@ export const exchangeReviewSections = (review: ExchangeReview): readonly Transac
 export const walletOutcomeText = (value: ExchangeWalletOutcome): string =>
   (value.status === "wallet_rejected" ? statusCopy.rejected : statusCopy[value.status]).message;
 const amountText = (amount: CanonicalAmount): string => amount.decimals.status === "available"
-  ? `${formatAmount(amount.raw, amount.decimals.value)} ${amount.asset.kind === "native" ? "ETH" : tokenName(amount.asset.address)}`
+  ? `${formatAmount(amount.raw, amount.decimals.value)} ${amount.asset.kind === "native" ? "ETH" : tokenName(amount.asset.address, amount.asset.chainId)}`
   : `${copy.label.amountUnavailable} (${copy.label.rawAmount}: ${amount.raw}; ${amount.asset.kind === "native" ? "ETH" : amount.asset.address})`;
-export const transactionRecordSections = (record: TransactionLedgerRecord | null): readonly TransactionPresentationSection[] => {
-  if (record === null) return [{ title: statusCopy.not_found.label, lines: [statusCopy.not_found.message, copy.scope.history] }];
+type LedgerSubject = Pick<TransactionLedgerRecord, "account" | "transactionHash">;
+const ledgerTargetFields = (subject: LedgerSubject): readonly (readonly [string, string])[] => [
+  [copy.label.account, subject.account.address], [copy.label.network, networkText(subject.account.chainId)],
+  [copy.label.transactionHash, subject.transactionHash],
+];
+export const transactionLookupSections = (record: TransactionLedgerRecord | null, request: LedgerSubject): readonly TransactionPresentationSection[] =>
+  record === null ? [{title: statusCopy.not_found.label, fields: ledgerTargetFields(request),
+    lines: [statusCopy.not_found.message, copy.scope.history]}] : transactionRecordSections(record);
+
+export const transactionListSections = (page: {account: LedgerSubject["account"]; records: readonly TransactionLedgerRecord[]}): readonly TransactionPresentationSection[] =>
+  page.records.length > 0 ? page.records.flatMap(transactionRecordSections) : [{title: copy.title.transactions,
+    fields: [[copy.label.account, page.account.address], [copy.label.network, networkText(page.account.chainId)]],
+    lines: [copy.scope.empty, copy.scope.history]}];
+
+export const transactionRecordSections = (record: TransactionLedgerRecord): readonly TransactionPresentationSection[] => {
   const data = record.inspection?.data;
   const state = data === undefined ? statusCopy.hash_returned : data.status === "included" ? statusCopy[data.execution] : statusCopy[data.status];
   const result: TransactionPresentationSection[] = [{title: state.label, role: state.role, lines: [state.message],
-    fields: [[copy.label.account, record.account.address], [copy.label.transactionHash, record.transactionHash]],
+    fields: ledgerTargetFields(record),
     ...(data?.status === "pending" ? {pendingQuery: true} : {})}];
   if (data?.status === "pending") result.push({title: copy.label.transactionDetails, details: true,
     lines: [`${copy.label.nonce}: ${data.nonce}. ${copy.label.requestCheck}: ${copy.comparison[data.requestComparison]}.`]});

@@ -54,6 +54,7 @@ const block = chainAnchorSchema.parse({
   blockTimestamp: "2026-08-24T07:00:00.000Z",
 });
 const member: OfficialAssetSourceMember = Object.freeze({
+  status: "active",
   assetUid: parseHash32(`0x${"7".repeat(64)}`),
   contractAddress: parseEvmAddress("0xaf3d76f1834a1d425780943c99ea8a608f8a93f9"),
   sourceName: "Apple • Robinhood Token",
@@ -225,8 +226,19 @@ describe("Stock Token trade-history application", () => {
     }
   });
 
+  it("reports a listed but inactive market before reading chain state or the archive", async () => {
+    const fixture = createFixture({source: admittedSource(), officialSnapshot: snapshot([{...member, status: "inactive"}])});
+    try {
+      expect(await fixture.invoke({symbol: "AAPL"})).toMatchObject({ok: true, data: {
+        reason: "official_asset_not_active", member: {contractAddress: member.contractAddress, status: "inactive"},
+      }});
+      expect(fixture.currentBlockRead).not.toHaveBeenCalled();
+      expect(fixture.sourceRead).not.toHaveBeenCalled();
+    } finally { await fixture.close(); }
+  });
   it("retains the exact ambiguous official selector outcome without entering Chain work", async () => {
     const otherMember: OfficialAssetSourceMember = Object.freeze({
+      status: "active",
       assetUid: parseHash32(`0x${"8".repeat(64)}`),
       contractAddress: parseEvmAddress("0x1111111111111111111111111111111111111111"),
       sourceName: "Another Apple Stock Token",
@@ -456,12 +468,12 @@ describe("trade-history card execution", () => {
     const cards = new PresentationCardApplication({work: new PresentationWorkBudget(),
       ownerSignal: owner.signal,
       clock: createCanonicalClock(() => parseUtcTimestamp("2026-08-24T07:00:01.000Z")),
-      store: wrapStore(database.presentationCardStore()), snapshots: database.presentationSnapshotStore(), reviews: { readPresentation: unused },
+      admitReviewDiscard: unused, store: wrapStore(database.presentationCardStore()), snapshots: database.presentationSnapshotStore(), reviews: { readPresentation: unused },
       domains: {
-        wallet: { prepareReview: unused, getReviewSource: unused, discardPreparedReview: unused, getAccountSelection: unused, selectAccount: unused, review: unused, decide: unused, get: unused, getPresentation: unused, cancel: unused },
+        wallet: { prepareReview: unused, getReviewSource: unused, discardPreparedReview: unused, getAccountSelection: unused, selectAccount: unused, review: unused, decide: unused, get: unused, readStoredOperation: () => {throw new Error("Unexpected stored Wallet operation read.");}, getPresentation: unused, cancel: unused },
         signing: { prepareConfirm: unused, start: unused, get: unused, cancel: unused, confirm: unused },
         exchange: { prepareConfirm: unused, start: unused, get: unused, cancel: unused, confirm: unused },
-        token: { prepareReview: unused, getReviewSource: unused, discardPreparedReview: unused, review: unused, decide: unused, getOperation: unused },
+        token: { prepareReview: unused, getReviewSource: unused, discardPreparedReview: unused, review: unused, decide: unused, readStoredOperation: unused },
       },
       readExecution: { async execute(input, signal) { expect(input.capabilityId).toBe("market.stock_token_trade_history"); const result = await fixture.invoke(input.input, signal); return result.ok ? captureCanonicalJson(result) : result; } },
     });

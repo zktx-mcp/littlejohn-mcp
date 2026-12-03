@@ -24,7 +24,7 @@ the request header, not Codex or Claude Desktop.
 Little John MCP is a Node.js `>=22.13.0` ESM TypeScript modular monolith. Foreground
 MCP and CLI entries construct a Runtime client. A fixed backend entry composes
 the owner-only SQLite product store, Wallet application and SDK worker, bounded
-Robinhood Chain RPC reader, feature applications and final support manifest.
+chain-scoped RPC readers, feature applications and final support manifest.
 The client and backend have separate cleanup owners under
 [Local Process Model](#local-process-model) and
 [Runtime Lifecycle](#runtime-lifecycle).
@@ -254,6 +254,17 @@ calls rather than unrelated scalar results.
 - Cached and collected data never replaces execution-time chain verification.
 
 ## External Integration Model
+
+Runtime keeps the Robinhood Chain endpoint and the optional Ethereum Mainnet HTTPS
+endpoint in one backend. The configuration MAC binds the exact URI to each
+configured chain. A scoped read selects one chain's RPC, invocation authority
+and source together. Its configured-chain proof precedes dependent reads.
+WalletConnect may propose both configured chains; the connection Review lists
+the proposed networks and admission uses the session's actual CAIP-10 account
+and method grants. A preference or a permission on one chain cannot select an
+account on another. StockFactory and the Stock Token archive apply on Robinhood
+Chain. An Ethereum ERC-20 read has no Robinhood listing classification.
+
 
 Every external integration declares one of three identities:
 
@@ -580,6 +591,8 @@ privately owns its endpoint, request and response admission, provider limits,
 cleanup, and terms identity. It returns only a normalized exact-contract
 interface, public source reference, and observation authority. Raw provider ABI
 objects and provider response types do not cross that port.
+
+Local source-verification saturation reports `runtime_busy` before a provider observation is issued.
 
 One analysis execution contains the validated public analysis and the ordered
 source observations that produced it. Address and token capability handlers
@@ -913,20 +926,21 @@ to contain a malicious process already running with the same user authority.
 - Only a backend candidate attempts the fixed listener bind. Foreground clients
   first authenticate the existing listener and start a candidate only on
   transport unavailability before application send.
-- Runtime configuration contains one canonical chain identity, the exact RPC
-  URI bytes, and the WalletConnect project ID. Each process derives a keyed
+- Runtime configuration binds each enabled chain identity to its exact RPC
+  URI bytes and includes the WalletConnect project ID. Each process derives a keyed
   HMAC-SHA-256 configuration identifier from those values and the local control
   credential. The identifier reveals none of its inputs.
 - The configuration key is the 32-byte HKDF-SHA-256 output derived from the
   decoded control credential with an empty salt and exact UTF-8 information
   `littlejohn/runtime-configuration/v1`. The HMAC payload contains the
-  canonical chain ID, exact RPC URI bytes, and WalletConnect project ID in that
-  order, each preceded by its unsigned 32-bit big-endian byte length. The
+  default chain ID, its exact RPC URI bytes, and WalletConnect project ID.
+  Enabling Ethereum Mainnet appends its chain ID and exact RPC URI bytes.
+  Each field is preceded by its unsigned 32-bit big-endian byte length. The
   result is canonical unpadded base64url for 32 bytes.
 - After a successful bind, the process transactionally publishes its profile
   ID, owner instance ID, configuration identifier, process ID, owner revision,
   and acquisition time to SQLite. It then inserts its trusted
-  configured chain before application construction and before entering the
+  configured chains before application construction and before entering the
   owner phase. A chain-insertion failure closes the listener; the published row
   remains a projection and never proves liveness.
 - A client sends a fresh 256-bit base64url challenge in the
@@ -1448,7 +1462,17 @@ therefore declared control. Its MCP tool is non-read-only, destructive,
 non-idempotent, and open-world: snapshot replacement can remove prior derived
 members, while default initialization is additive and never replaces an account
 choice. A failed Official Asset synchronization preserves the last committed
-snapshot and never changes account choices.
+snapshot and never changes account choices. Registry marks the retained
+snapshot stale on a failed refresh. A user-initiated Robinhood token addition
+with no stored snapshot joins or starts a single Registry synchronization.
+Confirmation uses the fixed revision without a second provider lookup.
+
+The product registry supplies the ordered default assets for each network. An empty default list leaves Ethereum accounts eligible for later initialization. Existing choices are retained.
+
+Historical chain rows continue to identify saved activity. Only currently
+configured chains can admit new native Wallet accounts or local selections.
+Stored activity get/list reads remain available without the chain endpoint;
+an explicit inspection requires the configured reader.
 
 The stock-token-trade-history application is the sole owner of Stock Token/USDG
 trade-history results. Its period owner fixes one half-open request interval and
@@ -2257,6 +2281,14 @@ cancellation gates commit, and cancellation after commit never rolls back or
 reports a committed local change as cancelled. Domain completion only changes
 the original outcome, never reopens input or retargets the request.
 
+Closing a ready signing or transaction card binds the expected card row to the
+exact, unprepared private material inside the card write transaction. Its
+cleanup runs synchronously and once after the outermost SQLite commit. A
+rolled-back close preserves the original source for every card sharing it.
+After a successful close, the requesting card records the discard and siblings
+observe the missing source on their next read. Direct Review cancellation and
+creation cleanup cannot discard material held by another preparation.
+
 The backend reads current domain state and exact saved card/source before
 projection. Confirmed expiry, source invalidation or owner loss closes pending
 input. Temporary unavailability disables controls without inventing a domain
@@ -2489,7 +2521,7 @@ admitted state and failure classification on reopening.
   [MCP App View Lifecycle](#mcp-app-view-lifecycle). It never refreshes
   account, trade history, asset, contract, Wallet, or token-selection
   facts.
-- QR appears only in App-private metadata for the exact active Wallet
+- The shared Wallet operation lookup returns its public operation only. QR appears only in App-private card metadata for the exact active Wallet
   operation and in direct interactive CLI presentation. Product privacy and
   MCP Host-observation meaning are owned by
   `docs/PRODUCT_POLICY.md#product-philosophy`.
@@ -2552,7 +2584,7 @@ admitted state and failure classification on reopening.
 - Wallet connection, Wallet cancellation, token-selection changes, and
   transaction confirmation require an interactive TTY.
 - CLI obtains the domain-owned immutable Review and waits for the ordered
-  Review and prompt write callbacks before opening one live TTY question.
+  Review and prompt write callbacks before opening one live TTY question. Pending input is discarded before the question accepts a line.
   It rechecks that question and its joined signal after the answer and accepts
   only one exact case-insensitive `y` response. Cancellation, EOF, input error
   and disposal settle the question and close its reader and listeners. Failed

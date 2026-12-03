@@ -32,6 +32,7 @@ const serverTlsOptions = Object.freeze({
 const childEnvironmentNames = new Set([
   "LITTLEJOHN_MCP_RELEASE_ASSET_SOURCE_URL",
   "LITTLEJOHN_MCP_RPC_URL",
+  "LITTLEJOHN_MCP_ETHEREUM_RPC_URL",
   "NODE_EXTRA_CA_CERTS",
   "NODE_TLS_REJECT_UNAUTHORIZED",
 ]);

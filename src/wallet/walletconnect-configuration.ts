@@ -2,12 +2,13 @@ import { canonicalJsonStringify, captureCanonicalJson } from "../core/index.js";
 import { z } from "zod";
 import { readFileSync } from "node:fs";
 
-import {productDisplayName} from "../registry/client.js";
+import {ethereumMainnetId, productDisplayName} from "../registry/client.js";
+import type { EvmChainId } from "../evm/identities.js";
 import type { RuntimeChainConfiguration } from "../runtime/configuration.js";
 import { walletSessionRequirements } from "./session-requirements.js";
 
 const defaultWalletConnectProjectId = "cd33d6deaa901b3c96185d9cb1f320ef";
-const walletConnectDescription = "Local Robinhood Chain wallet connection" as const;
+const walletConnectDescription = "Local EVM wallet connection" as const;
 
 const walletConnectProjectIdSchema = z.string().regex(/^[0-9a-f]{32}$/)
   .brand("WalletConnectProjectId");
@@ -16,6 +17,7 @@ type WalletConnectProjectId = z.infer<typeof walletConnectProjectIdSchema>;
 interface WalletConnectConfigurationState {
   readonly projectId: WalletConnectProjectId;
   readonly chain: RuntimeChainConfiguration;
+  readonly additionalChains?: readonly EvmChainId[];
   readonly requiredMethods: typeof walletSessionRequirements.requiredMethods;
   readonly optionalMethods: typeof walletSessionRequirements.optionalMethods;
   readonly requiredEvents: typeof walletSessionRequirements.requiredEvents;
@@ -35,6 +37,7 @@ export interface WalletConnectConfiguration {
 
 export interface WalletConnectSessionRequirements {
   readonly chain: RuntimeChainConfiguration;
+  readonly additionalChains?: readonly EvmChainId[];
   readonly requiredMethods: WalletConnectConfigurationState["requiredMethods"];
   readonly optionalMethods: WalletConnectConfigurationState["optionalMethods"];
   readonly requiredEvents: WalletConnectConfigurationState["requiredEvents"];
@@ -70,7 +73,11 @@ const stateFor = (
 export const createWalletConnectConfiguration = (
   projectIdInput: unknown,
   chain: RuntimeChainConfiguration,
+  additionalChains: readonly EvmChainId[] = [],
 ): WalletConnectConfiguration => {
+  if (additionalChains.length && (additionalChains.length !== 1 || additionalChains[0] !== ethereumMainnetId || chain.chainId === ethereumMainnetId)) {
+    throw new TypeError("Invalid additional wallet network.");
+  }
   if (typeof chain !== "object" || chain === null) {
     throw new TypeError("WalletConnect chain configuration is invalid.");
   }
@@ -79,6 +86,7 @@ export const createWalletConnectConfiguration = (
       projectIdInput ?? defaultWalletConnectProjectId,
     ),
     chain,
+    ...(additionalChains.length ? {additionalChains: Object.freeze([...additionalChains])} : {}),
     ...walletSessionRequirements,
     metadata: Object.freeze({
       name: productDisplayName,
@@ -102,6 +110,7 @@ export const readWalletConnectSessionRequirements = (
   const state = stateFor(configuration);
   return Object.freeze({
     chain: state.chain,
+    ...(state.additionalChains && {additionalChains: state.additionalChains}),
     requiredMethods: state.requiredMethods,
     optionalMethods: state.optionalMethods,
     requiredEvents: state.requiredEvents,
@@ -111,9 +120,10 @@ export const readWalletConnectSessionRequirements = (
 export const readWalletConnectConfigurationIdentity = (
   configuration: WalletConnectConfiguration,
   expectedChain: RuntimeChainConfiguration,
+  expectedAdditionalChain?: EvmChainId,
 ): Readonly<{ readonly projectIdUtf8: Uint8Array }> => {
   const state = stateFor(configuration);
-  if (state.chain !== expectedChain) {
+  if (state.chain !== expectedChain || state.additionalChains?.[0] !== expectedAdditionalChain) {
     throw new TypeError("WalletConnect configuration chain authority is inconsistent.");
   }
   return Object.freeze({
@@ -130,8 +140,8 @@ export const restoreWalletConnectConfiguration = (
   input: unknown,
   chain: RuntimeChainConfiguration,
 ): WalletConnectConfiguration => {
-  const transfer = z.object({ projectId: walletConnectProjectIdSchema }).passthrough().parse(input);
-  const configuration = createWalletConnectConfiguration(transfer.projectId, chain);
+  const transfer = z.object({ projectId: walletConnectProjectIdSchema, additionalChains: z.tuple([z.literal(ethereumMainnetId)]).optional() }).passthrough().parse(input);
+  const configuration = createWalletConnectConfiguration(transfer.projectId, chain, transfer.additionalChains);
   if (canonicalJsonStringify(captureCanonicalJson(input)) !== canonicalJsonStringify(captureCanonicalJson(serializeWalletConnectConfiguration(configuration)))) {
     throw new TypeError("WalletConnect configuration transfer differs from its owner.");
   }

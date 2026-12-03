@@ -1,5 +1,5 @@
 import {admitDynamicFeeTransactionRequest, dynamicFeeRequestCommitment} from "../evm/transaction-request.js";
-import {canonicalJsonStringify, captureCanonicalJson, deepFreezeValue, operationIdSchema, utcTimestampSchema, utf8ByteLength, type CanonicalClock, type CanonicalJson} from "../core/index.js";
+import {canonicalSha256, canonicalJsonStringify, captureCanonicalJson, deepFreezeValue, operationIdSchema, utcTimestampSchema, utf8ByteLength, type CanonicalClock, type CanonicalJson} from "../core/index.js";
 import { exchangeReviewSchema, type ReadyExchangeReview } from "../review/contracts.js";
 import { RequestReviewError } from "../review/request-errors.js";
 import { exchangeLimits } from "../review/limits.js";
@@ -75,6 +75,23 @@ export const createRequestReviewMaterialStore = (clock: CanonicalClock): Request
     if (review.state !== "ready_for_wallet_review") throw new TypeError("Private material requires an executable Review.");
     return deepFreezeValue(review);
   };
+  // Both direct discard and card commit admit the exact, unprepared slot.
+  // Card finalization runs in the same synchronous turn, only after SQLite commits.
+  const unpreparedCleanup = (id: string, material: RequestReviewMaterial): (() => void) | undefined => {
+    const slot = slots.get(id);
+    if (slot?.material !== material || slot.prepared !== undefined) return undefined;
+    return () => {
+      if (slot.material !== material) return;
+      clearSlot(slot);
+      slots.delete(id);
+      // A timer for a removed earliest slot can wake early and re-arm itself.
+      if (slots.size === 0) {
+        clearTimeout(timer);
+        timer = undefined;
+        scheduled = undefined;
+      }
+    };
+  };
   return Object.freeze({
     reserve(operationId: string, createdAtInput: string, expiresAtInput: string): RequestReviewReservation {
       const now = admitOpen();
@@ -132,6 +149,7 @@ export const createRequestReviewMaterialStore = (clock: CanonicalClock): Request
       slot.material = material;
       slot.presentationInput = captureCanonicalJson(material.command);
       arm();
+      reservations.delete(reservation);
     },
     read(operationId: string): RequestReviewMaterial | null {
       admitOpen();
@@ -194,14 +212,23 @@ export const createRequestReviewMaterialStore = (clock: CanonicalClock): Request
       }
       preparedSlots.delete(prepared);
     },
+    admitReviewDiscard(source) {
+      admitOpen();
+      const slot = slots.get(source.operationId);
+      const material = slot?.material;
+      if (material === undefined) return {status: "missing"};
+      const expiresAt = material.kind === "signing" ? material.review.actionExpiresAt : material.review.observation.data.actionExpiresAt;
+      if (material.kind !== source.kind || expiresAt !== source.expiresAt ||
+          canonicalSha256(captureCanonicalJson(material.review)) !== source.resultDigest) return {status: "inconsistent"};
+      const afterCommit = unpreparedCleanup(source.operationId, material);
+      return afterCommit === undefined ? {status: "prepared"} : {status: "ready", afterCommit};
+    },
     discardUnprepared(material: RequestReviewMaterial): boolean {
       admitOpen();
       const id = material.kind === "transaction" ? material.review.observation.data.operationId : material.review.operationId;
-      const slot = slots.get(id);
-      if (slot?.material !== material || slot.prepared !== undefined) return false;
-      clearSlot(slot);
-      slots.delete(id);
-      arm();
+      const cleanup = unpreparedCleanup(id, material);
+      if (cleanup === undefined) return false;
+      cleanup();
       return true;
     },
     release(reservation: RequestReviewReservation): void {
@@ -213,14 +240,6 @@ export const createRequestReviewMaterialStore = (clock: CanonicalClock): Request
       }
       reservations.delete(reservation);
     },
-    discard(operationId: string): void {
-      admitOpen();
-      const id = operationIdSchema.parse(operationId);
-      const slot = slots.get(id);
-      if (slot !== undefined) clearSlot(slot);
-      slots.delete(id);
-      arm();
-    },
     close,
-  });
+  } satisfies RequestReviewMaterialStore & ReviewPresentationSource);
 };

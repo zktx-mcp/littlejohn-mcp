@@ -1,4 +1,4 @@
-import { productDisplayName } from "../registry/client.js";
+import { ethereumMainnetId, productChainId, productChainIds, productDisplayName } from "../registry/client.js";
 import { captureCanonicalJson } from "../core/index.js";
 import { z } from "zod";
 
@@ -12,6 +12,7 @@ import {
 } from "./configuration.js";
 import { guardRuntimeJsonSchema, parseRuntimeAuthority } from "./schema-authority.js";
 
+const ethereumChainIdentityUri = "https://eips.ethereum.org/EIPS/eip-155#list-of-chain-ids";
 const runtimeSupportManifestContractVersion = "5" as const;
 const runtimeProtocolSupportEntryLimit = 128 as const;
 const runtimePresentationSupportEntryLimit = 256 as const;
@@ -81,15 +82,12 @@ const createSupportSchemaSet = () => {
       context.addIssue({ code: "custom", message: "A support extension cannot be empty." });
     }
   });
-  const chainSupport = z.object({
-    chainId: evmChainIdSchema,
+  const chainSupport = <Id extends string, Owner extends string, Uri extends string>(chainId: Id, owner: Owner, uri: Uri) => z.object({
+    chainId: z.literal(chainId),
     supportLevel: z.literal(supportLevelDefinitions[0]),
     evidence: z.object({
-      position: z.literal("source_defined"),
-      sourceOwner: z.literal("Robinhood"),
-      canonicalUri: z.literal("https://docs.robinhood.com/chain/connecting/"),
-      coverage: generalSingleLineTextSchema,
-      unsupportedConclusions: z.array(generalSingleLineTextSchema),
+      position: z.literal("source_defined"), sourceOwner: z.literal(owner), canonicalUri: z.literal(uri),
+      coverage: generalSingleLineTextSchema, unsupportedConclusions: z.array(generalSingleLineTextSchema),
     }).strict(),
   }).strict();
   const protocolSupport = z.object({
@@ -115,7 +113,10 @@ const createSupportSchemaSet = () => {
   });
   const manifest = z.object({
     contractVersion: z.literal(runtimeSupportManifestContractVersion),
-    chains: z.array(chainSupport).length(1),
+    chains: z.tuple([
+      chainSupport(productChainId, "Robinhood", "https://docs.robinhood.com/chain/connecting/"),
+      chainSupport(ethereumMainnetId, "Ethereum", ethereumChainIdentityUri),
+    ]).meta({minItems: productChainIds.length, maxItems: productChainIds.length}),
     protocols: z.array(protocolSupport).max(runtimeProtocolSupportEntryLimit),
     transactionActions: z.array(transactionActionSupport),
     capabilities: z.array(capabilityManifestEntry).min(initialReadCapabilityIds.length),
@@ -302,6 +303,13 @@ export const createInitialRuntimeSupportManifest = (
         canonicalUri: "https://docs.robinhood.com/chain/connecting/",
         coverage: "Published Robinhood Chain network identity and chain ID.",
         unsupportedConclusions: ["Endpoint availability.", "Runtime availability.", "Safety."],
+      },
+    }, {
+      chainId: ethereumMainnetId, supportLevel: supportLevelDefinitions[0],
+      evidence: {
+        position: "source_defined", sourceOwner: "Ethereum", canonicalUri: ethereumChainIdentityUri,
+        coverage: "Ethereum Mainnet network identity and chain ID.",
+        unsupportedConclusions: ["Endpoint availability.", "Protocol deployment or transaction support."],
       },
     }],
     protocols: [],
@@ -656,6 +664,8 @@ export const renderCurrentSupportSection = (manifest: RuntimeSupportManifest): s
     `  ${productDisplayName}'s canonical chain ID for that network is \`${chain.chainId}\`.`,
     `  Source owner: ${chain.evidence.sourceOwner}. Coverage: ${chain.evidence.coverage}`,
     `  Unsupported conclusions: ${chain.evidence.unsupportedConclusions.join(" ")}`,
+    `- Ethereum Mainnet: \`${displayLevel(snapshot.chains[1].supportLevel)}\` (\`${snapshot.chains[1].chainId}\`). [Ethereum chain identity](${snapshot.chains[1].evidence.canonicalUri}).`,
+    `  Coverage: ${snapshot.chains[1].evidence.coverage} Exclusions: ${snapshot.chains[1].evidence.unsupportedConclusions.join(" ")}`,
     ...(protocols.length === 0 ? ["- Implemented protocol support: none."] : protocols),
     walletSupport.length === 0
       ? "- Implemented wallet support: none."

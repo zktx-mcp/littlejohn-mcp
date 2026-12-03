@@ -36,7 +36,7 @@ export const readCliDecision = async (
   output.interruptSignal.addEventListener("abort", onAbort, { once: true });
   try {
     const answer = output.readLine(prompt, output.interruptSignal).then(
-      (value): CliDecisionAnswer => /^y$/iu.test(value.trim()) ? "accepted" : "declined",
+      (value): CliDecisionAnswer => value === "y" || value === "Y" ? "accepted" : "declined",
       (error: unknown): CliDecisionAnswer => { if (output.interruptSignal.aborted) return "interrupted"; throw error; },
     );
     const result = await Promise.race([answer, interrupted]);

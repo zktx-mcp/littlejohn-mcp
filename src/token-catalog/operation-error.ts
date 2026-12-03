@@ -9,9 +9,9 @@ const operationFailures = new WeakMap<object, ApplicationFailure>();
 export class TokenCatalogOperationError extends Error {
   readonly failure: ApplicationFailure;
 
-  constructor(code: string) {
+  constructor(code: string, options?: ErrorOptions) {
     const failure = createApplicationFailure(tokenCatalogErrorRegistry, code);
-    super(failure.error.message);
+    super(failure.error.message, options);
     this.name = "TokenCatalogOperationError";
     this.failure = failure;
     operationFailures.set(this, failure);

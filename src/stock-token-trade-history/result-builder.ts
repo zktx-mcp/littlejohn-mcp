@@ -58,10 +58,18 @@ export const resolveStockTokenTradeHistoryOfficialAsset = (
       }),
     });
   }
+  const member = matches[0]!;
+  if (member.status !== "active") return Object.freeze({
+    status: "unavailable",
+    data: assertStockTokenTradeHistoryData(input, {
+      status: "unavailable", reason: "official_asset_not_active", symbol: input.symbol,
+      period: input.period, snapshot: evidence, member,
+    }),
+  });
   return Object.freeze({
     status: "resolved",
     officialAsset: deepFreezeValue(stockTokenTradeHistoryOfficialAssetSchema.parse({
-      member: matches[0],
+      member,
       snapshot: evidence,
     })),
   });

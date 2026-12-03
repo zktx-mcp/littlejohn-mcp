@@ -254,6 +254,10 @@ fees and material unavailable details. An explicit result query is distinct from
 opening a stored result; neither result arrival nor rendering initiates another
 financial request.
 
+Account and token-visibility views present the verified Robinhood listing
+separately from its provider status. A connection's requested networks describe
+the proposal; the actual approved account and network come from the session.
+
 ## Data-Signing Decisions And Results
 
 Data-signing decisions show the complete exact data and declared domain before

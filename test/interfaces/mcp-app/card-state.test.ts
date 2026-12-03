@@ -1,3 +1,10 @@
+import {checkPrivateDiscard} from "./private-discard-check.js";
+import {createTokenCatalogApplication} from "../../../src/token-catalog/application.js";
+import {TokenCatalogCoordinator} from "../../../src/token-catalog/coordinator.js";
+import {createAddressTargetResolver} from "../../../src/chain/address-target.js";
+import {parseEvmChainId} from "../../../src/evm/identities.js";
+import {activeWalletFixturePort} from "../../wallet/account-fixture.js";
+import {RuntimeOperationError, StoredRowReadError} from "../../../src/runtime/errors.js";
 import {PresentationWorkBudget} from "../../../src/interfaces/presentation-work.js";
 import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -18,7 +25,7 @@ import { createPresentationSnapshot } from "../../../src/runtime/presentation-sn
 import { descriptorForPresentationSnapshot } from "../../../src/interfaces/mcp-app/contracts.js";
 import { createSigningCodec } from "../../../src/chain/evm-standard.js";
 import { createSigningFixture, command, message, signer } from "../../review/signing-fixture.js";
-import { createTokenOperation } from "../../token-catalog/harness.js";
+import { createTokenOperation, createInspectionSuccess, tokenAddress, walletAddress } from "../../token-catalog/harness.js";
 import { createTokenCatalogFailure } from "../../../src/token-catalog/errors.js";
 import { walletReviewResultSchema, parseWalletReview, walletReviewDigest, parseWalletManagementOperation } from "../../../src/wallet/contracts.js";
 import { WalletOperationError } from "../../../src/wallet/operation-error.js";
@@ -34,8 +41,8 @@ const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); vi.useRealTimers(); });
 const unexpected = async (): Promise<never> => { throw new Error("Unexpected domain call."); };
 const unusedDomains = (): Pick<CardDomains, "wallet" | "token" | "exchange"> => ({
-  wallet: { prepareReview: unexpected, getReviewSource: () => {throw new Error("Unexpected Review source");}, discardPreparedReview: () => {}, getAccountSelection: unexpected, selectAccount: unexpected, review: unexpected, decide: unexpected, get: unexpected, getPresentation: unexpected, cancel: unexpected },
-  token: { prepareReview: unexpected, getReviewSource: () => {throw new Error("Unexpected Token source");}, discardPreparedReview: () => {}, review: unexpected, decide: unexpected, getOperation: () => { throw new Error("Unexpected Token operation."); } },
+  wallet: { prepareReview: unexpected, getReviewSource: () => {throw new Error("Unexpected Review source");}, discardPreparedReview: () => {}, getAccountSelection: unexpected, selectAccount: unexpected, review: unexpected, decide: unexpected, get: unexpected, readStoredOperation: () => {throw new Error("Unexpected stored Wallet operation read.");}, getPresentation: unexpected, cancel: unexpected },
+  token: { prepareReview: unexpected, getReviewSource: () => {throw new Error("Unexpected Token source");}, discardPreparedReview: () => {}, review: unexpected, decide: unexpected, readStoredOperation: () => { throw new Error("Unexpected Token operation."); } },
   exchange: { prepareConfirm: unexpected, start: unexpected, confirm: unexpected, get: () => { throw new Error("Unexpected Review read."); }, cancel: () => { throw new Error("Unexpected Review discard."); } },
 });
 const setup = async (options: { codec?: ReturnType<typeof createSigningCodec>; store?: (value: PresentationCardStore) => PresentationCardStore } = {}) => {
@@ -51,7 +58,7 @@ const setup = async (options: { codec?: ReturnType<typeof createSigningCodec>; s
   } };
   const owner = new AbortController();
   const dependencies = { work: new PresentationWorkBudget(), ownerSignal: owner.signal, clock: signing.clock, store: options.store?.(database.presentationCardStore()) ?? database.presentationCardStore(),
-    snapshots: database.presentationSnapshotStore(), reviews: { readPresentation: vi.fn((id: string) => signing.materials.readPresentation(id)) }, domains, readExecution: { execute: unexpected } };
+    admitReviewDiscard: signing.materials.admitReviewDiscard, snapshots: database.presentationSnapshotStore(), reviews: { readPresentation: vi.fn((id: string) => signing.materials.readPresentation(id)) }, domains, readExecution: { execute: unexpected } };
   const cards = new PresentationCardApplication(dependencies);
 
   cleanup.push(async () => {
@@ -124,6 +131,34 @@ describe("backend card state", () => {
     expect(test.domains.signing.prepareConfirm).not.toHaveBeenCalled(); expect(test.signing.startRequest).not.toHaveBeenCalled();
   });
 
+  it("preserves a shared signing Review when UPDATE fails and discards it only on a successful retry", async () => {
+    const test = await setup();
+    await checkPrivateDiscard(test.dependencies, test.path, "signing", command, "UPDATE");
+    expect(test.signing.startRequest).not.toHaveBeenCalled();
+  });
+
+  it("rechecks ownership inside the card write if another caller prepared the source after opening", async () => {
+    const test = await setup();
+    const {record, review} = await test.start();
+    const store = test.database.presentationCardStore();
+    let held: ReturnType<typeof test.signing.materials.prepareConsumption> | undefined;
+    const cards = new PresentationCardApplication({...test.dependencies, store: {...store,
+      discardPrivateDecision(expected, admitDiscard) {
+        held = test.signing.materials.prepareConsumption(review, review.actionExpiresAt);
+        return store.discardPrivateDecision(expected, admitDiscard);
+      },
+    }});
+    cleanup.push(() => cards.close());
+    expect((await cards.open(anotherOpening(record))).presentation.actions).toEqual(["confirm", "discard"]);
+    try {
+      await expect(cards.cancelDecision({cardId: record.cardId})).rejects.toMatchObject({failure: {error: {code: "runtime_state_unavailable"}}});
+      expect(store.read(record.cardId)).toEqual(record);
+      if (!held) throw new Error("A concurrent preparation must have acquired the source.");
+      expect(test.signing.materials.takePrepared(held)).toMatchObject({kind: "signing", payload: review.payload});
+      expect(test.signing.startRequest).not.toHaveBeenCalled();
+    } finally {if (held) test.signing.materials.discardPrepared(held);}
+  });
+
   it("preserves pending cards while the winning real preparation is held and keeps a racing loser from discarding its opaque material", async () => {
     const test = await setup(); const first = await test.start();
     const second = await test.cards.startDecision({kind: "signing", source: {kind: "existing", operationId: first.review.operationId}}, new AbortController().signal);
@@ -153,6 +188,11 @@ describe("backend card state", () => {
       }
       expect(test.database.presentationCardStore().read(first.record.cardId)).toEqual(first.record);
       expect(test.database.presentationCardStore().read(second.cardId)).toEqual(secondBefore);
+      await expect(test.cards.cancelDecision({cardId: second.cardId}))
+        .rejects.toMatchObject({failure: {error: {code: "runtime_state_unavailable"}}});
+      expect(test.database.presentationCardStore().read(second.cardId)).toEqual(secondBefore);
+      expect(test.signing.coordinator.cancel(first.review.operationId)).toEqual({operationId: first.review.operationId, status: "unavailable"});
+      expect(test.signing.coordinator.get(first.review.operationId)).toEqual(first.review);
       expect(discard).not.toHaveBeenCalled(); expect(test.signing.startRequest).not.toHaveBeenCalled();
       await expect(test.cards.action(anotherOpening(second), {review: first.review, initiatedBy: "mcp_app"}, new AbortController().signal))
         .rejects.toMatchObject({failure: {error: {code: "review_unavailable"}}});
@@ -269,7 +309,7 @@ describe("backend card state", () => {
 
   it("resolves only the existing card at the complete presentation source without opening it", async () => {
     const test = await setup(); const { review, record } = await test.start();
-    const prepared = createPresentationSnapshot({ contractId: "signing.start_review", contractVersion: "1", normalizedInput: command, admittedResult: review });
+    const prepared = createPresentationSnapshot({ contractId: "signing.start_review", contractVersion: "1", normalizedInput: captureCanonicalJson(command), admittedResult: review });
     if (prepared.status !== "available") throw new Error("Snapshot required");
     const source = { kind: "review_memory" as const, operationId: review.operationId, expiresAt: review.actionExpiresAt };
     const descriptor = descriptorForPresentationSnapshot(prepared.value, source);
@@ -511,14 +551,15 @@ describe("backend card state", () => {
     const request = {kind: "remove" as const, account: {kind: "active_wallet" as const}, asset: operation.review.target.asset, expectedRevision: previousSelection.revision};
     const source = test.database.tokenCatalogStore();
     // This port supplies an already admitted canonical operation. It performs no mutation.
-    const getOperation = vi.fn(() => operation);
+    const readStoredOperation = vi.fn((_id: string) => operation);
     const token: CardDomains["token"] = {
       prepareReview: async (input) => source.prepareReviewSource(input, {review: operation.review}),
       getReviewSource: (operationId) => source.readReviewSource(operationId),
       discardPreparedReview: (prepared) => source.discardReviewSource(prepared),
-      review: unexpected, decide: unexpected, getOperation,
+      review: unexpected, decide: unexpected, readStoredOperation,
     };
-    const cards = new PresentationCardApplication({...test.dependencies,
+    const read = vi.fn(test.dependencies.snapshots.read);
+    const cards = new PresentationCardApplication({...test.dependencies, snapshots: {...test.dependencies.snapshots, read},
       clock: createCanonicalClock(() => operation.review.createdAt), domains: {...test.domains, token}});
     cleanup.push(() => cards.close());
 
@@ -527,16 +568,106 @@ describe("backend card state", () => {
     if (state.record?.kind !== "token_selection" || state.record.snapshotId === null) throw new Error("Stored selection Review required.");
     expect(state).toMatchObject({record: {inputState: "input_closed", closeReason: "invalidated", outcome: {kind: "operation"}}});
     const alias = {kind: "snapshot" as const, snapshotId: state.record.snapshotId};
-    getOperation.mockClear();
+    readStoredOperation.mockClear();
     const immutable = (await cards.get(alias)).presentation;
     expect(cardControlContracts.read.parsePublicSuccess(alias, immutable)).toMatchObject({state: {mode: "static", reference: alias, record: null}, actions: []});
-    expect(getOperation).not.toHaveBeenCalled();
+    expect(readStoredOperation).not.toHaveBeenCalled();
     expect(() => cardControlContracts.read.parsePublicSuccess({...alias, snapshotId: `sha256:${"e".repeat(64)}`}, immutable)).toThrow();
     const opening = (await cards.open(anotherOpening(state.record))).presentation;
     expect(opening).toMatchObject({state: {reference: {kind: "card", cardId: created.cardId}, record: {inputState: "input_closed", outcome: {kind: "operation"}}}, display: {kind: "operation"}, actions: []});
-    expect(getOperation).toHaveBeenCalledExactlyOnceWith({operationId: operation.operationId});
+    expect(readStoredOperation).toHaveBeenCalledExactlyOnceWith(operation.operationId);
     const descriptor = immutable.display.kind === "snapshot" ? immutable.display.resource.descriptor : undefined;
     expect(cards.getReference({cardId: created.cardId, descriptor})).toEqual({kind: "card", cardId: created.cardId});
+
+    read.mockReturnValue({status: "unavailable", reason: "snapshot_missing"});
+    const recovered = await cards.get({kind: "card", cardId: created.cardId});
+    expect(recovered.presentation.display).toEqual(opening.display);
+    expect(recovered.presentation.display).toMatchObject({kind: "operation", value: {kind: "token_selection", operationId: operation.operationId}});
+    expect(recovered.presentation.actions).toEqual([]);
+    expect(() => cards.getReference({cardId: created.cardId, descriptor})).toThrow();
+    await expect(cards.get(alias)).rejects.toMatchObject({failure: {error: {code: "runtime_state_unavailable"}}});
+
+    read.mockReturnValueOnce({status: "unavailable", reason: "snapshot_inconsistent"});
+    await expect(cards.open(anotherOpening(created))).rejects.toMatchObject({failure: {error: {code: "presentation_inconsistent"}}});
+    // A different admitted operation cannot stand in for the exact stored result.
+    readStoredOperation.mockReturnValueOnce(await createTokenOperation({kind: "add", operationId: operation.operationId}));
+    await expect(cards.open(anotherOpening(created))).rejects.toMatchObject({failure: {error: {code: "presentation_inconsistent"}}});
+    const raw = new Database(test.path);
+    try {
+      raw.prepare("UPDATE presentation_card SET record_json = ? WHERE card_id = ?").run(
+        canonicalFixture({...state.record, snapshotId: `sha256:${"b".repeat(64)}`}), created.cardId);
+    } finally {raw.close();}
+    await expect(cards.open(anotherOpening(created))).rejects.toMatchObject({failure: {error: {code: "presentation_inconsistent"}}});
+  });
+
+  const readyEthereumToken = async () => {
+    const test = await setup();
+    const chainId = parseEvmChainId("eip155:1");
+    test.database.configuredChainStore().insertConfiguredChainIfAbsent(chainId);
+    const clock = createCanonicalClock(() => "2026-07-21T00:00:00.000Z");
+    const store = test.database.tokenCatalogStore();
+    const addressTargets = createAddressTargetResolver({chainId, activeWallet: activeWalletFixturePort(() => {
+      throw new Error("An explicit address does not require a wallet.");
+    })});
+    const asset = {kind: "erc20" as const, address: tokenAddress, chainId};
+    const inspection = await createInspectionSuccess({asset, block: {kind: "latest"}});
+    const network = {addressTargets, additionChainReads: {inspectAndVerifyOfficial: async () => ({inspection, officialVerification: null})}};
+    const operations = new TokenCatalogCoordinator({...network, additionalNetworks: new Map([[chainId, network]]),
+      store, clock, signal: test.owner.signal, officialAssets: {synchronize: unexpected, readStored: () => undefined}});
+    cleanup.push(() => operations.close());
+    const token = createTokenCatalogApplication({dependencies: {addressTargets, store}, operations});
+    const readStoredOperation = vi.fn(token.readStoredOperation);
+    const cards = new PresentationCardApplication({...test.dependencies, clock, domains: {...test.domains, token: {...token, readStoredOperation}}});
+    cleanup.push(() => cards.close());
+    const input = {kind: "add" as const, account: {kind: "address" as const, address: walletAddress}, asset};
+    const {cardId} = await cards.startDecision({kind: "token_selection", source: {kind: "new", input}}, test.owner.signal);
+    const card = test.database.presentationCardStore().read(cardId);
+    if (card?.kind !== "token_selection") throw new Error("Token card required.");
+    return {test, store, token, operations, readStoredOperation, cards, input, asset, cardId, card};
+  };
+
+  it("preserves the Ethereum token selection and card on a stale Close request", async () => {
+    const {test, store, readStoredOperation, cards, asset, card, cardId} = await readyEthereumToken();
+    const opening = anotherOpening(card);
+    expect((await cards.open(opening)).presentation.actions).toEqual(["confirm", "discard"]);
+    const account = {address: walletAddress, chainId: asset.chainId};
+    const before = store.getSelection(account, asset);
+    readStoredOperation.mockImplementationOnce(() => {throw new RuntimeOperationError("runtime_busy");});
+    await expect(cards.cancelDecision({cardId})).rejects.toMatchObject({failure: {error: {code: "runtime_state_unavailable"}}});
+    expect(test.database.presentationCardStore().read(cardId)).toEqual(card);
+    expect(store.readOperation(card.operationId)).toBeNull();
+    expect(store.getSelection(account, asset)).toEqual(before);
+    const closed = await cards.cancelDecision({cardId});
+    expect(closed.presentation.state.record).toMatchObject({cardId, inputState: "input_closed", closeReason: "discarded", outcome: null});
+    expect(await cards.cancelDecision({cardId})).toEqual(closed);
+    expect(store.getSelection(account, asset)).toEqual(before);
+  });
+
+  it("rejects conflicting Token Review and operation rows on the saved card while preserving the public query contract", async () => {
+    const {test, store, token, operations, cards, input, asset, cardId, card} = await readyEthereumToken();
+    const {operationId} = card;
+    const {review} = operations.getReviewSource(operationId).result;
+    const other = await operations.review(input);
+    await cards.action(anotherOpening(card), {initiatedBy: "mcp_app", review}, test.owner.signal);
+    const read = async () => (await cards.get({kind: "card", cardId})).presentation;
+    const terminal = {display: {kind: "operation", value: {operationId, kind: "token_selection", action: "add", included: true}}, actions: []};
+    expect(await read()).toMatchObject(terminal);
+    const sql = new Database(test.path);
+    try {
+      const before = store.getSelection(review.target.account, asset);
+      expect(before?.selection.included).toBe(true);
+      const replace = sql.prepare("UPDATE token_selection_review SET result_json = ? WHERE operation_id = ?");
+      expect(replace.run(Buffer.from(canonicalFixture(other)), operationId).changes).toBe(1);
+      await expect(read()).rejects.toMatchObject({failure: {error: {code: "presentation_inconsistent"}}});
+      replace.run(Buffer.from(canonicalFixture({review})), operationId);
+      const initiator = sql.prepare("UPDATE token_selection_operation SET initiated_by = ? WHERE operation_id = ?");
+      expect(initiator.run("cli", operationId).changes).toBe(1);
+      await expect(read()).rejects.toMatchObject({failure: {error: {code: "presentation_inconsistent"}}});
+      expect(token.getOperation({operationId})).toMatchObject({ok: false, error: {code: "runtime_state_unavailable"}});
+      initiator.run("mcp_app", operationId);
+      expect(await read()).toMatchObject(terminal);
+      expect(store.getSelection(review.target.account, asset)).toEqual(before);
+    } finally {sql.close();}
   });
 
   it("preserves an original pending Wallet reply while a terminal read wins presentation and later unavailable details keep its facts", async () => {
@@ -614,7 +745,7 @@ describe("backend card state", () => {
     expect(delivery.presentation.state).toEqual(terminal);
     expect(delivery.presentation.display).toMatchObject({kind: "operation", value: {state: "cancelled"}});
     expect(delivery.presentation.actions).toEqual([]);
-    get.mockRejectedValueOnce(new WalletOperationError("runtime_state_unavailable"));
+    get.mockRejectedValueOnce(new RuntimeOperationError("runtime_state_unavailable", {cause: new StoredRowReadError("unavailable")}));
     const withoutDetails = await cards.get({ kind: "card", cardId: context.cardId });
     expect(withoutDetails.presentation.state).toEqual(terminal);
     expect(withoutDetails.presentation.display).toEqual({ kind: "summary" });

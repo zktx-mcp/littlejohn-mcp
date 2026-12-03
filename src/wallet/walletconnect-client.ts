@@ -1207,7 +1207,7 @@ class WalletConnectClient implements WalletConnectLocalClientPort {
         rawStarted = await this.sdk.startConnection({
           optionalNamespaces: Object.freeze({
             eip155: Object.freeze({
-              chains: Object.freeze([this.configuration.chain.chainId]),
+              chains: Object.freeze([this.configuration.chain.chainId, ...(this.configuration.additionalChains ?? [])]),
               methods: [...this.configuration.requiredMethods, ...this.configuration.optionalMethods],
               events: this.configuration.requiredEvents,
             }),
@@ -1318,7 +1318,7 @@ class WalletConnectClient implements WalletConnectLocalClientPort {
         catch { throw clientError("local_admission"); }
       }
       if (current.proposalCount !== 0 || current.sessions.length !== 1 || matches.length !== 1 || session?.status !== "valid" ||
-          session.expiry * 1_000 <= Date.now() || account.chainId !== this.configuration.chain.chainId ||
+          session.expiry * 1_000 <= Date.now() || (account.chainId !== this.configuration.chain.chainId && !this.configuration.additionalChains?.includes(account.chainId)) ||
           !eligible.some((permission) => sameEvmAccountIdentity(permission.account, account))) throw clientError("local_admission");
       if (admitted.kind === "transaction" ?
           admitted.request.chainId !== account.chainId || admitted.request.from !== account.address ||

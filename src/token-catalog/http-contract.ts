@@ -19,6 +19,7 @@ export const tokenSelectionListRequestBody = (
   request: TokenSelectionListRequest,
 ): Readonly<TokenSelectionListInput> => Object.freeze({
   account: request.account,
+  ...(request.chainId && {chainId: request.chainId}),
   limit: request.limit,
   ...(request.cursor === null ? {} : { cursor: request.cursor }),
 });

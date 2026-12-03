@@ -40,8 +40,8 @@ export const createExchangeFixture = (kind: "swap" | "erc20_approval" | "permit2
   const originalBlock = block;
   const pool = uniswapV4PoolCatalog[0]!;
   const account = parseEvmAddress(`0x${"12".repeat(20)}`);
-  const member = { assetUid: parseHash32(`0x${"34".repeat(32)}`), contractAddress: pool.stockTokenAddress };
-  const snapshot = assertCommittedOfficialAssetSnapshot({
+  const member = { status: "active" as const, assetUid: parseHash32(`0x${"34".repeat(32)}`), contractAddress: pool.stockTokenAddress };
+  let snapshot = assertCommittedOfficialAssetSnapshot({
     sourceUri: officialAssetSourceDefinition.sourceUri, sourceObservedAt: parseUtcTimestamp(now),
     rawResponseDigest: parseHash32(`0x${"56".repeat(32)}`), memberSetDigest: officialAssetMemberSetDigest([member]),
     candidateListDigest: officialAssetCandidateListDigest([member]), chainId: block.chainId,
@@ -132,6 +132,12 @@ export const createExchangeFixture = (kind: "swap" | "erc20_approval" | "permit2
       fees: { maxFeePerGas: "10", maxPriorityFeePerGas: "1" }, deadline: "2026-09-08T00:05:00.000Z" },
   });
   return { deps, input, get permission() { return walletBoundAccountReferenceSchema.parse({connectionId: session.sourceId, account: {chainId: block.chainId, address: account}, requiredMethods: ["eth_sendTransaction"], permissionRevision}); }, inspect, estimate, simulate, readsCall, codec, nativeUnitAuthority, invocationPorts: { observations: sources },
+    setListingStatus(status: "inactive" | "unspecified") {
+      const members = [{...member, status}];
+      snapshot = assertCommittedOfficialAssetSnapshot({...snapshot, members,
+        revision: officialAssetSnapshotRevisionSchema.parse(Buffer.alloc(16, 2).toString("base64url")),
+        memberSetDigest: officialAssetMemberSetDigest(members), candidateListDigest: officialAssetCandidateListDigest(members)});
+    },
     advanceBlock: () => {
       now = "2026-09-08T00:00:02.000Z";
       block = chainAnchorSchema.parse({ ...block, blockNumber: "101", blockHash: `0x${"cd".repeat(32)}`, blockTimestamp: "2026-09-08T00:00:01.000Z" });

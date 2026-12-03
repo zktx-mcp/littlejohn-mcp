@@ -1,3 +1,8 @@
+import {createPresentationSnapshot} from "../../src/runtime/presentation-snapshot-server.js";
+import {connectedAccountResult} from "./connection-result-fixture.js";
+import {eligibleWalletAccounts} from "../../src/wallet/account-admission.js";
+import {parseEvmChainId} from "../../src/evm/identities.js";
+import {accountAssetsPresentationFixture} from "../account-assets/presentation-fixture.js";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -40,7 +45,7 @@ const disconnected = Object.freeze({ status: "disconnected" as const, reason: "n
 const connected = Object.freeze({
   status: "connected" as const,
   connectionId: sourceId,
-  namespaces: [{key: "eip155", accounts: ["eip155:4663:0x1111111111111111111111111111111111111111"], methods: ["eth_sendTransaction"], events: ["accountsChanged", "chainChanged"]}],
+  namespaces: [{key: "eip155", accounts: ["eip155:1:0x1111111111111111111111111111111111111111"], methods: ["eth_sendTransaction"], events: ["accountsChanged", "chainChanged"]}],
   expiresAt: "2026-07-15T00:00:00.000Z",
 });
 const qr = Object.freeze({
@@ -126,7 +131,7 @@ class FakeRuntime implements CliRuntimePort {
 
   presentationPublicationKeys(): never {throw new Error("CLI does not publish MCP cards.");}
 
-  presentationSnapshotStore(): never {
+  presentationSnapshotStore(): ReturnType<CliRuntimePort["presentationSnapshotStore"]> {
     throw new Error("Wallet CLI must not request the MCP snapshot store.");
   }
 
@@ -231,6 +236,8 @@ describe("wallet CLI final operation projection", () => {
     expect(bodyOf(runtime.requests[0]!)).toEqual({ kind: "disconnect" });
     expect(terminal.output.join("\n")).not.toContain(admittedReview.reviewDigest);
     expect(terminal.output.join("\n")).toContain("Disconnect wallet");
+    expect(terminal.output.join("\n")).toContain("Network: Ethereum Mainnet");
+    expect(terminal.output.join("\n")).not.toContain("Robinhood Chain");
     expect(terminal.output.join("\n")).toContain("Not submitted. This CLI request sent no wallet request.");
   });
 
@@ -249,6 +256,53 @@ describe("wallet CLI final operation projection", () => {
     for (const id of ids) expect(text).toContain(`Wallet: ${id}`);
     expect(text).not.toContain("Connected address:");
     expect(runtime.requests).toHaveLength(1);
+  });
+
+  const rhAccount = `eip155:4663:0x${"34".repeat(20)}`;
+  const ethAccount = `eip155:1:0x${"34".repeat(20)}`;
+  it.each([
+    {accounts: [ethAccount], chain: undefined, failure: "wallet_account_unavailable", command: "littlejohn-mcp read assets --active --chain eip155:1"},
+    {accounts: [ethAccount, `eip155:1:0x${"78".repeat(20)}`], chain: "eip155:1", failure: "wallet_account_selection_required", command: "littlejohn-mcp wallet select-account --chain eip155:1"},
+    {accounts: [rhAccount], chain: "eip155:1", failure: "wallet_account_unavailable", command: null},
+    {accounts: [ethAccount, rhAccount], chain: undefined, failure: null, command: null},
+  ])("preserves the balance target and gives one applicable next action ($chain, $failure)", async ({accounts, chain, failure, command}) => {
+    const {data: session} = await connectedAccountResult(accounts);
+    if (session.status !== "connected") throw new Error("Expected an admitted session.");
+    const runtime = new FakeRuntime(request => {
+      if (request.path === operationControlResources.wallet.reviews) return successResponse({
+        status: "current_connection", connectionRevision: "4", connectionId: session.connectionId});
+      if (request.path !== accountAssetInterfaceBindings.collection.control.path) throw new Error("Unexpected follow-up.");
+      const input = bodyOf(request) as {chainId?: string; account: unknown};
+      expect(input.chainId).toBe(chain);
+      expect(input.account).toEqual({kind: "active_wallet"});
+      const eligible = eligibleWalletAccounts(session.namespaces, parseEvmChainId(input.chainId ?? "eip155:4663"), []);
+      if (eligible.length === 1) return successResponse(accountAssetsPresentationFixture().result);
+      const code = eligible.length === 0 ? "wallet_account_unavailable" : "wallet_account_selection_required";
+      const problem = toProblemDetails(createAccountAssetFailure(code), accountAssetInterfaceErrorMappings);
+      return {status: problem.status, body: captureCanonicalJson(problem)};
+    });
+    const terminal = fakeTerminal();
+    expect((await runCli(["wallet", "connect", ...(chain ? ["--chain", chain] : [])], dependencies(runtime, terminal))).exitCode).toBe(0);
+    expect(runtime.requests).toHaveLength(2);
+    const error = terminal.errors.join("");
+    if (command !== null) expect(error).toContain(command);
+    expect(error.match(/littlejohn-mcp /g) ?? []).toHaveLength(command === null ? 0 : 1);
+    if (failure === null) expect(terminal.output.join("")).toContain("Network: Robinhood Chain");
+    else expect(error).toContain(`Error code: ${failure}`);
+  });
+
+  it("carries an explicit Ethereum balance network through connection and the retry hint", async () => {
+    const problem = toProblemDetails(createAccountAssetFailure("state_conflict"), accountAssetInterfaceErrorMappings);
+    const runtime = new FakeRuntime(request => {
+      if (request.path === operationControlResources.wallet.reviews) return successResponse({
+        status: "current_connection", connectionRevision: "4", connectionId: sourceId});
+      if (request.path !== accountAssetInterfaceBindings.collection.control.path) throw new Error("Unexpected request.");
+      expect(bodyOf(request)).toMatchObject({chainId: "eip155:1", account: {kind: "active_wallet"}});
+      return {status: problem.status, body: captureCanonicalJson(problem)};
+    });
+    const terminal = fakeTerminal();
+    await runCli(["wallet", "connect", "--chain", "eip155:1"], dependencies(runtime, terminal));
+    expect(terminal.errors.join("")).toContain("Retry with: littlejohn-mcp read assets --active --chain eip155:1");
   });
 
   it.each(["new", "existing"] as const)(
@@ -375,6 +429,73 @@ describe("wallet CLI final operation projection", () => {
       connectionRevision: awaiting.review.precondition.connectionRevision,
     });
     expect(terminal.output.join("")).toContain("This connection request was cancelled in Little John MCP.");
+  });
+
+  it("keeps the reviewed Ethereum session in the disconnect result and its independent redisplay", async () => {
+    const completed = operation("disconnect", "completed");
+    const runtime = new FakeRuntime(request => {
+      if (request.path === operationControlResources.wallet.reviews) return successResponse({status: "review", review: completed.review});
+      if (request.path === operationControlResources.wallet.decisions || request.path === operationControlResources.wallet.operation(operationId)) return successResponse(completed);
+      throw new Error("Only the reviewed operation may be accessed.");
+    });
+    const terminal = fakeTerminal({answer: "y"});
+    expect((await runCli(["wallet", "disconnect"], dependencies(runtime, terminal))).exitCode).toBe(0);
+    const firstOutput = terminal.output.join("");
+    expect(firstOutput.match(/Network: Ethereum Mainnet/g)).toHaveLength(2);
+    expect(firstOutput).not.toContain("Robinhood Chain");
+    const other = fakeTerminal();
+    expect((await runCli(["wallet", "operation", operationId], dependencies(runtime, other))).exitCode).toBe(0);
+    for (const text of [firstOutput.slice(firstOutput.indexOf("Completed")), other.output.join("")]) {
+      expect(text).toContain("The listed wallet connections were disconnected");
+      expect(text).toContain(sourceId);
+      expect(text).toContain("eip155:1:0x1111111111111111111111111111111111111111");
+      expect(text).toContain("Network: Ethereum Mainnet");
+      expect(text).not.toContain("Robinhood Chain");
+    }
+    expect(runtime.requests.map(request => request.path)).toEqual([operationControlResources.wallet.reviews,
+      operationControlResources.wallet.decisions, operationControlResources.wallet.operation(operationId)]);
+  });
+
+  it("blocks confirmation on missing target facts but retains a completed disconnect on redisplay", async () => {
+    const original = review("disconnect");
+    if (original.kind !== "disconnect" || original.precondition.targetSet.kind !== "inline") throw new Error("Inline disconnect targets required.");
+    const snapshot = (contractId: string, input: CanonicalJson, value: unknown) => {
+      const saved = createPresentationSnapshot({contractId, contractVersion: "1", normalizedInput: input, admittedResult: captureCanonicalJson(value)});
+      if (saved.status !== "available") throw new Error("Expected valid target snapshot.");
+      return {snapshotId: saved.value.snapshotId, contractId, contractVersion: "1", resultDigest: saved.value.resultDigest, resultLength: saved.value.resultBytes.length};
+    };
+    const facts = snapshot("wallet.disconnect_target", {sourceId}, original.precondition.targetSet.targets[0]);
+    const manifest = snapshot("wallet.disconnect_targets", {operationId, connectionRevision: "3"}, [{sourceId, facts}]);
+    const {reviewDigest: _digest, ...base} = original;
+    const unsigned = {...base, precondition: {...original.precondition, targetSet: {kind: "snapshot", reference: manifest}}};
+    const saved = parseWalletReview({...unsigned, reviewDigest: walletReviewDigest(unsigned)});
+    const completed = parseWalletManagementOperation({...operation("disconnect", "completed"), review: saved});
+    let reads = 0;
+    class MissingTargets extends FakeRuntime {
+      override presentationSnapshotStore(): ReturnType<CliRuntimePort["presentationSnapshotStore"]> {
+        const unused = (): never => {throw new Error("Expected only the target manifest read.");};
+        return {read: unused, readMetadata: unused, readResultChunk: ({snapshotId}) => {
+          expect(snapshotId).toBe(manifest.snapshotId);
+          reads++;
+          return {status: "unavailable", reason: "snapshot_missing"};
+        }};
+      }
+    }
+    const runtime = new MissingTargets(request => {
+      if (request.path === operationControlResources.wallet.reviews) return successResponse({status: "review", review: saved});
+      if (request.path === operationControlResources.wallet.operation(operationId)) return successResponse(completed);
+      throw new Error("No new decision allowed.");
+    });
+    const before = fakeTerminal({answer: "y"});
+    expect((await runCli(["wallet", "disconnect"], dependencies(runtime, before))).exitCode).not.toBe(0);
+    expect(before.prompts).toEqual([]);
+    const after = fakeTerminal();
+    expect((await runCli(["wallet", "operation", operationId], dependencies(runtime, after))).exitCode).toBe(0);
+    expect(after.output.join("")).toContain("The listed wallet connections were disconnected");
+    expect(after.errors.join("")).toContain("Details unavailable");
+    expect(reads).toBe(2);
+    expect(runtime.requests.map(request => request.path)).toEqual([operationControlResources.wallet.reviews,
+      operationControlResources.wallet.operation(operationId)]);
   });
 
   it("renders an exact durable terminal operation as lossless canonical JSON", async () => {

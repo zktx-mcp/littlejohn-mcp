@@ -383,6 +383,7 @@ const additionReview = {
     inspectionBlock: block,
     officialSnapshotRevision: "BAQEBAQEBAQEBAQEBAQEBA",
     officialEvidence: {
+      status: "active",
       assetUid: "0x5656565656565656565656565656565656565656565656565656565656565656",
       snapshotRevision: "BAQEBAQEBAQEBAQEBAQEBA",
       verificationBlock: block,
@@ -459,7 +460,7 @@ describe("token commitment independent vectors", () => {
       digestVersion: "1",
       review: additionReview,
     } as const;
-    const expected = "0x215e73cab5a8e4c1bcca5993610c42c1d532a4b6db049568dd5fc88c9f9a1e75";
+    const expected = "0x96b39b810a8e4529739e3a33e400c68d51b0ab19c43bfccd27e5ad79379ca1c6";
     expect(independentSha256(preimage)).toBe(expected);
     expect(tokenSelectionReviewDigest(additionReview)).toBe(expected);
   });

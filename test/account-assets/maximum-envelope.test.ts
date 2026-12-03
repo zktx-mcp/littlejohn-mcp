@@ -35,6 +35,7 @@ const maximumAssets = (count: number) => {
   const members = Array.from({ length: count }, (_, index) => {
     const identity = (index + 1).toString(16);
     return {
+      status: "unspecified" as const,
       assetUid: parseHash32(`0x${identity.padStart(64, "0")}`),
       contractAddress: parseEvmAddressInput(`0x${identity.padStart(40, "0")}`),
       sourceName: maximumText,

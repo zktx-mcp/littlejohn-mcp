@@ -326,6 +326,7 @@ const sourceObservation = async (additionalAssets: readonly Readonly<{
   contractAddress: string;
   tokenName: string;
   tokenSymbol: string;
+  status?: "ASSET_STATUS_INACTIVE" | "ASSET_STATUS_UNSPECIFIED";
 }>[] = [], defaultAssetUidByAddress: Readonly<Record<string, string>> = {}) => {
   const response = {
     assets: [
@@ -338,7 +339,7 @@ const sourceObservation = async (additionalAssets: readonly Readonly<{
       })),
       ...additionalAssets.map((entry) => ({
         id: entry.id,
-        status: "ASSET_STATUS_ACTIVE",
+        status: entry.status ?? "ASSET_STATUS_ACTIVE",
         deployments: [{ chainId: 4663, contractAddress: entry.contractAddress }],
         tokenName: entry.tokenName,
         tokenSymbol: entry.tokenSymbol,
@@ -1785,6 +1786,29 @@ describe("token selection persistence", () => {
     database.close();
   });
 
+  it("keeps an inactive verified deployment selectable and preserves its listing status after reopen", async () => {
+    const {database, path} = await openDatabase();
+    const asset = {kind: "erc20" as const, chainId, address: operationBoundaryAsset};
+    const row = {id: "0x" + "ab".repeat(32), contractAddress: asset.address, tokenName: "Listed", tokenSymbol: "LIST"};
+    try {
+      const snapshot = database.officialAssetSnapshotStore().replaceSnapshot(
+        await sourceObservation([{...row, status: "ASSET_STATUS_INACTIVE"}]), null);
+      const member = snapshot.members.find(entry => entry.contractAddress === asset.address)!;
+      const inspection = await createInspectionSuccess({asset, block: {kind: "latest"}});
+      const proof = verification(member.assetUid, member.contractAddress, inspection.data.analysis.block);
+      const action = selectionAction({kind: "add", account, connectionRevision: null, asset, previousSelection: null,
+        currentSetRevision: null, inspection, snapshotRevision: snapshot.revision, officialMember: member, officialVerification: proof});
+      apply(database.tokenCatalogStore(), {action, selectionRevision: selectionRevision(3),
+        selectionSetRevision: setRevision(4), officialVerification: proof});
+    } finally {database.close();}
+    const reopened = await ProductDatabase.open(path, now);
+    try {
+      expect(reopened.officialAssetSnapshotStore().readSnapshot()?.members.find(entry => entry.contractAddress === asset.address))
+        .toMatchObject({assetUid: row.id, status: "inactive"});
+      expect(reopened.tokenCatalogStore().getSelection(account, asset)?.selection.included).toBe(true);
+    } finally {reopened.close();}
+  });
+
   it("rejects every forged fixed StockFactory identity before default initialization becomes durable", async () => {
     const { database, connection } = await openDatabase();
     const snapshot = await sourceSnapshot(database);
@@ -2397,9 +2421,9 @@ describe("token selection persistence", () => {
       raw.transaction(() => {
         raw.prepare("DELETE FROM robinhood_asset").run();
         for (let index = 1; index <= 514; index += 1) {
-          raw.prepare("INSERT INTO robinhood_asset VALUES (?, ?, ?, ?, ?)").run(
+          raw.prepare("INSERT INTO robinhood_asset VALUES (?, ?, ?, ?, ?, ?)").run(
             chainId, `0x${index.toString(16).padStart(40, "0")}`,
-            `0x${index.toString(16).padStart(64, "0")}`, "Member", "M",
+            `0x${index.toString(16).padStart(64, "0")}`, "active", "Member", "M",
           );
         }
       })();

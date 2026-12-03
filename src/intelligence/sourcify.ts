@@ -6,7 +6,7 @@ import type {
   ContractSourceVerificationPort,
   ContractSourceVerificationRequest,
 } from "./ports.js";
-import { createContractSourceVerificationPort } from "./ports.js";
+import { ContractSourceCapacityError, createContractSourceVerificationPort } from "./ports.js";
 import * as sourcifyAbiFormatNamespace from "./sourcify-abi-format.cjs";
 
 type SourcifyAbiFormatModule = Readonly<{
@@ -763,6 +763,8 @@ export const createSourcifyContractSourceVerification = (input: {
   const port = createContractSourceVerificationPort({
     observationAuthorityRegistration: issuer.registration,
     async inspect(request: ContractSourceVerificationRequest): Promise<ContractSourceVerification> {
+      if (request.signal.aborted) throw abortError();
+      if (activeRequests >= sourcifyMaximumActiveRequests) throw new ContractSourceCapacityError();
       const reference = requestReference(request);
       const observationAuthority = issuer.issue(reference);
       const unavailable = (): ContractSourceVerification => Object.freeze({
@@ -770,8 +772,6 @@ export const createSourcifyContractSourceVerification = (input: {
         reference,
         observationAuthority,
       });
-      if (request.signal.aborted) throw abortError();
-      if (activeRequests >= sourcifyMaximumActiveRequests) return unavailable();
       activeRequests += 1;
 
       const controller = new AbortController();

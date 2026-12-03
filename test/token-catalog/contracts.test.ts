@@ -622,6 +622,7 @@ describe("token catalog contracts", () => {
     const officialEvidence: NonNullable<
       AdditionReview["fixedEvidence"]["officialEvidence"]
     > = {
+      status: "active",
       assetUid: parseHash32(`0x${"56".repeat(32)}`),
       snapshotRevision,
       verificationBlock: inspection.data.analysis.block,
@@ -699,7 +700,7 @@ describe("token catalog contracts", () => {
     const selections = selectionPageEntries(25);
     const pageTarget = { kind: "address" as const, address: selections[0]!.account.address };
     const page = tokenCatalogApplicationContracts.selections.parsePublicSuccess(
-      { account: pageTarget, limit: 25, cursor: null },
+      { chainId: selections[0]!.account.chainId, account: pageTarget, limit: 25, cursor: null },
       { account: selections[0]!.account, selections, nextCursor: null },
     );
     expect(Buffer.byteLength(`${canonicalJsonStringify(captureCanonicalJson(page))}\n`, "utf8"))
@@ -765,6 +766,7 @@ describe("token catalog contracts", () => {
     const inspection = await createInspectionSuccess();
     const exactRevision = Buffer.alloc(16, 3).toString("base64url");
     const officialEvidence = {
+      status: "active",
       assetUid: parseHash32(`0x${"56".repeat(32)}`),
       snapshotRevision: exactRevision,
       verificationBlock: inspection.data.analysis.block,
@@ -1222,6 +1224,7 @@ describe("token catalog contracts", () => {
       .toThrow("inconsistent");
 
     const evidence = tokenOfficialSelectionEvidenceSchema.parse({
+      status: "active",
       assetUid: `0x${"45".repeat(32)}`, snapshotRevision,
       verificationBlock: inspection.data.analysis.block,
     });

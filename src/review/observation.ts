@@ -109,7 +109,7 @@ export const exchangeObservationSchema = observationWithoutCommitmentSchema.exte
   };
   if (value.block.chainId !== productChainId ||
       connection.account.address !== value.intent.account.address || connection.account.chainId !== value.intent.account.chainId ||
-      value.official.member.contractAddress !== value.intent.stockTokenAddress ||
+      value.official.member.status !== "active" || value.official.member.contractAddress !== value.intent.stockTokenAddress ||
       value.official.verification.contractAddress !== value.official.member.contractAddress ||
       value.official.verification.assetUid !== value.official.member.assetUid ||
       canonicalSha256(captureCanonicalJson(value.official.verification.block)) !== canonicalSha256(captureCanonicalJson(value.block)) ||

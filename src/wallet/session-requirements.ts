@@ -1,3 +1,4 @@
+import {ethereumMainnetId} from "../registry/client.js";
 import { z } from "zod";
 import { closedTupleSchema } from "../core/client.js";
 
@@ -14,6 +15,7 @@ const literalTuple = <const Values extends readonly [string, ...string[]]>(value
   });
 
 export const walletSessionRequirementsSchema = z.object({
+  additionalChains: z.array(z.literal(ethereumMainnetId)).length(1).optional(),
   requiredMethods: literalTuple(walletSessionRequirements.requiredMethods),
   optionalMethods: literalTuple(walletSessionRequirements.optionalMethods),
   requiredEvents: literalTuple(walletSessionRequirements.requiredEvents),

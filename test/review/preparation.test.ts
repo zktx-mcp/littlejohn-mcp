@@ -79,6 +79,22 @@ const coordinatorFixture = (kind: "swap" | "erc20_approval" | "permit2_approval"
 };
 
 describe("shared direct exchange flow", () => {
+  it("rechecks active listing at direct confirmation and blocks new Reviews for the same inactive deployment", async () => {
+    const test = coordinatorFixture();
+    try {
+      const signal = new AbortController().signal;
+      const review = await test.coordinator.start(test.input.request, signal);
+      if (review.state !== "ready_for_wallet_review") throw new Error("Expected a usable active market.");
+      test.setListingStatus("inactive");
+      const result = await test.coordinator.confirm({review, initiatedBy: "mcp_app"}, signal);
+      expect(result).toMatchObject({kind: "review", review: {failure: {error: {code: "exchange_asset_not_active"}}}});
+      expect(await test.coordinator.start(test.input.request, signal)).toMatchObject({
+        state: "blocked", failure: {error: {code: "exchange_asset_not_active"}},
+      });
+      expect(test.wallet.startRequest).not.toHaveBeenCalled();
+    } finally { await test.dispose(); }
+  });
+
   it("refuses a missing completion and a ledger change after dependency observation", async () => {
     for (const defect of ["missing_complete", "changed_revision"] as const) {
       const test = coordinatorFixture();

@@ -18,11 +18,15 @@ const checksummedAddress = (body: string): string => {
   return output;
 };
 
+export const isTypedSigningAddress = (value: unknown): value is string => {
+  if (typeof value !== "string" || !evmAddressInputPattern.test(value)) return false;
+  const body = value.slice(2);
+  return body === body.toLowerCase() || body === checksummedAddress(body);
+};
+
 const hasValidEvmAddressChecksum = (value: string): boolean => {
   const body = value.slice(2);
-  const lowercase = body.toLowerCase();
-  const uppercase = body.toUpperCase();
-  return body === lowercase || body === uppercase || body === checksummedAddress(body);
+  return body === body.toUpperCase() || isTypedSigningAddress(value);
 };
 
 export const evmAddressInputSchema = z.string()

@@ -267,12 +267,16 @@ export const deriveRuntimeConfigurationMac = (
   ) throw new TypeError("Runtime configuration chain authority is inconsistent.");
   const chain = readRuntimeChainConfiguration(configuration.chain);
   const rpc = readConfiguredRpcEndpoint(configuration.rpc.endpoint);
-  const wallet = readWalletConnectConfigurationIdentity(configuration.wallet, chain);
+  const wallet = readWalletConnectConfigurationIdentity(configuration.wallet, chain, configuration.ethereumRpc?.chain.chainId);
   const key = deriveControlCredentialKey(credential, "littlejohn/runtime-configuration/v1");
   const payload = encodeLengthPrefixedFields([
     Buffer.from(chain.chainId, "utf8"),
     rpc.exactUtf8,
     wallet.projectIdUtf8,
+    ...(configuration.ethereumRpc === undefined ? [] : [
+      Buffer.from(readRuntimeChainConfiguration(configuration.ethereumRpc.chain).chainId, "utf8"),
+      readConfiguredRpcEndpoint(configuration.ethereumRpc.endpoint).exactUtf8,
+    ]),
   ]);
   try {
     return parseRuntimeConfigurationMac(

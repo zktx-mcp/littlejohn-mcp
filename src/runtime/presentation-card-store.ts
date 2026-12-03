@@ -45,6 +45,7 @@ const decode = (raw: unknown): CardRecord => {
 interface Access {
   read<T>(operation: () => T): T;
   write<T>(operation: () => T): T;
+  afterCommit(cleanup: () => void): void;
 }
 
 export const createPresentationCardStore = (
@@ -123,6 +124,23 @@ export const createPresentationCardStore = (
   return Object.freeze({
     read(cardId) { return access.write(() => read("card_id = ?", [cardId])); },
     replace,
+    discardPrivateDecision(expectedInput, admitDiscard) {
+      // This independent card command must observe the outermost commit before returning.
+      if (database.inTransaction) throw new CardError("state_conflict");
+      return access.write(() => {
+        const expected = admitCardRecord(expectedInput);
+        if ((expected.kind !== "signing" && expected.kind !== "transaction") ||
+            expected.inputState !== "input_pending" || expected.expiresAt === null) throw new CardError("state_conflict");
+        const discard = admitDiscard({kind: expected.kind, operationId: expected.operationId, resultDigest: expected.resultDigest,
+          expiresAt: expected.expiresAt});
+        if (discard.status === "prepared") throw new CardError("runtime_state_unavailable");
+        if (discard.status === "missing") throw new CardError("state_conflict");
+        if (discard.status !== "ready") throw new CardError("presentation_inconsistent");
+        const closed = writeReplacement(expected, {...expected, inputState: "input_closed", closeReason: "discarded", dispatchId: null});
+        access.afterCommit(discard.afterCommit);
+        return closed as DecisionCardRecord;
+      });
+    },
     prepareDecision(expectedInput, dispatchIdInput, callerSignal) {
       const expected = admitCardRecord(expectedInput);
       const dispatchId = operationIdSchema.parse(dispatchIdInput);

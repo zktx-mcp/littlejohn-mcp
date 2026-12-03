@@ -183,10 +183,10 @@ export const chainStatusInterface = identity({
   http: { method: "GET", path: "/api/v1/chain-status" },
   mcp: {
     name: "read_get_chain_status",
-    description: "Read the current Robinhood Chain status.",
+    description: "Read the current block on the selected network.",
     openWorldHint: true,
   },
-  cli: { domain: "read", command: "chain-status", argumentSyntax: "[--json]" },
+  cli: { domain: "read", command: "chain-status", argumentSyntax: "[--chain <chain-id>] [--json]" },
   responseAuthority: chainResponseAuthority,
 });
 
@@ -195,14 +195,14 @@ export const addressInspectInterface = identity({
   http: { method: "POST", path: publicInspectionPaths.addressQueries },
   mcp: {
     name: "read_inspect_address",
-    description: "Inspect address runtime code at one Robinhood Chain block.",
+    description: "Inspect address runtime code at one block on the selected network.",
     openWorldHint: true,
     annotations: { ...readAnnotations(true), readOnlyHint: false, destructiveHint: true },
   },
   cli: {
     domain: "read",
     command: "address",
-    argumentSyntax: "(<address> | --active) --block <latest|block-number> [--json]",
+    argumentSyntax: "(<address> | --active) --block <latest|block-number> [--chain <chain-id>] [--json]",
   },
   responseAuthority: chainResponseAuthority,
 });
@@ -212,10 +212,10 @@ export const transactionInspectInterface = identity({
   http: { method: "POST", path: "/api/v1/transaction-inspections" },
   mcp: {
     name: "read_inspect_transaction",
-    description: "Inspect one Robinhood Chain transaction and receipt.",
+    description: "Inspect a transaction and receipt on the selected network. An included receipt reports a total network fee only for supported fee types.",
     openWorldHint: true,
   },
-  cli: { domain: "read", command: "transaction", argumentSyntax: "<transaction-hash> [--json]" },
+  cli: { domain: "read", command: "transaction", argumentSyntax: "<transaction-hash> [--chain <chain-id>] [--json]" },
   responseAuthority: chainResponseAuthority,
 });
 
@@ -224,14 +224,14 @@ export const accountBalanceInterface = identity({
   http: { method: "POST", path: "/api/v1/account-balance-queries" },
   mcp: {
     name: "read_get_account_balance",
-    description: "Read exact native and token balances at one Robinhood Chain block.",
+    description: "Read exact native and token balances at one block on the selected network.",
     openWorldHint: true,
     annotations: { ...readAnnotations(true), readOnlyHint: false, destructiveHint: true },
   },
   cli: {
     domain: "read",
     command: "balance",
-    argumentSyntax: "(--address <address> | --active) --native <true|false> [--token <address>]... --block <latest|block-number> [--json]",
+    argumentSyntax: "(--address <address> | --active) --native <true|false> [--token <address>]... --block <latest|block-number> [--chain <chain-id>] [--json]",
   },
   responseAuthority: chainResponseAuthority,
 });
@@ -241,7 +241,7 @@ export const walletConnectionInterface = identity({
   http: { method: "GET", path: "/api/v1/wallet/connection" },
   mcp: {
     name: "wallet_get_connection",
-    description: "Read the observed WalletConnect session state for Robinhood Chain. This may retain observed accounts or invalidate an unavailable local preference; it does not start a Wallet request.",
+    description: "Read the observed WalletConnect session and its approved networks. This may retain observed accounts or invalidate an unavailable local preference; it does not start a Wallet request.",
     openWorldHint: false,
     annotations: { ...readAnnotations(false), readOnlyHint: false, destructiveHint: true },
   },
@@ -254,13 +254,13 @@ export const tokenInspectInterface = identity({
   http: { method: "POST", path: publicInspectionPaths.tokenQueries },
   mcp: {
     name: "token_inspect_contract",
-    description: "Inspect one token contract at one Robinhood Chain block.",
+    description: "Inspect one token contract on its specified network at one block.",
     openWorldHint: true,
   },
   cli: {
     domain: "token",
     command: "inspect",
-    argumentSyntax: "<token-address> --block <latest|block-number> [--json]",
+    argumentSyntax: "<token-address> --block <latest|block-number> [--chain <chain-id>] [--json]",
   },
   responseAuthority: tokenResponseAuthority,
 });
@@ -444,7 +444,7 @@ export const accountAssetInterfaceBindings = Object.freeze({
     cli: Object.freeze({
       domain: "read",
       command: "assets",
-      argumentSyntax: "(--address <address> | --active) [--limit <1..5>] [--cursor <cursor-json>] [--json]",
+      argumentSyntax: "(--address <address> | --active) [--limit <1..5>] [--cursor <cursor-json>] [--chain <chain-id>] [--json]",
     }),
   }),
 });
@@ -481,7 +481,7 @@ export const tokenCatalogInterfaceBindings = Object.freeze({
       description: "Read one token selection for the selected account.",
       annotations: { ...readAnnotations(false), readOnlyHint: false, destructiveHint: true },
     },
-    cli: { domain: "token", command: "get", argumentSyntax: "<token-address> (--address <address> | --active) [--json]" },
+    cli: { domain: "token", command: "get", argumentSyntax: "<token-address> (--address <address> | --active) [--chain <chain-id>] [--json]" },
   }),
   selections: tokenCatalogBinding({
     action: "list",
@@ -494,7 +494,7 @@ export const tokenCatalogInterfaceBindings = Object.freeze({
     cli: {
       domain: "token",
       command: "list",
-      argumentSyntax: "(--address <address> | --active) [--limit <1..25>] [--cursor <token-address>] [--json]",
+      argumentSyntax: "(--address <address> | --active) [--limit <1..25>] [--cursor <token-address>] [--chain <chain-id>] [--json]",
     },
   }),
 });

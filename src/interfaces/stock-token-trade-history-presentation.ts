@@ -1,4 +1,4 @@
-import { presentationCopy as copy, readReasonCopy, freshnessText, coverageText } from "./presentation-copy.js";
+import { presentationCopy as copy, robinhoodStatusText, readReasonCopy, freshnessText, coverageText } from "./presentation-copy.js";
 import type {StockTokenTradeHistoryPeriod} from "../stock-token-trade-history/period-contract.js";
 import type {StockTokenTradeHistoryData} from "../stock-token-trade-history/result.js";
 import type {StockTokenTradeHistorySourceReason} from "../stock-token-trade-history/source-semantics.js";
@@ -89,6 +89,7 @@ export const stockTokenTradeHistoryHumanSummary = (
         stockTokenTradeHistoryUnavailableReason(result),
       )}`,
     );
+    if ("member" in result) lines.push(`${copy.label.robinhoodAssetStatus}: ${robinhoodStatusText(result.member.status)}`);
     if ("archive" in result) {
       lines.push(
         `${copy.label.freshness}: ${result.freshness === "unknown"

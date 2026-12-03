@@ -5,12 +5,13 @@ import {calculateScaledUiAmount, formatAmount, scaledUiAmountSchema, uint256Deci
 import { optionalTokenTextSchema, tokenSelectionSchema, tokenSelectionSetRevisionSchema } from "../token-catalog/client.js";
 import { capabilityIdSchema, canonicalJsonStringify, captureCanonicalJson, compareCodePointSequences, defineApplicationContract, generalSingleLineTextSchema, jsonObject, unsignedDecimalSchema, type ApplicationContract, type ApplicationFailure } from "../core/client.js";
 import {chainAnchorSchema} from "../evm/primitives.js";
-import {evmAccountIdentitySchema, evmAddressSchema, evmChainIdSchema} from "../evm/identities.js";
+import {evmAccountIdentitySchema, evmAddressSchema, evmChainIdSchema, type EvmChainId} from "../evm/identities.js";
 import {requiredErc8056ObservationSchema} from "../evm/token-standards.js";
 import {walletAccountResolutionFailureCodes} from "../wallet/error-definitions.js";
 
 import {
-  defaultStockTokenRank,
+  productChainId,
+  defaultTokenRank,
   defaultStockTokenRankSchema,
   officialAssetCandidateSchema,
   officialAssetSourceClassificationUnavailableReasonSchema,
@@ -45,7 +46,14 @@ const unavailableOfficialSnapshotRevisionShape = {
   officialSnapshotUnavailableReason: officialAssetSourceClassificationUnavailableReasonSchema,
   selectionSetRevision: tokenSelectionSetRevisionSchema.nullable(),
 };
+const noOfficialSnapshotShape = {
+  account: evmAccountIdentitySchema,
+  officialSnapshotStatus: z.literal("not_applicable"),
+  officialSnapshotRevision: z.null(),
+  selectionSetRevision: tokenSelectionSetRevisionSchema.nullable(),
+};
 export const accountAssetViewRevisionSchema = z.discriminatedUnion("officialSnapshotStatus", [
+  jsonObject(noOfficialSnapshotShape).strict(),
   jsonObject(currentOfficialSnapshotRevisionShape).strict(),
   jsonObject(unavailableOfficialSnapshotRevisionShape).strict(),
 ]);
@@ -59,6 +67,8 @@ const defaultCursorShape = {
   rank: defaultStockTokenRankSchema,
 };
 export const accountAssetCursorSchema = z.union([
+  jsonObject({ group: z.literal("default"), rank: z.number().int().nonnegative(), ...noOfficialSnapshotShape, ...cursorIdentityShape }).strict(),
+  jsonObject({ group: z.literal("other"), ...noOfficialSnapshotShape, ...cursorIdentityShape }).strict(),
   jsonObject({
     ...defaultCursorShape,
     ...currentOfficialSnapshotRevisionShape,
@@ -87,9 +97,9 @@ type AccountAssetPosition =
   | Readonly<{ group: "other"; address: AccountAssetCursor["address"] }>;
 
 export const accountAssetPositionForAddress = (
-  address: AccountAssetCursor["address"],
+  address: AccountAssetCursor["address"], chainId: EvmChainId,
 ): AccountAssetPosition => {
-  const rank = defaultStockTokenRank(address);
+  const rank = defaultTokenRank(address, chainId);
   return rank === undefined
     ? Object.freeze({ group: "other", address })
     : Object.freeze({ group: "default", rank, address });
@@ -121,6 +131,7 @@ const accountAssetClassificationUnavailableCauseSchema = z.discriminatedUnion("k
 ]);
 
 export const accountAssetClassificationSchema = z.discriminatedUnion("kind", [
+  jsonObject({ kind: z.literal("erc20") }).strict(),
   jsonObject({
     kind: z.literal("robinhood_stock_token"),
     snapshot: officialAssetSnapshotEvidenceSchema,
@@ -147,7 +158,7 @@ const officialMemberForClassification = (
   classification: AccountAssetClassification,
 ): OfficialAssetCandidate | null => {
   if (classification.kind === "robinhood_stock_token") return classification.member;
-  if (classification.kind === "custom_erc20") return null;
+  if (classification.kind === "custom_erc20" || classification.kind === "erc20") return null;
   return classification.cause.kind === "stock_factory_verification_unavailable"
     ? classification.cause.member
     : null;
@@ -156,6 +167,7 @@ const officialMemberForClassification = (
 const officialSnapshotForClassification = (
   classification: AccountAssetClassification,
 ): OfficialAssetSnapshotEvidence | null => {
+  if (classification.kind === "erc20") return null;
   if (
     classification.kind === "robinhood_stock_token" ||
     classification.kind === "custom_erc20"
@@ -227,15 +239,18 @@ export const contractAccountAssetSchema = jsonObject({
 export type ContractAccountAsset = z.infer<typeof contractAccountAssetSchema>;
 
 const collectionInputSchema = jsonObject({
+  chainId: evmChainIdSchema.optional(),
   account: addressTargetSchema,
   limit: z.number().int().min(1).max(accountAssetLimits.maximumPageSize).optional(),
   cursor: accountAssetCursorSchema.optional(),
 }).strict().transform((value) => ({
+  ...(value.chainId === undefined ? {} : {chainId: value.chainId}),
   account: value.account,
   limit: value.limit ?? accountAssetLimits.defaultPageSize,
   cursor: value.cursor ?? null,
 }));
 const collectionRequestSchema = jsonObject({
+  chainId: evmChainIdSchema.optional(),
   account: addressTargetSchema,
   limit: z.number().int().min(1).max(accountAssetLimits.maximumPageSize),
   cursor: accountAssetCursorSchema.nullable(),
@@ -257,7 +272,7 @@ const sameViewRevision = (
   left.officialSnapshotStatus === right.officialSnapshotStatus &&
   left.officialSnapshotRevision === right.officialSnapshotRevision &&
   left.selectionSetRevision === right.selectionSetRevision &&
-  (left.officialSnapshotStatus === "current" ||
+  (left.officialSnapshotStatus !== "unavailable" ||
     (right.officialSnapshotStatus === "unavailable" &&
       left.officialSnapshotUnavailableReason === right.officialSnapshotUnavailableReason));
 
@@ -266,6 +281,7 @@ const classificationMatchesView = (
   revision: AccountAssetViewRevision,
   block: z.output<typeof chainAnchorSchema>,
 ): boolean => {
+  if (classification.kind === "erc20") return revision.officialSnapshotStatus === "not_applicable" && block.chainId !== productChainId;
   if (classification.kind === "robinhood_stock_token") {
     return revision.officialSnapshotStatus === "current" &&
       classification.snapshot.revision === revision.officialSnapshotRevision &&
@@ -295,10 +311,11 @@ const collectionSuccessSchema = jsonObject({
     .map((entry) => officialSnapshotForClassification(entry.classification))
     .filter((snapshot): snapshot is OfficialAssetSnapshotEvidence => snapshot !== null);
   const firstSnapshot = snapshots[0];
-  const positions = value.assets.map((entry) => accountAssetPositionForAddress(entry.selection.asset.address));
+  const positions = value.assets.map((entry) => accountAssetPositionForAddress(entry.selection.asset.address, entry.selection.account.chainId));
   if (
     positions.some((position, index) => index > 0 &&
       compareAccountAssetPositions(positions[index - 1]!, position) >= 0) ||
+    (value.viewRevision.officialSnapshotStatus === "not_applicable") !== (value.account.chainId !== productChainId) ||
     value.block.chainId !== value.account.chainId ||
     value.viewRevision.account.chainId !== value.account.chainId ||
     value.viewRevision.account.address !== value.account.address ||
@@ -316,14 +333,14 @@ const collectionSuccessSchema = jsonObject({
       value.nextCursor.address !== value.assets.at(-1)?.selection.asset.address ||
       compareAccountAssetPositions(
         value.nextCursor,
-        accountAssetPositionForAddress(value.nextCursor.address),
+        accountAssetPositionForAddress(value.nextCursor.address, value.nextCursor.account.chainId),
       ) !== 0
     ))
   ) context.addIssue({ code: "custom", message: "Account asset collection identities differ." });
 });
 
 export type AccountAssetCollectionInput = z.input<typeof collectionInputSchema>;
-export type AccountAssetCollectionRequest = z.output<typeof collectionInputSchema>;
+export type AccountAssetCollectionRequest = z.output<typeof collectionRequestSchema>;
 export type AccountAssetCollectionSuccess = z.output<typeof collectionSuccessSchema>;
 
 export const createAccountAssetAmount = (input: Readonly<{
@@ -423,6 +440,7 @@ export const accountAssetApplicationContracts = Object.freeze({
     failureCodes: wholeRequestFailureCodes,
     validatePublicSuccess: (input, success) => {
       if (
+        (success.account.chainId !== (input.chainId ?? productChainId)) ||
         (input.account.kind === "address" &&
           input.account.address !== success.account.address) ||
         success.assets.length > input.limit ||
@@ -431,10 +449,10 @@ export const accountAssetApplicationContracts = Object.freeze({
           !sameViewRevision(input.cursor, success.viewRevision) ||
           compareAccountAssetPositions(
             input.cursor,
-            accountAssetPositionForAddress(input.cursor.address),
+            accountAssetPositionForAddress(input.cursor.address, input.cursor.account.chainId),
           ) !== 0 ||
           success.assets.some((entry) => compareAccountAssetPositions(
-            accountAssetPositionForAddress(entry.selection.asset.address),
+            accountAssetPositionForAddress(entry.selection.asset.address, entry.selection.account.chainId),
             input.cursor!,
           ) <= 0)
         ))

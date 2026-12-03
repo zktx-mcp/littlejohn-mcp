@@ -1,3 +1,4 @@
+import type {AdmitReviewDiscard} from "../../review/material-port.js";
 import {walletSelectAccountSuccessSchema, walletAccountSelectionSchema} from "../../wallet/account-selection-contract.js";
 import {walletConnectionIdSchema} from "../../wallet/connection-contract.js";
 import {walletLocalRevisionSchema, walletLocalRevisionDecimalBytes} from "../../wallet/local-revision.js";
@@ -284,6 +285,7 @@ export const cardState = (record: CardRecord): CardState => deepFreezeValue(card
 export interface PresentationCardStore {
   read(cardId: string): CardRecord | null;
   replace(expected: CardRecord, next: CardRecord): CardRecord;
+  discardPrivateDecision(expected: Extract<DecisionCardRecord, {kind: "signing" | "transaction"}>, admitDiscard: AdmitReviewDiscard): DecisionCardRecord;
   prepareDecision(expected: DecisionCardRecord, dispatchId: string, callerSignal?: AbortSignal): CardDecisionAdmission;
   commitDecision(admission: CardDecisionAdmission, source: CardDecisionSource, outcome?: CardOutcome): DecisionCardRecord;
   discardDecision(admission: CardDecisionAdmission): void;

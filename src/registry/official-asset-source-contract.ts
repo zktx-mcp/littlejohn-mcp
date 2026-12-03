@@ -22,7 +22,8 @@ export interface RobinhoodOfficialAssetSourceClient {
 }
 
 export interface OfficialAssetSnapshotStore {
-  readSnapshot(): CommittedOfficialAssetSnapshot | undefined;
+  readSnapshot(requireCurrent?: boolean): CommittedOfficialAssetSnapshot | undefined;
+  markRefreshFailed(revision: OfficialAssetSnapshotRevision): void;
   replaceSnapshot(
     snapshot: RobinhoodOfficialAssetSourceObservation,
     expectedRevision: OfficialAssetSnapshotRevision | null,

@@ -45,7 +45,7 @@ export const signingBindings = Object.freeze({
     cardIdentity: createCardDecisionIdentity(signingRequestBinding) },
 });
 export const signingCliIdentities = Object.freeze([
-  { domain: "signing", command: "start", argumentSyntax: "(--address <address> | --active) --file <payload.json>" },
+  { domain: "signing", command: "start", argumentSyntax: "(--address <address> | --active) --file <payload.json> [--chain <chain-id>]" },
   { domain: "signing", command: "get-review", argumentSyntax: "<operation-id>" },
   { domain: "signing", command: "cancel-review", argumentSyntax: "<operation-id>" },
 ] as const);

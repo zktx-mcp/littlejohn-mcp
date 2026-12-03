@@ -169,6 +169,7 @@ export const createChainHandlerHarness = (input: {
   readonly rpc: ScriptedRpc;
   readonly encoder: Erc20CallEncoder;
   readonly wallet?: ActiveWalletHarness;
+  readonly network?: typeof runtimeConfiguration.rpc;
   readonly chainRpc?: Readonly<{ owner: string; reference: SourceReference }>;
   readonly contractSourceVerification?: Readonly<{
     readonly port: ContractSourceVerificationPort;
@@ -187,7 +188,8 @@ export const createChainHandlerHarness = (input: {
       configurationDigest,
     }),
   });
-  const invocationAuthority = createCapabilityInvocationAuthority(handlerClock, configuredChainId);
+  const network = input.network ?? runtimeConfiguration.rpc;
+  const invocationAuthority = createCapabilityInvocationAuthority(handlerClock, network.chain.chainId);
   const defaultContractVerification = createObservationAuthorityIssuer({
     clock: handlerClock,
     sourceClass: "contract_verification_service",
@@ -222,7 +224,7 @@ export const createChainHandlerHarness = (input: {
     activeWallet: wallet.port,
     signal: owner.signal,
     chain: {
-      configuration: runtimeConfiguration.rpc,
+      configuration: network,
       contractSourceVerification: contractSourceVerification.port,
       sourceAuthority: { observationAuthority: rpcAuthority },
       capabilityAuthority: {
@@ -244,7 +246,7 @@ export const createChainHandlerHarness = (input: {
     encoder: input.encoder,
     lifecycle,
     addressTargets: createAddressTargetResolver({
-      chainId: configuredChainId,
+      chainId: network.chain.chainId,
       activeWallet: wallet.port,
     }),
   });

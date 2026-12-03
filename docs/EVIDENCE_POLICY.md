@@ -7,9 +7,10 @@ observation time, freshness, coverage, inference, and public evidence claims.
 
 Use sources in this order:
 
-1. Robinhood official sources for chain, asset, protocol-contract, Stock Token,
-   and legal identity.
-2. Pinned Robinhood Chain reads for code, storage, roles, state, logs,
+1. The selected network owner and the applicable issuer or protocol owner for
+   network, asset, deployment, and legal identity. Robinhood official Stock
+   Token evidence applies only to that network and asset.
+2. Pinned reads on the selected chain for code, storage, roles, state, logs,
    transactions, and receipts.
 3. Official standards for data and transaction semantics.
 4. A protocol or provider owner's official source for its deployment, API, SDK,
@@ -213,6 +214,14 @@ establish token identity, current onchain metadata, price, availability, safety,
 or legal meaning. Bounded API names and symbols may label an unselected
 official candidate; verified account results use current onchain metadata.
 
+Registry retains each admitted deployment's provider status (active, inactive,
+or unspecified). A verified listed identity may have any of these statuses.
+Only active members are eligible for new official market requests. A complete
+nonempty provider response can yield no Robinhood deployments or active
+candidates. Missing a candidate never proves absence from the full listing.
+The member-set digest binds every normalized member, label and status. The
+candidate-list digest binds the active candidate projection.
+
 An accepted API observation records the exact source, observation time, exact
 response digest, normalized member-set digest, normalized candidate-list digest,
 configured chain, and complete member set. `Robinhood Stock Token` in an account
@@ -226,7 +235,7 @@ fails, classification remains unknown.
 
 The official-token catalog reports the current Registry membership observation;
 its members do not by themselves establish a USDG pool or an on-chain price.
-A price request resolves one exact official member and verifies that UID/address
+A price request resolves one exact active official member and verifies that UID/address
 through StockFactory at the result's pinned block before producing a price.
 
 The candidate source is separate from official membership and protocol identity.
@@ -255,7 +264,7 @@ abort, capacity, storage or local implementation failure is not external evidenc
 
 A Stock Token trade-history result first consumes the registry owner's complete
 current official-asset observation. Symbol is only a selector. The selected
-member is verified through StockFactory at one canonical result block before
+member must be active and is verified through StockFactory at one canonical result block before
 trade-history data is admitted. An absent or ambiguous official member, or a
 member that StockFactory cannot verify at that block, prevents an available
 trade-history result.

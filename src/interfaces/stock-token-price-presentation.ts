@@ -1,4 +1,4 @@
-import { presentationCopy as copy, readReasonCopy } from "./presentation-copy.js";
+import { robinhoodStatusText, presentationCopy as copy, readReasonCopy } from "./presentation-copy.js";
 import {formatAmount} from "../evm/amounts.js";
 import {formatRationalForDisplay} from "../evm/numeric-display.js";
 import {productUsdgAsset} from "../registry/client.js";
@@ -27,7 +27,12 @@ export const poolPriceFeeText = (row: PricedPool): string => {
     `protocol fee Stock Token→USDG: ${percent(protocol[0]!)}; USDG→Stock Token: ${percent(protocol[1]!)}`;
 };
 export const stockTokenPriceLimitations = Object.freeze([copy.scope.prices, copy.scope.pools]);
-export const stockTokenPriceUnavailableText = (data: Exclude<StockTokenPricesData, { status: "available" }>): string => readReasonCopy[data.reason === "official_asset_ambiguous" ? "official_asset_symbol_ambiguous" : data.reason];
+export const stockTokenPriceUnavailableText = (data: Exclude<StockTokenPricesData, { status: "available" }>): string => {
+  if (data.status === "selection_unavailable" && data.reason === "official_asset_not_active") {
+    return `${readReasonCopy.official_asset_not_active} ${copy.label.robinhoodAssetStatus}: ${robinhoodStatusText(data.candidates[0]!.status)}`;
+  }
+  return readReasonCopy[data.reason === "official_asset_ambiguous" ? "official_asset_symbol_ambiguous" : data.reason];
+};
 export const stockTokenPricesHumanSummary = (data: StockTokenPricesData): string => {
   if (data.status !== "available") return [copy.title.prices, stockTokenPriceUnavailableText(data),
     ...(data.status === "selection_unavailable" ? data.candidates.map((member) => `${member.sourceSymbol ?? member.sourceName ?? "Official token"}: ${member.contractAddress}`) : [])].join("\n");
@@ -44,8 +49,14 @@ export const stockTokenPricesHumanSummary = (data: StockTokenPricesData): string
     ])),
   ].join("\n");
 };
+export const stockTokenListingRow = (member: StockTokensData["members"][number]) => ({
+  symbol: member.sourceSymbol ?? "Symbol unavailable",
+  name: member.sourceName,
+  address: member.contractAddress,
+  status: robinhoodStatusText(member.status),
+});
 export const stockTokensHumanSummary = (data: StockTokensData): string => [
   copy.title.stockTokens, `${copy.label.asOf}: ${data.snapshot.sourceObservedAt}`,
   copy.scope.officialListing,
-  ...data.members.map((member) => `${member.sourceSymbol ?? "Symbol unavailable"} — ${member.sourceName ?? "Name unavailable"} — ${member.contractAddress}`),
+  ...data.members.map(stockTokenListingRow).map(row => `${row.symbol} — ${row.name ?? "Name unavailable"} — ${row.address} — ${copy.label.robinhoodAssetStatus}: ${row.status}`),
 ].join("\n");

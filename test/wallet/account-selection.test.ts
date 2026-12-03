@@ -18,7 +18,7 @@ const account = (digit: string) => parseEvmAccountIdentity({chainId, address: "0
 const a = account("1"), b = account("2");
 const connectionId = "wallet-session:" + Buffer.alloc(32, 1).toString("base64url");
 const connected = (accounts = [a, b], source = connectionId) => walletConnectionDataSchema.parse({status: "connected", connectionId: source,
-  expiresAt: "2026-09-12T00:00:00.000Z", namespaces: [{key: "eip155", accounts: accounts.map(value => `${chainId}:${value.address}`), methods: [], events: []}]});
+  expiresAt: "2026-09-12T00:00:00.000Z", namespaces: [{key: "eip155", accounts: accounts.map(value => `${value.chainId}:${value.address}`).sort(), methods: [], events: []}]});
 const setup = async () => {
   const directory = await mkdtemp(join(tmpdir(), "littlejohn-account-selection-"));
   const path = join(directory, "product.sqlite3"); const database = await ProductDatabase.open(path, now);
@@ -67,6 +67,48 @@ describe("Wallet account preference persistence", () => {
     const raw = new Database(test.path, {readonly: true});
     try {expect(raw.prepare("SELECT count(*) AS count FROM account").get()).toEqual({count: 2});}
     finally {raw.close();}
+  });
+
+  it("keeps selections on the two authorized chains independent when one grant is removed", async () => {
+    const test = await setup();
+    const ethereum = parseEvmChainId("eip155:1");
+    test.database.configuredChainStore().insertConfiguredChainIfAbsent(ethereum);
+    const other = {...a, chainId: ethereum};
+    const both = walletConnectionDataSchema.parse({
+      ...connected(), namespaces: [{key: "eip155", accounts: [`${ethereum}:${a.address}`, `${chainId}:${a.address}`], methods: ["personal_sign"], events: []}],
+    });
+    test.store.replace("0", both, null, null, now, [], [connectionId]);
+    for (const selected of [a, other]) test.store.selectAccount(walletSelectAccountInputSchema.parse({
+      chainId: selected.chainId, account: selected, connectionId, expectedConnectionRevision: "1", expectedSelectionRevision: "0",
+    }));
+    test.store.replace("1", connected([a]), null, null, now, [], [connectionId]);
+    expect(test.store.readPreference(ethereum)).toMatchObject({account: null, selectionRevision: "2"});
+    expect(test.store.readPreference(chainId)).toMatchObject({account: a, selectionRevision: "1"});
+  });
+
+  it("retains old Ethereum accounts but never admits a new Ethereum account after reopening on Robinhood alone", async () => {
+    const test = await setup();
+    const ethereum = parseEvmChainId("eip155:1");
+    const oldAccount = {...a, chainId: ethereum}, newAccount = {...b, chainId: ethereum};
+    test.database.configuredChainStore().insertConfiguredChainIfAbsent(ethereum);
+    test.store.replace("0", connected([a, oldAccount]), null, null, now, [], [connectionId]);
+    test.database.close();
+    const reopened = await ProductDatabase.open(test.path, now);
+    try {
+      reopened.configuredChainStore().insertConfiguredChainIfAbsent(chainId);
+      const wallet = reopened.walletStore();
+      wallet.replace("1", connected([a, newAccount]), null, null, now, [], [connectionId]);
+      expect(wallet.read().connection).toEqual(connected([a, newAccount]));
+      expect(reopened.accountTokenSelectionStore().isAccountRetained(oldAccount)).toBe(true);
+      expect(reopened.accountTokenSelectionStore().isAccountRetained(newAccount)).toBe(false);
+      expect(() => wallet.selectAccount(walletSelectAccountInputSchema.parse({
+        chainId: ethereum, account: newAccount, connectionId, expectedConnectionRevision: "2", expectedSelectionRevision: "0",
+      }))).toThrow();
+      reopened.configuredChainStore().insertConfiguredChainIfAbsent(ethereum);
+      expect(reopened.accountTokenSelectionStore().isAccountRetained(newAccount)).toBe(false);
+      wallet.replace("2", connected([a, newAccount]), null, null, now, [], [connectionId]);
+      expect(reopened.accountTokenSelectionStore().isAccountRetained(newAccount)).toBe(true);
+    } finally { reopened.close(); }
   });
 
   it("rolls back the entire selection or observation when either local counter would overflow", async () => {

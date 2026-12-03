@@ -1,10 +1,12 @@
 import {
   bindCapability, createCanonicalClock, createCapabilityInvocationAuthority, createObservationAuthority, ObservationAuthorityRegistry,
-  sourceReferenceSchema, captureCanonicalJson,
+  sourceReferenceSchema, captureCanonicalJson, canonicalJsonStringify,
   parseCapabilityInput,
   parseCapabilitySuccess,
 } from "../../src/core/index.js";
 import {chainAnchorSchema} from "../../src/evm/primitives.js";
+import {createHash} from "node:crypto";
+import {officialAssetSourceMemberSchema, officialAssetMemberSetDigest, officialAssetCandidateListDigest} from "../../src/registry/official-asset-contract.js";
 import {stockFactoryVerificationSchema} from "../../src/registry/index.js";
 import {createStockTokenTradeHistorySource} from "../../src/stock-token-trade-history/source.js";
 import {createStockTokenTradeHistoryCrossPoolFixture} from "../stock-token-trade-history/source-fixture.js";
@@ -20,6 +22,32 @@ import {
 } from "../../src/stock-token-trade-history/index.js";
 import results from "./stock-token-trade-history-results.json" with { type: "json" };
 
+// Derive a current synthetic fixture from the byte-preserved archive vectors.
+export function withActiveHistoryMember(example: {
+  data: {officialAsset: {member: Record<string, unknown>; snapshot: Record<string, unknown>}; stockFactory: unknown};
+  evidence: {sources: readonly {purpose: string; recordDigest: string; chainAnchor?: unknown}[]};
+}) {
+  const original = example.data.officialAsset;
+  const member = officialAssetSourceMemberSchema.parse({...original.member, status: "active"});
+  const officialAsset = {member, snapshot: {...original.snapshot, memberSetDigest: officialAssetMemberSetDigest([member]),
+    candidateListDigest: officialAssetCandidateListDigest([member])}};
+  const sources = example.evidence.sources.map(entry => {
+    if (entry.purpose !== "official_asset_snapshot" && entry.purpose !== "stock_factory") return entry;
+    const {recordDigest, ...source} = entry;
+    const digest = (asset: typeof original) => {
+      const value = source.purpose === "official_asset_snapshot" ? asset
+        : {member: asset.member, result: {status: "verified", verification: example.data.stockFactory}};
+      const claims = [{role: source.purpose, value, ...(source.chainAnchor === undefined ? {} : {chainAnchor: source.chainAnchor})}];
+      return createHash("sha256").update(canonicalJsonStringify(captureCanonicalJson({
+        digestKind: "evidence_source_record", source, claims,
+      }))).digest("base64url");
+    };
+    if (digest(original) !== recordDigest) throw new Error("Unexpected original archive fixture claim.");
+    return {...source, recordDigest: digest(officialAsset)};
+  });
+  return {...example, data: {...example.data, officialAsset}, evidence: {...example.evidence, sources}};
+}
+
 const input = parseCapabilityInput(stockTokenTradeHistoryCapability, {
   symbol: "AAPL",
   period: { count: 1, unit: "day" },
@@ -28,12 +56,12 @@ const input = parseCapabilityInput(stockTokenTradeHistoryCapability, {
 const available = parseCapabilitySuccess(
   stockTokenTradeHistoryCapability,
   input,
-  results.available,
+  withActiveHistoryMember(results.available),
 );
 const unavailable = parseCapabilitySuccess(
   stockTokenTradeHistoryCapability,
   input,
-  results.unavailable,
+  withActiveHistoryMember(results.unavailable),
 );
 
 if (available.data.status !== "available" || !("block" in available.data)) {

@@ -42,7 +42,7 @@ export class SigningCoordinator {
     this.#assertOpen(signal);
     const command = deepFreezeValue(signingCommandSchema.parse(captureCanonicalJson(input)));
     const method = signingMethod(command.payload);
-    const current = await this.#session(method, signal);
+    const current = await this.#session(command.chainId ?? productChainId, method, signal);
     if (command.account.kind === "address" && command.account.address !== current.account.address) throw new SigningError("wallet_session_unusable");
     const createdAt = this.dependencies.clock.now();
     const actionExpiresAt = [current.expiresAt, addUtcMilliseconds(createdAt, requestReviewLimits.reviewLifetimeMilliseconds)].sort()[0]!;
@@ -69,10 +69,11 @@ export class SigningCoordinator {
     return value?.kind === "signing" ? value.review : null;
   }
   cancel(operationId: string) {
+    this.#assertOpen();
     const id = operationIdSchema.parse(operationId);
-    if (this.get(id) === null) return Object.freeze({ operationId: id, status: "unavailable" as const });
-    this.dependencies.materials.discard(id);
-    return Object.freeze({ operationId: id, status: "discarded" as const });
+    const material = this.dependencies.materials.read(id);
+    const discarded = material?.kind === "signing" && this.dependencies.materials.discardUnprepared(material);
+    return Object.freeze({operationId: id, status: discarded ? "discarded" as const : "unavailable" as const});
   }
 
   async confirm(input: SigningDirectDecision, signal: AbortSignal): Promise<SigningCompletion> {
@@ -189,9 +190,10 @@ export class SigningCoordinator {
     });
   }
 
-  async #session(method: SigningResponseContext["method"], signal?: AbortSignal) {
-    const value = await this.dependencies.activeWallet.resolveAccount({chainId: productChainId, requiredMethods: [method]}, signal);
+  async #session(chainId: SigningResponseContext["account"]["chainId"], method: SigningResponseContext["method"], signal?: AbortSignal) {
+    const value = await this.dependencies.activeWallet.resolveAccount({chainId, requiredMethods: [method]}, signal);
     this.#assertOpen(signal);
+    if (value.account.chainId !== chainId) throw new SigningError("wallet_session_unusable");
     return {account: value.account, permission: value.permission, expiresAt: value.connection.expiresAt};
   }
   async #assertAuthority(authority: ResponseAuthority, signal: AbortSignal) {

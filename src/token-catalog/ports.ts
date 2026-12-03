@@ -6,7 +6,7 @@ import type {ChainAnchor} from "../evm/primitives.js";
 import type {EvmAccountIdentity} from "../evm/identities.js";
 import type { AddressTargetResolverPort } from "../chain/address-target.js";
 import type {
-  CommittedOfficialAssetSnapshot,
+  OfficialAssetReadPort,
   OfficialAssetSnapshotRevision,
   OfficialAssetSourceMember,
   StockFactoryVerification,
@@ -51,13 +51,13 @@ export interface AccountTokenSelectionReadPort {
 
 export interface DefaultTokenSelectionVerification {
   readonly asset: TokenSelection["asset"];
-  readonly verification: StockFactoryVerification;
+  readonly verification: StockFactoryVerification | null;
 }
 
 export interface AccountTokenSelectionStore extends AccountTokenSelectionReadPort {
   initializeDefaults(input: Readonly<{
     account: EvmAccountIdentity;
-    snapshotRevision: OfficialAssetSnapshotRevision;
+    snapshotRevision: OfficialAssetSnapshotRevision | null;
     verifiedDefaults: readonly DefaultTokenSelectionVerification[];
     now: UtcTimestamp;
   }>): Readonly<{
@@ -118,10 +118,6 @@ export interface TokenAdditionChainReadPort {
   >;
 }
 
-export interface OfficialAssetSnapshotReadPort {
-  readStored(): CommittedOfficialAssetSnapshot | undefined;
-}
-
 export interface TokenCatalogOperationCoordinatorPort {
   prepareReview(input: TokenSelectionReviewRequest): Promise<PreparedTokenSelectionReview>;
   getReviewSource(operationId: string): TokenSelectionReviewSource;
@@ -141,6 +137,7 @@ export interface TokenCatalogApplicationPort {
     input: TokenSelectionReviewRequest,
   ): Promise<TokenSelectionReviewResult | ApplicationFailure>;
   decide(input: TokenSelectionDirectAction, cardAdmission?: CardDecisionAdmission): Promise<TokenCatalogOperation | ApplicationFailure>;
+  readStoredOperation(operationId: string): TokenCatalogOperation;
   getOperation(input: TokenCatalogOperationInput): TokenCatalogOperation | ApplicationFailure;
 }
 
@@ -151,7 +148,7 @@ export type TokenCatalogQueryApplicationPort = Pick<
 
 export type TokenCatalogManagementApplicationPort = Pick<
   TokenCatalogApplicationPort,
-  "review" | "decide" | "getOperation" | "prepareReview" | "getReviewSource" | "discardPreparedReview"
+  "review" | "decide" | "getOperation" | "readStoredOperation" | "prepareReview" | "getReviewSource" | "discardPreparedReview"
 >;
 
 export interface TokenCatalogConsumerPorts {
@@ -174,18 +171,20 @@ export const tokenCatalogConsumerPortContract = Object.freeze({
     methods: Object.freeze(["getSelection", "listSelections"] as const),
   }),
   tokenCatalogManagement: Object.freeze({
-    methods: Object.freeze(["review", "decide", "getOperation", "prepareReview", "getReviewSource", "discardPreparedReview"] as const),
+    methods: Object.freeze(["review", "decide", "getOperation", "readStoredOperation", "prepareReview", "getReviewSource", "discardPreparedReview"] as const),
   }),
 });
 
 export interface TokenCatalogCoordinatorDependencies {
+  readonly additionalNetworks?: ReadonlyMap<string, Pick<TokenCatalogCoordinatorDependencies, "addressTargets" | "additionChainReads">>;
   readonly addressTargets: AddressTargetResolverPort;
   readonly additionChainReads: TokenAdditionChainReadPort;
-  readonly officialAssets: OfficialAssetSnapshotReadPort;
+  readonly officialAssets: OfficialAssetReadPort;
   readonly store: TokenCatalogStore;
 }
 
 export interface TokenCatalogApplicationDependencies {
+  readonly additionalNetworks?: TokenCatalogCoordinatorDependencies["additionalNetworks"];
   readonly addressTargets: AddressTargetResolverPort;
   readonly store: TokenCatalogQueryStore;
 }

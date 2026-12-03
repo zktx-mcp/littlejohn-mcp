@@ -1,5 +1,5 @@
 import {parseEvmChainId, type EvmChainId} from "../evm/identities.js";
-import {productChainId} from "../registry/client.js";
+import {ethereumMainnetId, productChainId} from "../registry/client.js";
 import { admitRpcTransportTarget } from "../chain/rpc-transport-target.js";
 import {
   createWalletConnectConfiguration,
@@ -8,14 +8,13 @@ import {
 
 export const defaultRpcUrl = "https://rpc.mainnet.chain.robinhood.com";
 const officialRpcFetchUrl = admitRpcTransportTarget(defaultRpcUrl).fetchUrl;
-const invalidRpcConfigurationMessage =
-  "LITTLEJOHN_MCP_RPC_URL must be a valid absolute HTTPS URL without a fragment.";
+type RpcSetting = "LITTLEJOHN_MCP_RPC_URL" | "LITTLEJOHN_MCP_ETHEREUM_RPC_URL";
 
 const invalidRpcConfigurationErrors = new WeakSet<object>();
 
 class InvalidRpcConfigurationError extends Error {
-  constructor() {
-    super(invalidRpcConfigurationMessage);
+  constructor(setting: RpcSetting) {
+    super(`${setting} must be a valid absolute HTTPS URL without a fragment.`);
     this.name = "InvalidRpcConfigurationError";
     invalidRpcConfigurationErrors.add(this);
     Object.freeze(this);
@@ -52,6 +51,7 @@ export interface RuntimeRpcConfiguration {
 export interface RuntimeConfiguration {
   readonly chain: RuntimeChainConfiguration;
   readonly rpc: RuntimeRpcConfiguration;
+  readonly ethereumRpc?: RuntimeRpcConfiguration;
   readonly wallet: WalletConnectConfiguration;
 }
 
@@ -74,15 +74,15 @@ export const readRuntimeChainConfiguration = (
   return chain;
 };
 
-const parseConfiguredRpc = (value: unknown): ConfiguredRpcEndpoint => {
+const parseConfiguredRpc = (value: unknown, chainId: EvmChainId, setting: RpcSetting): ConfiguredRpcEndpoint => {
   let target: ReturnType<typeof admitRpcTransportTarget>;
   try {
     target = admitRpcTransportTarget(value);
   } catch {
-    throw new InvalidRpcConfigurationError();
+    throw new InvalidRpcConfigurationError(setting);
   }
   const sourceOwner =
-    target.fetchUrl === officialRpcFetchUrl && target.authorization === undefined
+    chainId === productChainId && target.fetchUrl === officialRpcFetchUrl && target.authorization === undefined
       ? "Robinhood"
       : "user_configured";
   const endpoint = Object.freeze({
@@ -111,11 +111,16 @@ export const readRuntimeConfiguration = (
 ): RuntimeConfiguration => {
   const chain = createRuntimeChainConfiguration(productChainId);
   const configuredRpc = environment["LITTLEJOHN_MCP_RPC_URL"];
-  const endpoint = parseConfiguredRpc(configuredRpc === undefined ? defaultRpcUrl : configuredRpc);
+  const endpoint = parseConfiguredRpc(configuredRpc === undefined ? defaultRpcUrl : configuredRpc, chain.chainId, "LITTLEJOHN_MCP_RPC_URL");
   const rpc = Object.freeze({ chain, endpoint });
+  const ethereumUrl = environment["LITTLEJOHN_MCP_ETHEREUM_RPC_URL"];
+  const ethereumRpc = ethereumUrl === undefined ? undefined : Object.freeze({
+    chain: createRuntimeChainConfiguration(ethereumMainnetId),
+    endpoint: parseConfiguredRpc(ethereumUrl, ethereumMainnetId, "LITTLEJOHN_MCP_ETHEREUM_RPC_URL"),
+  });
   const wallet = createWalletConnectConfiguration(
     environment["LITTLEJOHN_MCP_WALLETCONNECT_PROJECT_ID"],
-    chain,
+    chain, ethereumRpc === undefined ? [] : [ethereumRpc.chain.chainId],
   );
-  return Object.freeze({ chain, rpc, wallet });
+  return Object.freeze({ chain, rpc, ...(ethereumRpc && { ethereumRpc }), wallet });
 };

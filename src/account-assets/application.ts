@@ -11,8 +11,10 @@ import {
   type ResolvedAddressTarget,
 } from "../chain/address-target.js";
 import {
-  defaultStockTokenManifest,
+  productChainId,
+  defaultStockTokenManifest, defaultAssetsForChain,
   findOfficialAssetMember,
+  isActiveOfficialAsset,
   projectOfficialAssetSnapshotEvidence,
   type CommittedOfficialAssetSnapshot,
   type OfficialAssetSnapshotEvidence,
@@ -25,7 +27,7 @@ import {
   type TokenSelectionState,
 } from "../token-catalog/index.js";
 import {
-  accountAssetApplicationContracts,
+  accountAssetApplicationContracts, accountAssetCursorSchema,
   accountAssetPositionForAddress,
   compareAccountAssetPositions,
   createAccountAssetAmount,
@@ -49,6 +51,7 @@ import type {
 } from "./ports.js";
 
 type OfficialView =
+  | Readonly<{status: "not_applicable"}>
   | Readonly<{
       status: "current";
       snapshot: CommittedOfficialAssetSnapshot;
@@ -138,7 +141,8 @@ const readOfficialView = (
   revision: AccountAssetViewRevision,
   admittedView: OfficialView | undefined,
 ): OfficialView => {
-  const stored = dependencies.officialAssets.readStored();
+  if (revision.officialSnapshotStatus === "not_applicable" && revision.account.chainId !== productChainId) return {status: "not_applicable"};
+  const stored = dependencies.officialAssets.readStored(revision.officialSnapshotStatus === "current");
   if ((stored?.revision ?? null) !== revision.officialSnapshotRevision) {
     throw new AccountAssetOperationError("state_conflict");
   }
@@ -151,7 +155,7 @@ const readOfficialView = (
     return admittedView;
   }
   if (
-    admittedView?.status !== "unavailable" ||
+    revision.officialSnapshotStatus !== "unavailable" || admittedView?.status !== "unavailable" ||
     admittedView.storedRevision !== revision.officialSnapshotRevision ||
     admittedView.failureReason !== revision.officialSnapshotUnavailableReason
   ) throw new AccountAssetOperationError("state_conflict");
@@ -162,7 +166,9 @@ const viewRevision = (
   account: EvmAccountIdentity,
   official: OfficialView,
   state: TokenSelectionState | undefined,
-): AccountAssetViewRevision => official.status === "current"
+): AccountAssetViewRevision => official.status === "not_applicable"
+  ? { account, officialSnapshotStatus: "not_applicable", officialSnapshotRevision: null, selectionSetRevision: state?.revision ?? null }
+  : official.status === "current"
   ? Object.freeze({
       account,
       officialSnapshotStatus: "current",
@@ -178,7 +184,9 @@ const viewRevision = (
     });
 
 const cursorViewRevision = (cursor: AccountAssetCursor): AccountAssetViewRevision =>
-  cursor.officialSnapshotStatus === "current"
+  cursor.officialSnapshotStatus === "not_applicable"
+    ? { account: cursor.account, officialSnapshotStatus: "not_applicable", officialSnapshotRevision: null, selectionSetRevision: cursor.selectionSetRevision }
+    : cursor.officialSnapshotStatus === "current"
     ? Object.freeze({
         account: cursor.account,
         officialSnapshotStatus: "current",
@@ -218,7 +226,7 @@ const assertCursor = (cursor: AccountAssetCursor, revision: AccountAssetViewRevi
       revision.officialSnapshotStatus === "unavailable" &&
       cursor.officialSnapshotUnavailableReason !== revision.officialSnapshotUnavailableReason)
   ) throw new AccountAssetOperationError("state_conflict");
-  if (compareAccountAssetPositions(cursor, accountAssetPositionForAddress(cursor.address)) !== 0) {
+  if (compareAccountAssetPositions(cursor, accountAssetPositionForAddress(cursor.address, cursor.account.chainId)) !== 0) {
     throw new AccountAssetOperationError("invalid_input");
   }
 };
@@ -256,9 +264,10 @@ const prepareSelectionPage = (
   const pendingDefaults = new Map(
     (preparedDefaults.commit?.verifiedDefaults ?? []).map((entry) => [entry.asset.address, entry]),
   );
+  const defaultAssets = defaultAssetsForChain(account.chainId);
   const firstRank = request.cursor?.group === "default" ? request.cursor.rank + 1 :
-    request.cursor?.group === "other" ? defaultStockTokenManifest.assets.length : 0;
-  const defaults = defaultStockTokenManifest.assets.flatMap<PreparedSelection>((entry, rank) => {
+    request.cursor?.group === "other" ? defaultAssets.length : 0;
+  const defaults = defaultAssets.flatMap<PreparedSelection>((entry, rank) => {
     if (rank < firstRank) return [];
     const detail = dependencies.selections.getForAccount({
       account,
@@ -272,10 +281,10 @@ const prepareSelectionPage = (
     account,
     limit: request.limit + 1,
     cursor: request.cursor?.group === "other" ? request.cursor.address : null,
-    excludedAddresses: defaultStockTokenManifest.assets.map((entry) => entry.contractAddress),
+    excludedAddresses: defaultAssets.map((entry) => entry.contractAddress),
   });
   const combined = [...defaults, ...otherPage.selections];
-  const positions = combined.map((entry) => accountAssetPositionForAddress(entry.asset.address));
+  const positions = combined.map((entry) => accountAssetPositionForAddress(entry.asset.address, account.chainId));
   if (positions.some((position, index) =>
     (index > 0 && compareAccountAssetPositions(positions[index - 1]!, position) >= 0) ||
     (request.cursor !== null && compareAccountAssetPositions(position, request.cursor) <= 0)
@@ -292,7 +301,7 @@ const pageCursor = (
   const last = page.entries.at(-1);
   return !page.hasMore || last === undefined
     ? null
-    : Object.freeze({ ...revision, ...accountAssetPositionForAddress(last.asset.address) });
+    : accountAssetCursorSchema.parse({ ...revision, ...accountAssetPositionForAddress(last.asset.address, revision.account.chainId) });
 };
 
 const classification = (
@@ -300,6 +309,7 @@ const classification = (
   asset: TokenSelection["asset"],
   result: StockFactoryVerificationResult | undefined,
 ): AccountAssetClassification => {
+  if (official.status === "not_applicable") return {kind: "erc20"};
   if (official.status === "unavailable") {
     return Object.freeze({
       kind: "classification_unavailable",
@@ -325,6 +335,7 @@ const classification = (
         kind: "stock_factory_verification_unavailable",
         snapshot: official.evidence,
         member: {
+          status: member.status,
           assetUid: member.assetUid,
           contractAddress: member.contractAddress,
           sourceName: member.sourceName ?? null,
@@ -338,6 +349,7 @@ const classification = (
     kind: "robinhood_stock_token",
     snapshot: official.evidence,
     member: {
+      status: member.status,
       assetUid: member.assetUid,
       contractAddress: member.contractAddress,
       sourceName: member.sourceName ?? null,
@@ -361,6 +373,7 @@ const verificationResultsByAddress = (
     if (
       member === undefined ||
       result === undefined ||
+      result.member.status !== member.status ||
       result.member.assetUid !== member.assetUid ||
       result.member.contractAddress !== member.contractAddress
     ) throw new AccountAssetOperationError("internal_error");
@@ -399,7 +412,7 @@ const verifyVisibleMembers = async (
 
 interface PreparedDefaultInitialization {
   readonly commit: null | Readonly<{
-    snapshotRevision: CommittedOfficialAssetSnapshot["revision"];
+    snapshotRevision: CommittedOfficialAssetSnapshot["revision"] | null;
     verifiedDefaults: Parameters<
       AccountAssetReadProcessDependencies["selections"]["initializeDefaults"]
     >[0]["verifiedDefaults"];
@@ -415,12 +428,22 @@ const prepareDefaultInitialization = async (
   block: CanonicalBlock,
   context: ChainInvocationContext,
 ): Promise<PreparedDefaultInitialization> => {
-  if (!retainedAccount || official.status !== "current") {
+  if (!retainedAccount || official.status === "unavailable") {
     return Object.freeze({ commit: null, verification: new Map() });
   }
   const state = dependencies.selections.getState(account);
   if (state?.defaultsInitialized === true) {
     return Object.freeze({ commit: null, verification: new Map() });
+  }
+  if (official.status === "not_applicable") {
+    const defaults = defaultAssetsForChain(account.chainId);
+    // An unselected catalog must not mark the account permanently initialized.
+    if (defaults.length === 0) return {commit: null, verification: new Map()};
+    const verifiedDefaults = defaults.flatMap(entry => {
+      const asset = {kind: "erc20" as const, chainId: account.chainId, address: entry.contractAddress};
+      return dependencies.selections.getForAccount({account, asset}) === undefined ? [{asset, verification: null}] : [];
+    });
+    return {commit: {snapshotRevision: null, verifiedDefaults}, verification: new Map()};
   }
   const missingMembers: OfficialAssetSourceMember[] = [];
   for (const entry of defaultStockTokenManifest.assets) {
@@ -429,7 +452,7 @@ const prepareDefaultInitialization = async (
       account,
       asset: { kind: "erc20", chainId: account.chainId, address: entry.contractAddress },
     });
-    if (member !== undefined && existing === undefined) missingMembers.push(member);
+    if (isActiveOfficialAsset(member) && existing === undefined) missingMembers.push(member);
   }
   const results = missingMembers.length === 0
     ? []
@@ -518,7 +541,7 @@ export const createAccountAssetApplication = (
   ): Promise<PreparedCollection> => {
     const target = await resolveTarget(dependencies, request.account, signal);
     const firstPage = request.cursor === null;
-    const official = firstPage
+    const official: OfficialView = target.account.chainId !== productChainId ? {status: "not_applicable"} : firstPage
       ? await synchronizeOfficial(signal)
       : readAdmittedOfficialView(request.cursor!);
     if (!firstPage) {

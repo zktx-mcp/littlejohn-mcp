@@ -1,3 +1,5 @@
+import {connectedAccountResult} from "../wallet/connection-result-fixture.js";
+import {operationControlResources} from "../../src/interfaces/operation-bindings.js";
 import {immutableReadResultIdentity} from "../../src/interfaces/immutable-read-contracts.js";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -294,6 +296,14 @@ const invokeRegisteredTool = async (server: Server, name: string, argumentsValue
 // The SDK deadline also bounds these real client calls. The runner must not
 // cancel their setup/schema compilation at its shorter five-second default.
 describe("MCP binding projection", { timeout: DEFAULT_REQUEST_TIMEOUT_MSEC }, () => {
+  it.each([connectOrdinary, connectApp])("routes the public Wallet operation read only to public state", async connect => {
+    const id = Buffer.alloc(32, 71).toString("base64url");
+    const runtime = new FakeRuntime(() => ({status: 500, body: {ok: false}}));
+    const {client} = await connect(runtime);
+    const result = await client.callTool({name: "wallet_get_operation", arguments: {operationId: id}});
+    expect(runtime.requests.map(request => request.path)).toEqual([operationControlResources.wallet.operation(id)]);
+    expect(result._meta ?? {}).not.toHaveProperty("littlejohn/wallet-operation-qr");
+  });
   it("delivers nullable lookup successes through the SDK without changing canonical result evidence", async () => {
     const fixture = await createReceiptFixture();
     try {
@@ -592,6 +602,21 @@ describe("MCP binding projection", { timeout: DEFAULT_REQUEST_TIMEOUT_MSEC }, ()
     expect(JSON.stringify(tools)).not.toContain("openai/outputTemplate");
   });
 
+  it.each([
+    {networks: ["eip155:1"]}, {networks: ["eip155:1", "eip155:4663"]},
+  ])("delivers the session's granted accounts through wallet_get_connection ($networks)", async ({networks}) => {
+    const accounts = networks.map(network => `${network}:0x${"1".repeat(40)}`);
+    const value = await connectedAccountResult(accounts);
+    const runtime = new FakeRuntime(request => {
+      expect(request.body).toMatchObject({contractId: "wallet.connection", input: {}});
+      return {status: 200, body: captureCanonicalJson(value)};
+    });
+    const connection = await connectApp(runtime);
+    const result = await connection.client.callTool({name: "wallet_get_connection", arguments: {}});
+    expect(result.structuredContent).toMatchObject({data: {namespaces: [{accounts}]}});
+    expect(runtime.requests).toHaveLength(1);
+  });
+
   it("preserves a candidate source failure in the MCP result and the shared App error admission", async () => {
     const fixture = createPriceFixture({ fetch: async () => oversizedCandidateResponse() });
     try {
@@ -699,6 +724,8 @@ describe("MCP binding projection", { timeout: DEFAULT_REQUEST_TIMEOUT_MSEC }, ()
   it("describes scoped official classification without granting safety or action authority", async () => {
     const connection = await connectOrdinary(new FakeRuntime());
     const instructions = connection.client.getInstructions();
+    expect(instructions).toContain("Use Robinhood Chain unless the user explicitly names a network.");
+    expect(instructions).toContain("without substituting another network or asset");
     expect(instructions).toContain("scoped official-asset membership and deployment identity");
     expect(instructions).toContain("when established by their evidence");
     expect(instructions).toContain("does not establish token safety");
@@ -708,7 +735,7 @@ describe("MCP binding projection", { timeout: DEFAULT_REQUEST_TIMEOUT_MSEC }, ()
     expect(instructions).not.toContain("Robinhood Wallet");
     const tools = await connection.client.listTools();
     expect(tools.tools.find((tool) => tool.name === "wallet_get_connection")?.description).toBe(
-      "Read the observed WalletConnect session state for Robinhood Chain. This may retain observed accounts or invalidate an unavailable local preference; it does not start a Wallet request.",
+      "Read the observed WalletConnect session and its approved networks. This may retain observed accounts or invalidate an unavailable local preference; it does not start a Wallet request.",
     );
     expect(instructions).not.toContain("without establishing token safety or official status");
   });

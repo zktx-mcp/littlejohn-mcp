@@ -49,6 +49,7 @@ export const tokenCatalogInterfaceHarnessPorts = (): TokenCatalogInterfaceHarnes
       discardPreparedReview() {},
       review: async () => failure("internal_error"),
       decide: async () => failure("internal_error"),
+      readStoredOperation: () => {throw new TokenCatalogOperationError("token_operation_not_found");},
       getOperation: () => failure("token_operation_not_found"),
     }),
   });

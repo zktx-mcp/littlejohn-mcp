@@ -76,7 +76,7 @@ class FactoryRpc implements RpcRequester {
   }
 }
 
-const snapshotMembers = [{ assetUid: uid, contractAddress: token }];
+const snapshotMembers = [{ status: "active" as const, assetUid: uid, contractAddress: token }];
 const decodedSnapshot = assertOfficialAssetSourceSnapshot({
   sourceUri: officialAssetSourceDefinition.sourceUri,
   sourceObservedAt: parseUtcTimestamp("2026-07-20T13:28:38.000Z"),

@@ -119,7 +119,7 @@ export const operationToolContracts = Object.freeze({
       visibility: ["app"],
       createsView: false,
     },
-    cli: { domain: "wallet", command: "connect", argumentSyntax: "" },
+    cli: { domain: "wallet", command: "connect", argumentSyntax: "[--chain <balance-chain-id>]" },
     recoveryOperation: walletOperation,
   }),
   walletDisconnect: tool({
@@ -173,7 +173,7 @@ export const operationToolContracts = Object.freeze({
     cli: {
       domain: "token",
       command: "add",
-      argumentSyntax: "<token-address> (--address <address> | --active)",
+      argumentSyntax: "<token-address> (--address <address> | --active) [--chain <chain-id>]",
     },
     recoveryOperation: tokenOperation,
   }),
@@ -190,7 +190,7 @@ export const operationToolContracts = Object.freeze({
     cli: {
       domain: "token",
       command: "remove",
-      argumentSyntax: "<token-address> (--address <address> | --active) --revision <revision>",
+      argumentSyntax: "<token-address> (--address <address> | --active) --revision <revision> [--chain <chain-id>]",
     },
     recoveryOperation: tokenOperation,
   }),

@@ -54,7 +54,7 @@ const createPrivate = (test: Awaited<ReturnType<typeof setup>>, key: string | nu
 };
 const readInput = tokenCatalogApplicationContracts.selections.parseInput({account: {kind: "address", address: a.address}, limit: 1});
 const createRead = (test: Awaited<ReturnType<typeof setup>>, key: string | null = null): ReadCardRecord => {
-  const reserved = test.store.beginCreation("read", {capabilityId: "token.selections", input: readInput}, key);
+  const reserved = test.store.beginCreation("read", {capabilityId: "token.selections", input: captureCanonicalJson(readInput)}, key);
   if (reserved.status !== "reserved") throw new Error("Fresh read reservation required.");
   const record = admitCardRecord({cardId: reserved.cardId, kind: "read", contractVersion: "1", contractId: "token.selections", inputDigest: inputDigest(readInput),
     snapshotId: null, preparationState: "pending", outcome: null});

@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 import Database from "better-sqlite3";
 import { describe, expect, it, vi } from "vitest";
 import {canonicalJsonStringify, captureCanonicalJson, parseHash32, parseHexBytes} from "../../src/core/index.js";
-import {parseEvmAddress} from "../../src/evm/identities.js";
+import {evmChainIdSchema, parseEvmAddress} from "../../src/evm/identities.js";
 import {keccak256FromUtf8} from "../../src/evm/keccak256.js";
 import { normalizeIncludedTransaction, normalizeRpcTransaction } from "../../src/chain/normalization.js";
 import { serializeDynamicFeeRequest, type TransactionChainReadPort } from "../../src/chain/transaction-reads.js";
@@ -155,6 +155,29 @@ describe("transaction ledger and receipt process", () => {
       expect(app.activity.list({ account: test.reference.account, cursor: null }).records).toEqual([record]);
     } finally { await app.close(); await test.close(); }
   });
+  it("reads stored Ethereum activity without an Ethereum reader and preserves a hash's original account", async () => {
+    const test = await fixture();
+    const ethereum = evmChainIdSchema.parse("eip155:1");
+    const database = test.database;
+    database.configuredChainStore().insertConfiguredChainIfAbsent(ethereum);
+    const app = createReviewApplication({preparation: test.deps, signingCodec: createSigningCodec(), walletRequests: {hasPendingRequest: () => false, startRequest: async () => {throw new Error("Stored reads cannot send.");}},
+      codec: test.codec, nativeUnitAuthority: test.nativeUnitAuthority,
+      receiptInvocationPorts: test.invocationPorts, ledger: database.transactionLedgerStore()});
+    try {
+      test.receive();
+      const original = database.transactionLedgerStore().read(test.reference.account, test.hash)!;
+      const account = {...original.account, chainId: ethereum};
+      const other = {...account, address: parseEvmAddress("0x" + "ab".repeat(20))};
+      const record = {...original, account, origin: {kind: "user_lookup" as const}};
+      database.transactionLedgerStore().write(record);
+      expect(app.activity.get({account, transactionHash: test.hash})).toEqual(record);
+      expect(app.activity.list({account, cursor: null}).records).toEqual([record]);
+      expect(app.activity.get({account: other, transactionHash: test.hash})).toBeNull();
+      expect(() => database.transactionLedgerStore().write({...record, account: other})).toThrow();
+      expect(app.activity.get({account, transactionHash: test.hash})).toEqual(record);
+      await expect(app.activity.inspect({account, transactionHash: test.hash}, new AbortController().signal)).rejects.toThrow();
+    } finally { await app.close(); await test.close(); }
+  });
   it("retains a known receipt when subsequent token metadata is unavailable", async () => {
     const test = await fixture();
     try {
@@ -211,7 +234,8 @@ describe("transaction ledger and receipt process", () => {
       const oversized = row.record_json + " ".repeat(1_048_576);
       raw.pragma("ignore_check_constraints = ON");
       raw.prepare("UPDATE transaction_ledger SET record_json=?").run(oversized);
-      const args = [test.reference.account.chainId, test.hash];
+      const {chainId, address} = test.reference.account;
+      const args = [chainId, test.hash, address, address];
       const guarded = raw.prepare(query).get(...args) as { recordJson: unknown; recordJsonByteLength: number };
       expect(guarded.recordJson).toBeNull();
       expect(guarded.recordJsonByteLength).toBe(Buffer.byteLength(oversized));

@@ -134,6 +134,7 @@ const pendingUntilAbort = (signal: AbortSignal): Promise<never> =>
   });
 
 const member = (address: EvmAddress, byte: string, symbol: string) => Object.freeze({
+  status: "active" as const,
   assetUid: parseHash32(`0x${byte.repeat(32)}`),
   contractAddress: address,
   sourceName: `${symbol} Stock Token`,
@@ -482,6 +483,40 @@ const startupOwnerFixture = () => {
 };
 
 describe("account asset read process", () => {
+  it("reads an Ethereum account without applying the Robinhood catalog or its default selections", async () => {
+    const eth = parseEvmChainId("eip155:1");
+    const test = fixture({ retained: true, selectionEntries: [] });
+    const forbidden = vi.fn((): never => { throw new Error("Unexpected official catalog access."); });
+    const app = createAccountAssetApplication({
+      ...test.dependencies,
+      addressTargets: createAddressTargetResolver({chainId: eth, activeWallet: activeWalletFixturePort(() => {
+        throw new Error("An explicit address does not need a Wallet.");
+      })}),
+      officialAssets: {...test.dependencies.officialAssets, synchronize: forbidden, readStored: forbidden},
+      currentBlockReads: {resolveCurrentBlock: context => resolveConfiguredCanonicalBlock({
+        chainId: eth, context, selector: {kind: "latest"},
+        rpc: {async request(method) {
+          if (method === "eth_chainId") return "0x1";
+          if (method === "eth_getBlockByNumber") return {number: "0x2a", hash: block.blockHash, timestamp: "0x68a00000"};
+          throw new Error("Unexpected chain read.");
+        }},
+      })},
+      chainReads: {async readCollectionAtBlock(input, context) {
+        expect(input.account).toEqual({chainId: eth, address: accountAddress});
+        expect(input.assets).toEqual([]);
+        return {account: input.account, block: readConfiguredCanonicalBlock({context, block: input.block, chainId: eth}).anchor,
+          nativeRawBalance: parseUnsignedDecimal("17"), tokens: []};
+      }},
+    });
+    try {
+      const result = await app.list({chainId: eth, account: {kind: "address", address: accountAddress}});
+      expect(result).toMatchObject({account: {chainId: eth}, viewRevision: {officialSnapshotStatus: "not_applicable"},
+        native: {rawBalance: "17"}, assets: []});
+      expect(forbidden).not.toHaveBeenCalled();
+      expect(test.initializationCalls).toBe(0);
+    } finally { await app.close(); await test.close(); }
+  });
+
   it("reads many unretained explicit accounts without Wallet capture or account-state creation", async () => {
     const test = fixture({ retained: false, defaultsInitialized: false, selectionEntries: [] });
     const addresses = [
@@ -504,6 +539,20 @@ describe("account asset read process", () => {
     expect(test.initializationCalls).toBe(0);
     expect(test.state.defaultsInitialized).toBe(false);
     await test.close();
+  });
+
+  it("preserves an existing inactive verified token balance and excludes it from automatic initialization", async () => {
+    const listed = {...defaultMember, status: "inactive" as const};
+    const selected = fixture(), empty = fixture({defaultsInitialized: false, selectionEntries: []});
+    try {
+      for (const test of [selected, empty]) test.setOfficialSnapshot(officialSnapshotWithMembers([listed]));
+      const request = {account: {kind: "address" as const, address: accountAddress}};
+      const kept = await selected.application.list(request), initialized = await empty.application.list(request);
+      if ("ok" in kept || "ok" in initialized) throw new Error("Expected successful account reads.");
+      expect(kept.assets.find(item => item.selection.asset.address === listed.contractAddress)?.classification)
+        .toMatchObject({kind: "robinhood_stock_token", member: {status: "inactive"}});
+      expect(initialized.assets).toEqual([]);
+    } finally { await selected.close(); await empty.close(); }
   });
 
   it("initializes a retained account identically through explicit and active selectors", async () => {

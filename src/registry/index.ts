@@ -4,6 +4,8 @@ export {
   committedOfficialAssetSnapshotSchema,
   findOfficialAssetMember,
   officialAssetCandidateSchema,
+  officialAssetStatusSchema,
+  isActiveOfficialAsset,
   officialAssetSnapshotEvidenceSchema,
   officialAssetSnapshotRevisionByteLength,
   officialAssetSnapshotRevisionSchema,
@@ -43,8 +45,8 @@ export {
   assertRobinhoodOfficialAssetSourceObservation,
 } from "./official-asset-source-contract.js";
 export {
-  defaultStockTokenManifest,
-  defaultStockTokenRank,
+  defaultStockTokenManifest, defaultAssetsForChain,
+  defaultTokenRank,
 } from "./default-stock-tokens.js";
 export type { DefaultStockTokenManifest } from "./default-stock-tokens.js";
 export { createOfficialAssetSynchronization } from "./synchronization.js";
@@ -68,7 +70,7 @@ export type {
   StockFactoryVerifierInput,
 } from "./stock-factory.js";
 
-export { productDisplayName, productIdentifier, productChainId, productChainNumericId } from "./product-identity.js";
+export { productDisplayName, productIdentifier, productChainId, productChainNumericId, ethereumMainnetId, productChainIds } from "./product-identity.js";
 
 export { productUsdgAsset } from "./product-assets.js";
 

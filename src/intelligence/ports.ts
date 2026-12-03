@@ -58,6 +58,17 @@ export interface ContractSourceVerification {
   readonly exactInterface?: ExactContractInterface;
 }
 
+const capacityErrors = new WeakSet<object>();
+export class ContractSourceCapacityError extends Error {
+  constructor() {
+    super("Contract source verification is at local capacity.");
+    capacityErrors.add(this);
+  }
+  static owns(value: unknown): boolean {
+    return typeof value === "object" && value !== null && capacityErrors.has(value);
+  }
+}
+
 export interface ContractSourceVerificationPort {
   inspect(request: ContractSourceVerificationRequest): Promise<ContractSourceVerification>;
 }

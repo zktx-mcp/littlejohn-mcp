@@ -1,9 +1,9 @@
 {
   "name": "@zktx.io/littlejohn-mcp",
-  "version": "0.0.5",
+  "version": "0.0.6",
   "license": "MIT",
   "mcpName": "io.github.zktx-mcp/littlejohn-mcp",
-  "description": "Local Robinhood Chain MCP and transaction review runtime.",
+  "description": "Inspect Robinhood Chain and Ethereum Mainnet. Review transactions on Robinhood Chain.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/zktx-mcp/littlejohn-mcp.git"

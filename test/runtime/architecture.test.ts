@@ -284,11 +284,10 @@ const addressTargetHandoffViolations = (
   const runtime = parse(composition);
   const violations: string[] = [];
   const constructions = calls(app, ["createAddressTargetResolver"]);
-  const assignments = app.filter((node): node is ts.BinaryExpression =>
-    ts.isBinaryExpression(node) && path(node.left, ["addressTargets"]) &&
-      node.operatorToken.kind === ts.SyntaxKind.EqualsToken);
-  if (constructions.length !== 1 || assignments.length !== 1 ||
-    assignments[0]?.right !== constructions[0]) violations.push("resolver_construction");
+  const owners = app.filter((node): node is ts.VariableDeclaration =>
+    ts.isVariableDeclaration(node) && path(node.name, ["addressTargets"]));
+  if (constructions.length !== 1 || owners.length !== 1 ||
+    owners[0]?.initializer !== constructions[0]) violations.push("resolver_construction");
   const services = calls(app, ["createChainReadService"]);
   if (services.length !== 1 ||
     !path(property(services[0]?.arguments[0], "addressTargets"), ["addressTargets"])) {
@@ -1932,6 +1931,7 @@ const robinhoodOfficialAssetSemanticContractExports = Object.freeze([
   "committedOfficialAssetSnapshotSchema",
   "findOfficialAssetMember",
   "officialAssetCandidateListDigest",
+  "isActiveOfficialAsset", "officialAssetStatusSchema", "OfficialAssetStatus",
   "officialAssetCandidateSchema",
   "officialAssetMemberSetDigest",
   "officialAssetSnapshotEvidenceSchema",
@@ -1983,7 +1983,7 @@ const defaultStockTokenContractExports = Object.freeze([
 
 const registryServerEntryExports = Object.freeze([
   "OfficialAssetReadPort", "RegistryOwnerApplication", "createRegistryOwnerApplication",
-  "productChainId", "productChainNumericId", "productDisplayName", "productIdentifier", "productUsdgAsset",
+  "productChainId", "productChainNumericId", "productChainIds", "ethereumMainnetId", "productDisplayName", "productIdentifier", "productUsdgAsset",
   "ValidatedInputEvidenceFragment", "createValidatedInputEvidenceFragment",
   "CommittedOfficialAssetSnapshot",
   "DefaultStockTokenManifest",
@@ -2013,9 +2013,12 @@ const registryServerEntryExports = Object.freeze([
   "createOfficialAssetSynchronization",
   "createRobinhoodOfficialAssetSourceClient",
   "createStockFactoryVerifier",
+  "defaultAssetsForChain",
   "defaultStockTokenManifest",
-  "defaultStockTokenRank",
+  "defaultTokenRank",
   "findOfficialAssetMember",
+  "isActiveOfficialAsset",
+  "officialAssetStatusSchema",
   "officialAssetCandidateSchema",
   "officialAssetSnapshotEvidenceSchema",
   "officialAssetSnapshotRevisionByteLength",
@@ -2038,9 +2041,9 @@ const registryServerEntryExports = Object.freeze([
 ] as const);
 
 const registryClientEntryExports = Object.freeze([
-  "productChainId", "productChainNumericId", "productDisplayName", "productIdentifier", "productUsdgAsset",
+  "productChainId", "productChainNumericId", "productChainIds", "ethereumMainnetId", "productDisplayName", "productIdentifier", "productUsdgAsset",
   "ValidatedInputEvidenceFragment", "createValidatedInputEvidenceFragment",
-  "nativeAssetUnitDefinition",
+  "nativeAssetUnitDefinition", "nativeAssetUnitFor",
   "CommittedOfficialAssetSnapshot",
   "OfficialAssetCandidate",
   "OfficialAssetSnapshotEvidence",
@@ -2052,8 +2055,10 @@ const registryClientEntryExports = Object.freeze([
   "StockFactoryClassificationUnavailableReason",
   "StockFactoryVerification",
   "committedOfficialAssetSnapshotSchema",
-  "defaultStockTokenRank",
+  "defaultTokenRank",
   "defaultStockTokenRankSchema",
+  "OfficialAssetStatus",
+  "officialAssetStatusSchema",
   "officialAssetCandidateSchema",
   "officialAssetSnapshotEvidenceSchema",
   "officialAssetSnapshotRevisionSchema",
@@ -2207,12 +2212,12 @@ const defaultStockTokenClientGraphViolations = (
   const dependencies = manifest === undefined ? [] : inspectModuleImports(manifest.text, manifest.fileName)
     .filter((reference) => reference.runtime).map((reference) => reference.specifier).sort();
   if (JSON.stringify(dependencies) !== JSON.stringify([
-    "../core/client.js", "../evm/identities.js", "./default-stock-token-contract.js", "./product-identity.js", "zod",
+    "../core/client.js", "../evm/identities.js", "./default-stock-token-contract.js", "./product-assets.js", "./product-identity.js", "zod",
   ])) violations.push("registry/default-stock-tokens.ts:unexpected_runtime_dependencies");
   const checker = program.getTypeChecker();
-  const lookup = moduleExportSymbol(program, checker, defaultStockTokenManifestModule, "defaultStockTokenRank");
+  const lookup = moduleExportSymbol(program, checker, defaultStockTokenManifestModule, "defaultTokenRank");
   if (lookup === undefined ||
-    moduleExportSymbol(program, checker, registryClientEntryModule, "defaultStockTokenRank") !== lookup) {
+    moduleExportSymbol(program, checker, registryClientEntryModule, "defaultTokenRank") !== lookup) {
     violations.push("registry/client.ts:default_lookup_owner");
   }
   return violations.sort();
@@ -2514,7 +2519,10 @@ const defaultCursorStructureViolations = (program: ts.Program): readonly string[
     cursor.arguments[0] !== undefined && ts.isArrayLiteralExpression(cursor.arguments[0])
     ? cursor.arguments[0].elements
     : undefined;
-  if (branches === undefined || branches.length !== 4) {
+  if (branches === undefined || branches.length !== 6 || !branches.some(branch => {
+    const properties = strictJsonObject(branch)?.properties.map(property => property.getText(parsed));
+    return properties?.includes('group: z.literal("other")') && properties.includes("...noOfficialSnapshotShape");
+  })) {
     violations.push("account_asset_cursor_union");
   } else {
     const expected = [
@@ -3267,8 +3275,8 @@ void import("./" + "default-stock-tokens.js");
       [defaultStockTokenManifestModule, `${manifest}\nimport "./official-assets.js";\n`,
         "registry/default-stock-tokens.ts:unexpected_runtime_dependencies"],
       [registryClientEntryModule, client.replace(
-        'export { defaultStockTokenRank } from "./default-stock-tokens.js";',
-        "export const defaultStockTokenRank = (_address: string): number | undefined => undefined;",
+        'export { defaultTokenRank } from "./default-stock-tokens.js";',
+        "export const defaultTokenRank = (_address: string): number | undefined => undefined;",
       ), "registry/client.ts:default_lookup_owner"],
     ] as const;
     for (const [file, source, expected, serverEntry] of variants) {
@@ -5000,8 +5008,8 @@ void createEscapedRuntimeStateResetRequiredError;
     };
     for (const [before, after, violation] of [
       ["addressTargets = createAddressTargetResolver({", "addressTargets = missingResolver({", "resolver_construction"],
-      ["\n        addressTargets,", "\n        addressTargets: { ...addressTargets },", "handler_handoff"],
-      ["\n      addressTargets,", "\n      addressTargets: { ...addressTargets },", "application_handoff"],
+      ["encoder,\n        lifecycle,\n        addressTargets,", "encoder,\n        lifecycle,\n        addressTargets: { ...addressTargets },", "handler_handoff"],
+      ["addressTargets, chainReads: service.chainReads", "addressTargets: { ...addressTargets }, chainReads: service.chainReads", "application_handoff"],
     ] as const) {
       expect(addressTargetHandoffViolations(
         replace(application, before, after), handlers, composition,

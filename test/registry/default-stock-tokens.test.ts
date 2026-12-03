@@ -6,8 +6,8 @@ import {
   defaultStockTokenSectionMarker,
   renderDefaultStockTokenSection,
 } from "../../scripts/default-stock-token-document.js";
-import { defaultStockTokenManifest, defaultStockTokenRank } from "../../src/registry/index.js";
-import { defaultStockTokenRank as clientDefaultStockTokenRank } from "../../src/registry/client.js";
+import { defaultStockTokenManifest, defaultTokenRank } from "../../src/registry/index.js";
+import { defaultTokenRank as clientDefaultTokenRank } from "../../src/registry/client.js";
 import {
   defaultStockTokenCount,
   defaultStockTokenRankSchema,
@@ -18,11 +18,11 @@ import {
 
 describe("default Stock Token manifest", () => {
   it("provides the same manifest lookup to server and client consumers", () => {
-    expect(clientDefaultStockTokenRank).toBe(defaultStockTokenRank);
+    expect(clientDefaultTokenRank).toBe(defaultTokenRank);
     for (const [rank, entry] of defaultStockTokenManifest.assets.entries()) {
-      expect(clientDefaultStockTokenRank(entry.contractAddress)).toBe(rank);
+      expect(clientDefaultTokenRank(entry.contractAddress, defaultStockTokenManifest.chainId)).toBe(rank);
     }
-    expect(clientDefaultStockTokenRank(`0x${"ff".repeat(20)}`)).toBeUndefined();
+    expect(clientDefaultTokenRank(`0x${"ff".repeat(20)}`, defaultStockTokenManifest.chainId)).toBeUndefined();
   });
   it("admits exactly the canonical count and retains independent identity uniqueness", () => {
     const assets = defaultStockTokenManifest.assets.map((asset) => ({ ...asset }));

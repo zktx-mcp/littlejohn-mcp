@@ -1,5 +1,7 @@
-import { presentationCopy as copy, statusCopy, visibilityText, networkText, failureText, deliveryUnknownText } from "./presentation-copy.js";
-import { tokenReviewPresentation } from "./token-presentation.js";
+import {productChainId} from "../registry/client.js";
+import {parseEvmChainId} from "../evm/identities.js";
+import { presentationCopy as copy, statusCopy, networkText, failureText, deliveryUnknownText } from "./presentation-copy.js";
+import { selectionAccountFields, selectionTargetFields, selectionTokenFields, tokenReviewPresentation } from "./token-presentation.js";
 import { formatAmount } from "../evm/amounts.js";
 import {blockSelectorSchema, type BlockSelector} from "../evm/primitives.js";
 import {canonicalJsonStringify, captureCanonicalJson, getCapabilityDefinitionSnapshot, parseCapabilityInput, parseCapabilitySuccess, type ApplicationFailure} from "../core/index.js";
@@ -14,6 +16,7 @@ import {
   type TokenCatalogOperation,
   type TokenSelection,
   type TokenSelectionDetail,
+  type TokenSelectionListResult,
   type TokenSelectionReview,
 } from "../token-catalog/client.js";
 import {
@@ -36,7 +39,6 @@ import {
   type InterfaceInvocationResult,
 } from "./http-client.js";
 import {
-  chainStatusInterface,
   tokenCatalogInterfaceBindings,
   tokenLocalReadIdentities,
   tokenInspectInterface,
@@ -45,7 +47,7 @@ import { contractAnalysisHumanLines } from "./cli-contract-analysis.js";
 import { runAtomicCliDecision } from "./cli-operation.js";
 import { operationInterfaceBindings } from "./operation-bindings.js";
 
-export type TokenCliCommand =
+export type TokenCliCommand = (
   | Readonly<{ kind: "inspect"; address: EvmAddress; block: BlockSelector; json: boolean }>
   | Readonly<{ kind: "get"; account: AddressTarget; address: EvmAddress; json: boolean }>
   | Readonly<{ kind: "list"; account: AddressTarget; limit?: number; cursor?: EvmAddress; json: boolean }>
@@ -57,7 +59,7 @@ export type TokenCliCommand =
       expectedRevision: TokenSelection["revision"];
       json: false;
     }>
-  | Readonly<{ kind: "operation"; operationId: TokenCatalogOperation["operationId"]; json: boolean }>;
+  | Readonly<{ kind: "operation"; operationId: TokenCatalogOperation["operationId"]; json: boolean }>) & { readonly chainId?: EvmChainId };
 
 export interface TokenCliOutputPort {
   readonly inputIsTTY: boolean;
@@ -171,23 +173,28 @@ const accountTarget = (parsed: ParsedTokens): AddressTarget => {
     : Object.freeze({ kind: "address", address: address(explicit) });
 };
 
+const tokenChainFlag = (parsed: ParsedTokens): {chainId?: EvmChainId} => parsed.values.has("--chain")
+  ? {chainId: parseEvmChainId(parsed.values.get("--chain"))} : {};
+
 export const parseTokenCliCommand = (argumentsInput: readonly string[]): TokenCliCommand => {
   const [domain, command, ...tokens] = argumentsInput;
   if (domain !== "token" || command === undefined) return invalidInput();
   if (command === tokenInspectInterface.cli.command) {
-    const parsed = parseTokens(tokens, new Set(["--block"]), new Set(), true);
+    const parsed = parseTokens(tokens, new Set(["--block", "--chain"]), new Set(), true);
     if (!parsed.values.has("--block")) return invalidInput();
     return Object.freeze({
       kind: "inspect",
+      ...tokenChainFlag(parsed),
       address: address(position(parsed)),
       block: block(parsed.values.get("--block")),
       json: parsed.json,
     });
   }
   if (command === tokenCatalogInterfaceBindings.selection.cli.command) {
-    const parsed = parseTokens(tokens, new Set(["--address"]), new Set(["--active"]), true);
+    const parsed = parseTokens(tokens, new Set(["--address", "--chain"]), new Set(["--active"]), true);
     return Object.freeze({
       kind: "get",
+      ...tokenChainFlag(parsed),
       account: accountTarget(parsed),
       address: address(position(parsed)),
       json: parsed.json,
@@ -196,7 +203,7 @@ export const parseTokenCliCommand = (argumentsInput: readonly string[]): TokenCl
   if (command === tokenCatalogInterfaceBindings.selections.cli.command) {
     const parsed = parseTokens(
       tokens,
-      new Set(["--address", "--limit", "--cursor"]),
+      new Set(["--address", "--limit", "--cursor", "--chain"]),
       new Set(["--active"]),
       true,
     );
@@ -205,6 +212,7 @@ export const parseTokenCliCommand = (argumentsInput: readonly string[]): TokenCl
     const cursorValue = parsed.values.get("--cursor");
     return Object.freeze({
       kind: "list",
+      ...tokenChainFlag(parsed),
       account: accountTarget(parsed),
       ...(limit === undefined ? {} : { limit }),
       ...(cursorValue === undefined ? {} : { cursor: address(cursorValue) }),
@@ -212,9 +220,10 @@ export const parseTokenCliCommand = (argumentsInput: readonly string[]): TokenCl
     });
   }
   if (command === operationInterfaceBindings.tokenAdd.cli?.command) {
-    const parsed = parseTokens(tokens, new Set(["--address"]), new Set(["--active"]));
+    const parsed = parseTokens(tokens, new Set(["--address", "--chain"]), new Set(["--active"]));
     return Object.freeze({
       kind: "add",
+      ...tokenChainFlag(parsed),
       account: accountTarget(parsed),
       address: address(position(parsed)),
       json: false,
@@ -223,11 +232,12 @@ export const parseTokenCliCommand = (argumentsInput: readonly string[]): TokenCl
   if (command === operationInterfaceBindings.tokenRemove.cli?.command) {
     const parsed = parseTokens(
       tokens,
-      new Set(["--address", "--revision"]),
+      new Set(["--address", "--revision", "--chain"]),
       new Set(["--active"]),
     );
     return Object.freeze({
       kind: "remove",
+      ...tokenChainFlag(parsed),
       account: accountTarget(parsed),
       address: address(position(parsed)),
       expectedRevision: revision(parsed.values.get("--revision")),
@@ -287,22 +297,6 @@ const invokeLocal = async <Input, Success>(
     : result;
 };
 
-const configuredChainId = async (
-  runtime: RuntimeDispatchPort,
-  signal: AbortSignal,
-): Promise<EvmChainId | ApplicationFailure> => {
-  if (chainStatusInterface.http.method !== "GET") return createInterfaceFailure("internal_error");
-  const result = constrainInterfaceFailure(await dispatchCanonical(runtime, {
-    requestClass: "public_read",
-    method: "GET",
-    path: chainStatusInterface.http.path,
-    signal,
-  }, 200, chainStatusInterface.responseAuthority), getCapabilityDefinitionSnapshot(chainStatusInterface.definition).failureCodes);
-  if (!result.ok) return result.failure;
-  try { return parseCapabilitySuccess(chainStatusInterface.definition, {}, result.value).data.chainId; }
-  catch { return createInterfaceFailure("internal_error"); }
-};
-
 const asset = (chainId: EvmChainId, tokenAddress: EvmAddress) => Object.freeze({
   kind: "erc20" as const,
   chainId,
@@ -348,14 +342,14 @@ const inspectionHuman = (inspection: HistoricalInspection): string => {
   ].join("\n");
 };
 
-const selectionHuman = (selection: TokenSelection): string => [
-  `${copy.label.account}: ${selection.account.address}`, `${copy.label.token}: ${selection.asset.address}`,
-  `${copy.label.network}: ${networkText(selection.asset.chainId)}`, `${copy.title.tokenVisibility}: ${visibilityText(selection.included)}`,
-].join("\n");
+const fieldsText = (fields: readonly (readonly [string, string])[]): string =>
+  fields.map(([label, value]) => `${label}: ${value}`).join("\n");
+const selectionHuman = (selection: TokenSelection): string =>
+  fieldsText(selectionTargetFields(selection.account, selection.asset, selection.included));
 const reviewAction = (review: TokenSelectionReview): string => review.kind === "add" ? copy.action.showToken : copy.action.hideToken;
 const tokenReviewHuman = (review: TokenSelectionReview): string => {
   const view = tokenReviewPresentation(review);
-  return [reviewAction(review), `${copy.label.network}: ${networkText(review.target.asset.chainId)}`,
+  return [reviewAction(review),
     ...view.targetFields.map(([label, value]) => `${label}: ${value}`), view.effect,
     ...view.metadataLimitations, ...view.metadataFields.map(([label, value]) => `${label}: ${value}`),
     ...(view.classificationLimitation === null ? [] : [view.classificationLimitation]), ...view.warnings,
@@ -367,17 +361,8 @@ const operationHuman = (operation: TokenCatalogOperation): string => [
   selectionHuman(operation.result.selection.selection), `${copy.label.completedAt}: ${operation.completedAt}`,
 ].join("\n");
 
-const reviewInput = async (
-  runtime: RuntimeDispatchPort,
-  command: Extract<TokenCliCommand, { kind: "add" | "remove" }>,
-  signal: AbortSignal,
-): Promise<
-  ReturnType<typeof tokenCatalogApplicationContracts.selectionChangeReview.parseInput> |
-  ApplicationFailure
-> => {
-  const chainId = await configuredChainId(runtime, signal);
-  if (typeof chainId !== "string") return chainId;
-  const tokenAsset = asset(chainId, command.address);
+const reviewInput = (command: Extract<TokenCliCommand, { kind: "add" | "remove" }>) => {
+  const tokenAsset = asset(command.chainId ?? productChainId, command.address);
   return tokenCatalogApplicationContracts.selectionChangeReview.parseInput(command.kind === "add"
     ? { kind: "add", account: command.account, asset: tokenAsset }
     : {
@@ -389,13 +374,11 @@ const reviewInput = async (
 };
 
 const runInteractiveChange = async (
-  runtime: RuntimeDispatchPort,
   client: LocalOperationClient,
   command: Extract<TokenCliCommand, { kind: "add" | "remove" }>,
   output: TokenCliOutputPort,
 ): Promise<number> => {
-  const prepared = await reviewInput(runtime, command, output.interruptSignal);
-  if ("ok" in prepared) return reportFailure(output, prepared, false);
+  const prepared = reviewInput(command);
   if (output.interruptSignal.aborted) {
     return reportFailure(output, createInterfaceFailure("request_aborted"), false);
   }
@@ -433,7 +416,7 @@ export const runTokenCliCommand = async (
       return reportFailure(output, createTokenCatalogFailure("interactive_terminal_required"), false);
     }
     if (command.kind === "add" || command.kind === "remove") {
-      return await runInteractiveChange(runtime, client, command, output);
+      return await runInteractiveChange(client, command, output);
     }
     if (command.kind === "operation") {
       const input = tokenCatalogApplicationContracts.operation.parseInput({
@@ -451,8 +434,8 @@ export const runTokenCliCommand = async (
       return 0;
     }
     if (command.kind === "list") {
-      const contract = tokenCatalogApplicationContracts.selections;
       const input = {
+        ...(command.chainId && {chainId: command.chainId}),
         account: command.account,
         ...(command.limit === undefined ? {} : { limit: command.limit }),
         ...(command.cursor === undefined ? {} : { cursor: command.cursor }),
@@ -466,22 +449,16 @@ export const runTokenCliCommand = async (
       if (!result.ok) return reportFailure(output, result.failure, command.json);
       if (command.json) canonical(output, result.value);
       else {
-        const page = result.value as unknown as {
-          account: TokenSelection["account"];
-          selections: TokenSelection[];
-          nextCursor: string | null;
-        };
-        output.writeOutput(page.selections.length === 0
-          ? `${copy.label.account}: ${page.account.address}\n${copy.scope.empty}\n`
-          : `${page.selections.map(selectionHuman).join("\n\n")}${
-              page.nextCursor === null ? "" : `\n\nNext cursor: ${page.nextCursor}`
-            }\n`);
+        const page = result.value as unknown as TokenSelectionListResult;
+        const lines = [fieldsText(selectionAccountFields(page.account)),
+          ...page.selections.map(selection => fieldsText(selectionTokenFields(selection.asset, selection.included)))];
+        if (page.selections.length === 0) lines.push(copy.scope.empty);
+        if (page.nextCursor !== null) lines.push(`Next cursor: ${page.nextCursor}`);
+        output.writeOutput(`${lines.join("\n\n")}\n`);
       }
       return 0;
     }
-    const chainId = await configuredChainId(runtime, output.interruptSignal);
-    if (typeof chainId !== "string") return reportFailure(output, chainId, command.json);
-    const tokenAsset = asset(chainId, command.address);
+    const tokenAsset = asset(command.chainId ?? productChainId, command.address);
     if (command.kind === "inspect") {
       const input = parseCapabilityInput(
         tokenInspectInterface.definition,

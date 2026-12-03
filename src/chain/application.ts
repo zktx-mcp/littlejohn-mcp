@@ -44,10 +44,8 @@ const internalReadAvailability = Object.freeze({
 export type ChainRpcRequesterFactory = (url: string) => RpcRequester;
 export type ChainErc20CallEncoderFactory = () => Promise<Erc20CallEncoder>;
 
-export interface ChainOwnerApplication extends HttpOwnerApplication {
-  readonly supportManifest: RuntimeSupportManifest;
+export interface ChainNetworkPorts {
   readonly addressTargets: AddressTargetResolverPort;
-  readonly invocations: ChainInvocationPort;
   readonly chainReads: ChainReadCapabilityPort;
   readonly tokenInspection: TokenCatalogInspectionPort;
   readonly tokenAdditionReads: TokenAdditionChainReadPort;
@@ -56,6 +54,11 @@ export interface ChainOwnerApplication extends HttpOwnerApplication {
   readonly currentBlockReads: ReturnType<typeof createCurrentBlockReadPort>;
   readonly protocolReads: PinnedEvmReadPort;
   readonly transactions: TransactionChainReadPort;
+}
+export interface ChainOwnerApplication extends HttpOwnerApplication, ChainNetworkPorts {
+  readonly additionalNetworks?: ReadonlyMap<string, ChainNetworkPorts>;
+  readonly supportManifest: RuntimeSupportManifest;
+  readonly invocations: ChainInvocationPort;
 }
 
 export type ChainOwnerApplicationFactory<ActiveWallet extends object> = (
@@ -80,12 +83,6 @@ export const createChainOwnerApplicationFactory = (
     throw new TypeError("Chain application factories are invalid.");
   }
   return async (context): Promise<ChainOwnerApplication> => {
-    const rpc = createRequester(
-      readConfiguredRpcEndpoint(context.chain.configuration.endpoint).exactUri,
-    );
-    if (typeof rpc !== "object" || rpc === null || typeof rpc.request !== "function") {
-      throw new TypeError("Chain RPC requester is invalid.");
-    }
     const encoder = await createEncoder();
     if (
       typeof encoder !== "object" ||
@@ -99,78 +96,82 @@ export const createChainOwnerApplicationFactory = (
       throw new TypeError("ERC-20 call encoder is invalid.");
     }
     const lifecycle = createChainInvocationLifecycle(context.signal);
-    let service: ReturnType<typeof createChainReadService>;
-    let addressTargets: AddressTargetResolverPort;
-    let officialAssetReads: ReturnType<typeof createOfficialAssetChainReadPort>;
-    let tokenInspection: ReturnType<typeof createTokenInspectionService>;
-    let accountAssetReads: ReturnType<typeof createAccountAssetChainReadPort>;
-    let currentBlockReads: ReturnType<typeof createCurrentBlockReadPort>;
-    let protocolReads: PinnedEvmReadPort;
-    let transactions: TransactionChainReadPort;
-    try {
-      addressTargets = createAddressTargetResolver({
-        chainId: context.chain.configuration.chain.chainId,
+    const createNetwork = (chain: ChainOwnerApplicationContext<ActiveWalletReadPort>["chain"]) => {
+      const networkContext = { ...context, chain };
+      const rpc = createRequester(
+        readConfiguredRpcEndpoint(chain.configuration.endpoint).exactUri,
+      );
+      if (typeof rpc !== "object" || rpc === null || typeof rpc.request !== "function") {
+        throw new TypeError("Chain RPC requester is invalid.");
+      }
+      const addressTargets = createAddressTargetResolver({
+        chainId: chain.configuration.chain.chainId,
         activeWallet: context.activeWallet,
       });
-      service = createChainReadService({
-        context,
+      const service = createChainReadService({
+        context: networkContext,
         rpc,
         encoder,
         lifecycle,
         addressTargets,
       });
-      officialAssetReads = createOfficialAssetChainReadPort({
+      const officialAssetReads = createOfficialAssetChainReadPort({
         rpc,
-        chainId: context.chain.configuration.chain.chainId,
+        chainId: chain.configuration.chain.chainId,
         lifecycle,
       });
-      tokenInspection = createTokenInspectionService({
-        context,
+      const tokenInspection = createTokenInspectionService({
+        context: networkContext,
         rpc,
         encoder,
         lifecycle,
         officialAssetReads,
       });
-      accountAssetReads = createAccountAssetChainReadPort({
+      const accountAssetReads = createAccountAssetChainReadPort({
         rpc,
         encoder,
-        chainId: context.chain.configuration.chain.chainId,
+        chainId: chain.configuration.chain.chainId,
         lifecycle,
       });
-      currentBlockReads = createCurrentBlockReadPort({
+      const currentBlockReads = createCurrentBlockReadPort({
         rpc,
-        chainId: context.chain.configuration.chain.chainId,
+        chainId: chain.configuration.chain.chainId,
         lifecycle,
       });
-      protocolReads = createPinnedEvmReadPort({
+      const protocolReads = createPinnedEvmReadPort({
         rpc,
-        chainId: context.chain.configuration.chain.chainId,
+        chainId: chain.configuration.chain.chainId,
         lifecycle,
         erc20Encoder: encoder,
-        contractSourceVerification: context.chain.contractSourceVerification,
-        observationAuthority: context.chain.sourceAuthority.observationAuthority,
+        contractSourceVerification: chain.contractSourceVerification,
+        observationAuthority: chain.sourceAuthority.observationAuthority,
       });
-      transactions = createTransactionChainReadPort({ rpc, lifecycle, chainId: context.chain.configuration.chain.chainId,
-        observationAuthority: context.chain.sourceAuthority.observationAuthority });
+      const transactions = createTransactionChainReadPort({ rpc, lifecycle, chainId: chain.configuration.chain.chainId,
+        observationAuthority: chain.sourceAuthority.observationAuthority });
+      return Object.freeze({
+        addressTargets, chainReads: service.chainReads, tokenInspection: tokenInspection.binding,
+        tokenAdditionReads: tokenInspection.additionReads, officialAssetReads, accountAssetReads,
+        currentBlockReads, protocolReads, transactions,
+      });
+    };
+    try {
+      const primary = createNetwork(context.chain);
+      const additionalNetworks = new Map<string, ChainNetworkPorts>();
+      for (const chain of context.additionalChains ?? []) {
+        const network = createNetwork(chain);
+        additionalNetworks.set(chain.configuration.chain.chainId, network);
+      }
+      return Object.freeze({
+        ...primary,
+        routes: context.routes, supportManifest: extendChainSupportManifest(context.supportManifest),
+        invocations: Object.freeze({run: lifecycle.run}),
+        ...(additionalNetworks.size > 0 && {additionalNetworks}),
+        close: () => lifecycle.close(),
+      });
     } catch (error) {
       await lifecycle.close();
       throw error;
     }
-    return Object.freeze({
-      routes: context.routes,
-      supportManifest: extendChainSupportManifest(context.supportManifest),
-      addressTargets,
-      invocations: Object.freeze({ run: lifecycle.run }),
-      chainReads: service.chainReads,
-      tokenInspection: tokenInspection.binding,
-      tokenAdditionReads: tokenInspection.additionReads,
-      officialAssetReads,
-      accountAssetReads,
-      currentBlockReads,
-      protocolReads,
-      transactions,
-      close: () => lifecycle.close(),
-    });
   };
 };
 

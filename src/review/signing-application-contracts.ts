@@ -1,3 +1,4 @@
+import { productChainId } from "../registry/client.js";
 import { z, type ZodType } from "zod";
 import {
   capabilityIdSchema, defineApplicationContract, jsonObject, operationIdSchema,
@@ -27,7 +28,7 @@ const cancellation = jsonObject({ operationId: operationIdSchema, status: z.enum
 export const signingGetResultSchema = jsonObject({ operationId: operationIdSchema, review: signingReviewSchema.nullable() }).strict();
 export const signingApplicationContracts = Object.freeze({
   start: define("signing.start_review", signingCommandSchema, signingReviewSchema, (input, review) => {
-    if ((input.account.kind === "address" && input.account.address !== review.account.address) ||
+    if (review.account.chainId !== (input.chainId ?? productChainId) || (input.account.kind === "address" && input.account.address !== review.account.address) ||
         canonicalJsonStringify(captureCanonicalJson(input.payload)) !== canonicalJsonStringify(captureCanonicalJson(review.payload))) {
       throw new TypeError("Signing Review differs from its command.");
     }

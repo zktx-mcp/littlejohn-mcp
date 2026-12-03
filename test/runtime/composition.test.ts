@@ -93,6 +93,7 @@ const testTokenCatalog: TokenCatalogApplicationPort = Object.freeze({
   discardPreparedReview: () => unavailableOperation(),
   review: async () => internalFailure,
   decide: async () => internalFailure,
+  readStoredOperation: () => {throw new TokenCatalogOperationError("token_operation_not_found");},
   getOperation: () => internalFailure,
 });
 
@@ -119,6 +120,7 @@ const testTokenCatalogManagement = Object.freeze({
   review: testTokenCatalog.review,
   decide: testTokenCatalog.decide,
   getOperation: testTokenCatalog.getOperation,
+  readStoredOperation: testTokenCatalog.readStoredOperation,
 }) satisfies TokenCatalogManagementApplicationPort;
 
 const testTokenInspection = () => bindForHarness(
@@ -186,6 +188,7 @@ const createTestReviewStage = <ActiveWallet extends object>(close: () => void = 
   exchange: { prepareConfirm: async () => unavailableOperation(), start: async () => unavailableOperation(), get: unavailableOperation, cancel: unavailableOperation, confirm: async () => unavailableOperation() },
   signing: { prepareConfirm: async () => unavailableOperation(), start: async () => unavailableOperation(), get: unavailableOperation, cancel: unavailableOperation, confirm: async () => unavailableOperation() },
   activity: { get: unavailableOperation, list: unavailableOperation, inspect: async () => unavailableOperation() },
+  admitReviewDiscard: unavailableOperation,
   presentations: { readPresentation: unavailableOperation },
   close: async () => { close(); },
 });
@@ -317,6 +320,7 @@ const testWalletOperations = (): TestWalletOperations => Object.freeze({
   decide: async () => unavailableOperation(),
   get: async () => unavailableOperation(),
   cancel: async () => unavailableOperation(),
+  readStoredOperation: () => unavailableOperation(),
   getPresentation: async () => unavailableOperation(),
 });
 
@@ -589,7 +593,7 @@ interfaces: (
         expect(Reflect.ownKeys(catalog.tokenCatalogQueries).sort())
           .toEqual(["getSelection", "listSelections"]);
         expect(Reflect.ownKeys(catalog.tokenCatalogManagement).sort())
-          .toEqual(["decide", "discardPreparedReview", "getOperation", "getReviewSource", "prepareReview", "review"]);
+          .toEqual(["decide", "discardPreparedReview", "getOperation", "getReviewSource", "prepareReview", "readStoredOperation", "review"]);
         expect(operations).toBe(walletOperations);
         expect(operations.readOperation()).toBe("test-operation");
         expect(Reflect.ownKeys(accountAssets.accountAssets).sort())

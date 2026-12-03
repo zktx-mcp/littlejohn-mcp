@@ -332,6 +332,7 @@ describe("shared chain read processes", () => {
       lifecycle,
     });
     const member = officialAssetSourceMemberSchema.parse({
+      status: "active",
       assetUid: parseHash32(`0x${"12".repeat(32)}`),
       contractAddress: `0x${"34".repeat(20)}`,
     });
@@ -364,10 +365,12 @@ describe("shared chain read processes", () => {
     const firstRelease = new Promise<void>((resolve) => { releaseFirst = resolve; });
     const members = [
       officialAssetSourceMemberSchema.parse({
+        status: "active",
         assetUid: parseHash32(`0x${"21".repeat(32)}`),
         contractAddress: `0x${"31".repeat(20)}`,
       }),
       officialAssetSourceMemberSchema.parse({
+        status: "active",
         assetUid: parseHash32(`0x${"22".repeat(32)}`),
         contractAddress: `0x${"32".repeat(20)}`,
       }),
@@ -426,6 +429,7 @@ describe("shared chain read processes", () => {
       : { number: "0x2c", hash: blockHash, timestamp: "0x687787a4" });
     const members = Array.from({ length: 6 }, (_, index) =>
       officialAssetSourceMemberSchema.parse({
+        status: "active",
         assetUid: parseHash32(`0x${(index + 1).toString(16).padStart(64, "0")}`),
         contractAddress: `0x${(index + 1).toString(16).padStart(40, "0")}`,
       }));

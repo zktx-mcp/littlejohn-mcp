@@ -19,7 +19,7 @@ import { dispatchCanonical, type RuntimeDispatchPort } from "./http-client.js";
 import { LocalOperationClient } from "./operation-client.js";
 import { readCliDecision, type CliDecisionPort } from "./cli-operation.js";
 import { deliveryUnknownCliExitCode } from "./delivery-exit.js";
-import { exchangeReviewSections, transactionRecordSections, transactionSectionsText, walletOutcomeText } from "./exchange-presentation.js";
+import { exchangeReviewSections, transactionLookupSections, transactionListSections, transactionSectionsText, walletOutcomeText } from "./exchange-presentation.js";
 
 export type ExchangeCliCommand =
   | { kind: "start"; input: ExchangeCommand; json: false }
@@ -65,7 +65,7 @@ export const parseExchangeCliCommand = (args: readonly string[]): ExchangeCliCom
     };
     result = { kind: "start", input: exchangeCommandSchema.parse(input), json: false };
   } else if (domain === "activity" && (command === "get" || command === "inspect" || command === "list")) {
-    const account = evmAccountIdentitySchema.parse({ chainId: productChainId, address: parseEvmAddressInput(take("--address")) });
+    const account = evmAccountIdentitySchema.parse({ chainId: take("--chain") ?? productChainId, address: parseEvmAddressInput(take("--address")) });
     if (command === "list") {
       const after = take("--after");
       result = { kind: "list", input: receiptApplicationContracts.list.parseInput({ account, cursor: after === undefined ? null : { account, after } }), json };
@@ -89,7 +89,7 @@ export const runExchangeCliCommand = async (runtime: RuntimeDispatchPort, client
       body: captureCanonicalJson(input), signal: output.interruptSignal }, 200,
       { applicationErrors: receiptActivityErrorRegistry, interfaceMappings: receiptActivityInterfaceErrorMappings });
     if (!stored.ok) { output.writeError(`Stored result unavailable: ${stored.failure.error.message}\n`); return; }
-    output.writeOutput(`${transactionSectionsText(transactionRecordSections(receiptApplicationContracts.get.parsePublicSuccess(input, stored.value)))}\n`);
+    output.writeOutput(`${transactionSectionsText(transactionLookupSections(receiptApplicationContracts.get.parsePublicSuccess(input, stored.value), input))}\n`);
   };
   if (command.kind === "start") {
     if (!output.inputIsTTY || !output.outputIsTTY) return showFailure(createApplicationFailure(exchangeErrorRegistry, "interactive_terminal_required"));
@@ -163,7 +163,7 @@ export const runExchangeCliCommand = async (runtime: RuntimeDispatchPort, client
   if (!result.ok) return showFailure(result.failure);
   if (command.kind === "list") {
     const value = receiptApplicationContracts.list.parsePublicSuccess(command.input, result.value);
-    print(value, value.records.length === 0 ? "No recorded transactions for this account." : value.records.map((entry) => transactionSectionsText(transactionRecordSections(entry))).join("\n\n") + (value.nextCursor === null ? "" : `\nContinue with --after ${value.nextCursor.after}.`));
-  } else print(result.value, transactionSectionsText(transactionRecordSections(receiptApplicationContracts.get.parsePublicSuccess(command.input, result.value))));
+    print(value, transactionSectionsText(transactionListSections(value)) + (value.nextCursor === null ? "" : `\nContinue with --after ${value.nextCursor.after}.`));
+  } else print(result.value, transactionSectionsText(transactionLookupSections(receiptApplicationContracts.get.parsePublicSuccess(command.input, result.value), command.input)));
   return 0;
 };

@@ -1,3 +1,4 @@
+import {exactDataText} from "../../src/interfaces/presentation-copy.js";
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { createSigningCodec } from "../../src/chain/evm-standard.js";
@@ -34,6 +35,18 @@ const codec = createSigningCodec();
 const productMail = () => ({ ...structuredClone(mail), domain: { ...mail.domain, chainId: "4663" } });
 
 describe("signing meaning and private result contract", () => {
+  it("shows invisible formatting characters distinctly without altering the original payload", () => {
+    const value = "a\u200bb\u200fc";
+    expect(exactDataText(value)).toBe('"a\\u200bb\\u200fc"');
+    expect(JSON.parse(exactDataText(value))).toBe(value);
+  });
+  it("rejects an invalid typed address checksum during input admission", () => {
+    const addr = "0xbBbBBBBbbBBBbbbBbbBbbbbBBbBbbbbBbBbbBBbB";
+    const payload = {kind: "typed_data", types: {EIP712Domain: [], Recipient: [{name: "wallet", type: "address"}]},
+      primaryType: "Recipient", domain: {}, message: {wallet: addr}};
+    expect(admitSigningPayload(payload)).toEqual(payload);
+    expect(signingPayloadSchema.safeParse({...payload, message: {wallet: "0xB" + addr.slice(3)}}).success).toBe(false);
+  });
   it("rejects unsafe record keys before a parser can silently remove them", () => {
     const data = { kind: "typed_data", types: { EIP712Domain: [], Test: [{ name: "constructor", type: "string" }] },
       primaryType: "Test", domain: {}, message: { constructor: "__proto__" } };
@@ -57,7 +70,8 @@ describe("signing meaning and private result contract", () => {
     expect(await verifyDataSignature(codec, { ...account, address: `0x${"11".repeat(20)}` as typeof account.address }, mailHash, mailSignature)).toBe("verification_failed");
     expect(await verifyDataSignature(codec, account, mailHash, `0x${"00".repeat(64)}1b`)).toBe("verification_failed");
     expect(await verifyDataSignature(codec, account, mailHash, mailSignature.slice(0, -2))).toBe("unsupported_signature");
-    expect(signingPayloadSchema.safeParse(mail).success).toBe(false);
+    expect(signingApplicationContracts.start.parseInput({chainId: "eip155:1", account: {kind: "active_wallet"}, payload: mail}).payload).toEqual(mail);
+    expect(() => signingApplicationContracts.start.parseInput({chainId: "eip155:4663", account: {kind: "active_wallet"}, payload: mail})).toThrow();
     expect(signingPayloadSchema.safeParse(productMail()).success).toBe(true);
   });
 

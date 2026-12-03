@@ -13,7 +13,8 @@ import { receiptActivityErrorRegistry, ReceiptActivityError } from "./errors.js"
 import { uniswapV4ContractAddresses } from "../protocols/uniswap-v4/client.js";
 import { createUniswapV4EventDecoder } from "../protocols/uniswap-v4/events.js";
 import type { UniswapV4ExpectedEffect } from "../protocols/uniswap-v4/effects.js";
-import { nativeAssetUnitDefinition } from "../registry/native-asset.js";
+import { productChainId } from "../registry/client.js";
+import { nativeAssetUnitFor } from "../registry/native-asset.js";
 import { receiptInspectionCapability, receiptInspectionEvidence, admitReceiptInspection, type ReceiptInspectionSuccess } from "./contracts.js";
 import { receiptInspectionDataSchema, receiptQuantityClaim, receiptUnitsClaim, type RawReceiptFacts, type ReceiptInspectionInput, type ReceiptUnitValue } from "./data.js";
 import type { EvmAbiCodec } from "../chain/index.js";
@@ -27,7 +28,7 @@ export interface ReceiptInspectionDependencies {
     readonly chainInvocations: ChainInvocationPort;
     readonly reads: PinnedEvmReadPort;
     readonly transactions: TransactionChainReadPort;
-    readonly evm: UniswapV4Evm;
+    readonly evm?: UniswapV4Evm;
   };
   readonly nativeUnitAuthority: ObservationAuthority;
   readonly codec: EvmAbiCodec;
@@ -41,7 +42,7 @@ const factsFromReceipt = (dependencies: ReceiptInspectionDependencies, input: Re
   try {
     const request = dynamicFeeRequestFromTransaction(transaction);
     actualRequestCommitment = dynamicFeeRequestCommitment(request);
-    conditions = dependencies.chain.evm.decodeCall(request, transaction.from);
+    if (transaction.chainScope === productChainId) conditions = dependencies.chain.evm?.decodeCall(request, transaction.from) ?? null;
   } catch { /* Unsupported envelopes or calls retain execution without verification. */ }
   const requestComparison = input.reference === null ? "unavailable" : actualRequestCommitment === input.reference.walletRequestCommitment ? "matched" : "mismatched";
   const deltas = new Map<EvmAddress, bigint>();
@@ -58,13 +59,14 @@ const factsFromReceipt = (dependencies: ReceiptInspectionDependencies, input: Re
       amount: { asset: { kind: "erc20" as const, chainId: transaction.chainScope, address: token }, raw: parseUnsignedDecimal((delta < 0n ? -delta : delta).toString()) } }));
   const decoder = createUniswapV4EventDecoder(dependencies.codec);
   const events: RawReceiptFacts["events"][number][] = [];
-  let eventCoverage: "complete" | "unavailable" = "complete";
+  let eventCoverage: "complete" | "unavailable" = transaction.chainScope === productChainId ? "complete" : "unavailable";
   for (const log of receipt.logs) {
     const event = log.decodedEvent;
     if (event.kind === "erc20_approval" && event.owner === transaction.from) events.push({
       kind: "erc20_approval", owner: event.owner, spender: event.spender,
       amount: { asset: { kind: "erc20", chainId: transaction.chainScope, address: event.token }, raw: event.amountRaw },
     });
+    if (transaction.chainScope !== productChainId) continue;
     try {
       const swap = decoder.swap(log);
       if (swap !== null) events.push({ kind: "swap", ...swap });
@@ -108,6 +110,7 @@ const readDetails = async (dependencies: ReceiptInspectionDependencies, value: N
       if (result.status !== "observed") throw new TypeError("Receipt post-state is unavailable.");
       return result.value;
     };
+    if (!chain.evm) throw new ReceiptActivityError("source_inconsistent");
     try {
       const balance = decodeAbiUint256Result(await call(token, encoder.balanceOf(value.transaction.from)));
       const allowance = decodeAbiUint256Result(await call(token, chain.evm.erc20Allowance(value.transaction.from)));
@@ -135,6 +138,8 @@ const publishFacts = (dependencies: ReceiptInspectionDependencies, detail: Detai
     return observations.record(bound.slot, { source, claims: [{ role: bound.roles.value, value, ...(anchored ? { chainAnchor: raw.block } : {}) }] });
   };
   const quantityId = record(evidence.quantity, dependencies.chain.transactions.observationAuthority, receiptQuantityClaim(raw), true);
+  const nativeAssetUnitDefinition = nativeAssetUnitFor(raw.block.chainId);
+  if (!nativeAssetUnitDefinition) throw new ReceiptActivityError("source_inconsistent");
   const nativeId = record(evidence.native, dependencies.nativeUnitAuthority, captureCanonicalJson(nativeAssetUnitDefinition), false);
   const usedTokens = new Set([...raw.movements.flatMap((entry) => entry.amount.asset.kind === "erc20" ? [entry.amount.asset.address] : []),
     ...raw.postState.flatMap((entry) => entry.status === "observed" ? [entry.token] : []),

@@ -62,7 +62,7 @@ export const exchangeCliIdentities = Object.freeze([
   { domain: "exchange", command: "replace-fees", argumentSyntax: "<transaction-hash> (--address <address> | --active) --max-fee <wei-per-gas> --priority-fee <wei-per-gas>" },
   { domain: "exchange", command: "get-review", argumentSyntax: "<operation-id> [--json]" },
   { domain: "exchange", command: "cancel-review", argumentSyntax: "<operation-id> [--json]" },
-  { domain: "activity", command: "get", argumentSyntax: "<transaction-hash> --address <address> [--json]" },
-  { domain: "activity", command: "inspect", argumentSyntax: "<transaction-hash> --address <address> [--json]" },
-  { domain: "activity", command: "list", argumentSyntax: "--address <address> [--after <transaction-hash>] [--json]" },
+  { domain: "activity", command: "get", argumentSyntax: "<transaction-hash> --address <address> [--chain <chain-id>] [--json]" },
+  { domain: "activity", command: "inspect", argumentSyntax: "<transaction-hash> --address <address> [--chain <chain-id>] [--json]" },
+  { domain: "activity", command: "list", argumentSyntax: "--address <address> [--after <transaction-hash>] [--chain <chain-id>] [--json]" },
 ] as const);

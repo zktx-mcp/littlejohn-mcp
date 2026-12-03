@@ -1,4 +1,5 @@
 import type { ApplicationContract, CapabilityId } from "../core/client.js";
+import {productChainIds} from "../registry/client.js";
 import { z, type ZodType } from "zod";
 import {applicationFailureSchemaFor, capabilityIdSchema, defineApplicationContract, hash32Schema, jsonObject} from "../core/client.js";
 import {evmAccountIdentitySchema, sameEvmAccountIdentity} from "../evm/identities.js";
@@ -6,14 +7,16 @@ import { receiptActivityErrorRegistry, receiptActivityFailureCodes } from "./err
 import { transactionLedgerRecordSchema } from "./contracts.js";
 import { receiptActivityLimits } from "./limits.js";
 
-export const activityCursorSchema = jsonObject({ account: evmAccountIdentitySchema, after: hash32Schema }).strict();
-const subject = jsonObject({ account: evmAccountIdentitySchema, transactionHash: hash32Schema }).strict();
-const listInput = jsonObject({ account: evmAccountIdentitySchema, cursor: activityCursorSchema.nullable() }).strict().superRefine((value, context) => {
+const activityAccountSchema = evmAccountIdentitySchema.refine(account => productChainIds.includes(account.chainId),
+  "Activity belongs to an unsupported chain.");
+export const activityCursorSchema = jsonObject({ account: activityAccountSchema, after: hash32Schema }).strict();
+const subject = jsonObject({ account: activityAccountSchema, transactionHash: hash32Schema }).strict();
+const listInput = jsonObject({ account: activityAccountSchema, cursor: activityCursorSchema.nullable() }).strict().superRefine((value, context) => {
   if (value.cursor !== null && !sameEvmAccountIdentity(value.account, value.cursor.account)) context.addIssue({ code: "custom", message: "Activity continuation belongs to another account." });
 });
-const listResult = jsonObject({ account: evmAccountIdentitySchema,
+const listResult = jsonObject({ account: activityAccountSchema,
   records: z.array(transactionLedgerRecordSchema).max(receiptActivityLimits.pageSize), nextCursor: activityCursorSchema.nullable() }).strict();
-export const receiptQueryAcknowledgementSchema = jsonObject({ account: evmAccountIdentitySchema, transactionHash: hash32Schema,
+export const receiptQueryAcknowledgementSchema = jsonObject({ account: activityAccountSchema, transactionHash: hash32Schema,
   status: z.enum(["observed", "unavailable"]), observation: z.enum(["not_found", "pending", "reorged", "included"]).nullable(),
   recorded: z.boolean(), failure: applicationFailureSchemaFor(receiptActivityErrorRegistry, receiptActivityFailureCodes).nullable(),
 }).strict().superRefine((value, context) => {

@@ -1,3 +1,4 @@
+import {productChainId} from "../registry/client.js";
 import { rpcReadFailureCodes, addressTargetReadFailureCodes } from "./read-failures.js";
 import {createEvmPrimitiveSchemaSet} from "../evm/primitives.js";
 import {z} from "zod";
@@ -17,7 +18,7 @@ import type {ObservationClaim} from "../core/client.js";
 import {jsonObject} from "../core/client.js";
 import {evmChainIdSchema, type EvmChainId} from "../evm/identities.js";
 import {keccak256FromHex} from "../evm/keccak256.js";
-import { canonicalFailureCodes, noInputSchema, requirement, claim, expectation, asJson, conclusionFromFact, observationReference } from "../core/client.js";
+import { canonicalFailureCodes, requirement, claim, expectation, asJson, conclusionFromFact, observationReference } from "../core/client.js";
 import {amountObservationReferences} from "../evm/read-evidence.js";
 
 const capabilityPrimitives = createEvmPrimitiveSchemaSet();
@@ -42,7 +43,7 @@ const {
   nativeGasRate: nativeGasRateSchema,
 } = capabilityAmounts;
 
-const chainStatusInputSchema = noInputSchema;
+const chainStatusInputSchema = jsonObject({ chainId: evmChainIdSchema.optional() }).strict();
 
 const chainStatusDataSchema = jsonObject({
   chainId: evmChainIdSchema,
@@ -50,6 +51,7 @@ const chainStatusDataSchema = jsonObject({
 }).strict();
 
 const addressInspectInputSchema = jsonObject({
+  chainId: evmChainIdSchema.optional(),
   target: addressTargetSchema,
   block: blockSelectorSchema,
 }).strict();
@@ -118,6 +120,7 @@ const receiptSchema = jsonObject({
   cumulativeGasUsed: gasUnitsSchema,
   gasUsed: gasUnitsSchema,
   effectiveGasPrice: nativeGasRateSchema,
+  totalNetworkFee: canonicalAmountSchema.nullable(),
   createdContract: z.discriminatedUnion("kind", [
     jsonObject({ kind: z.literal("none") }).strict(),
     jsonObject({ kind: z.literal("address"), address: evmAddressSchema }).strict(),
@@ -125,7 +128,7 @@ const receiptSchema = jsonObject({
   logs: z.array(transactionLogSchema).max(readCapabilityLimits.transactionReceiptLogs),
 }).strict();
 
-const transactionInspectInputSchema = jsonObject({ transactionHash: hash32Schema }).strict();
+const transactionInspectInputSchema = jsonObject({ transactionHash: hash32Schema, chainId: evmChainIdSchema.optional() }).strict();
 
 const transactionTypeSchema = z.string()
   .regex(
@@ -246,6 +249,9 @@ export const chainStatusCapability = defineEvmReadCapability<ChainStatusInput, C
   dataSchema: chainStatusDataSchema,
   failureCodes: rpcReadFailureCodes,
   evidence: chainStatusCapabilityEvidence,
+  validateRequest: (input, data) => {
+    if ((input.chainId ?? productChainId) !== data.chainId) throw new TypeError("Requested chain mismatch.");
+  },
   validateIntrinsicData: (data) => {
     if (data.latestBlock.chainId !== data.chainId) throw new TypeError("Chain status anchor mismatch.");
   },
@@ -375,6 +381,7 @@ export const addressInspectCapability = defineEvmReadCapability<AddressInspectIn
     }
   },
   validateRequest: (input, data) => {
+    if ((input.chainId ?? productChainId) !== data.block.chainId) throw new TypeError("Requested chain mismatch.");
     if (input.target.kind === "address" && input.target.address !== data.address) {
       throw new TypeError("Address target mismatch.");
     }
@@ -607,6 +614,13 @@ const validateTransactionIntrinsicData = (
   if (data.inclusion.status !== "included") return;
   const receipt = data.inclusion.receipt;
   assertNativeAmountIdentity(receipt.effectiveGasPrice.numerator, transactionNativeDecimalsExclusion, context);
+  const total = receipt.totalNetworkFee;
+  if (data.fee.kind === "unsupported" ? total !== null : total === null ||
+      total.raw !== (BigInt(receipt.gasUsed.raw) * BigInt(receipt.effectiveGasPrice.numerator.raw)).toString() ||
+      total.asset.chainId !== data.chainId || total.quantityObservationId !== receipt.gasUsed.observationId) {
+    throw new TypeError("Receipt total differs from the transaction fee evidence.");
+  }
+  if (total !== null) assertNativeAmountIdentity(total, transactionNativeDecimalsExclusion, context);
   for (let index = 1; index < receipt.logs.length; index += 1) {
     const previous = receipt.logs[index - 1];
     const current = receipt.logs[index];
@@ -849,6 +863,7 @@ export const transactionInspectCapability = defineEvmReadCapability<TransactionI
     }
   },
   validateRequest: (input, data) => {
+    if ((input.chainId ?? productChainId) !== data.chainId) throw new TypeError("Requested chain mismatch.");
     if (input.transactionHash !== data.transactionHash) throw new TypeError("Transaction target mismatch.");
   },
 });

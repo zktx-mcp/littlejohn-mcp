@@ -28,8 +28,12 @@ support values. `Current Support` is its deterministic public projection.
 
 ## Product Scope
 
-- Little John MCP is a local Robinhood Chain MCP and transaction review application.
-- Chain scope is Robinhood Chain only.
+- Little John MCP is a local EVM chain inspection and transaction review application.
+- Chain scope is Robinhood Chain and Ethereum Mainnet. Availability is specific to each capability, chain and deployment. A chain selection never grants Wallet authority.
+- Use the chain the user specifies for prices, charts and transactions. When
+  the user specifies no network, use Robinhood Chain. An asset name such as
+  ether (ETH) identifies the asset. If the requested result is unavailable on
+  the selected chain, report that fact and keep the request on that chain.
 - The current wallet transport contract is WalletConnect.
 - Users access one local runtime through MCP text and structured results,
   MCP App presentation and direct controls, or an interactive CLI.
@@ -73,7 +77,7 @@ support values. `Current Support` is its deterministic public projection.
 
 Little John MCP is responsible for:
 
-- identifying canonical Robinhood Chain assets and protocol deployments;
+- identifying assets and protocol deployments on their selected chain;
 - inspecting contracts, signatures, calldata, transactions, and receipts;
 - showing wallet assets, price evidence, asset changes, and activity;
 - building and independently verifying supported transaction requests locally;
@@ -96,7 +100,7 @@ transaction L3/L4 claim. Authority and verification meaning are owned by
 
 ## Address Inspection
 
-- A Robinhood Chain address may be selected explicitly or from one admitted
+- An address on the requested chain may be selected explicitly or from one admitted
   active Wallet session observation. Both forms identify the same canonical
   address target.
 - Explicit address inspection does not require a Wallet session. Active Wallet
@@ -111,6 +115,11 @@ transaction L3/L4 claim. Authority and verification meaning are owned by
 - Either result establishes no enduring EOA or contract classification,
   private-key possession, account ownership, current Wallet control, safety,
   execution readiness, or transaction authority.
+
+A person may show or hide a verified listed token at any provider status.
+Automatic defaults, new official Stock Token prices, charts and markets require
+active status. Display selection does not grant permission to trade. Existing
+asset balances, choices and stored results keep their original attribution.
 
 ## Default Stock Tokens
 
@@ -144,6 +153,8 @@ Canonical source: `defaultStockTokenManifest` for `eip155:4663`.
   Little John MCP's canonical chain ID for that network is `eip155:4663`.
   Source owner: Robinhood. Coverage: Published Robinhood Chain network identity and chain ID.
   Unsupported conclusions: Endpoint availability. Runtime availability. Safety.
+- Ethereum Mainnet: `L0 discovered` (`eip155:1`). [Ethereum chain identity](https://eips.ethereum.org/EIPS/eip-155#list-of-chain-ids).
+  Coverage: Ethereum Mainnet network identity and chain ID. Exclusions: Endpoint availability. Protocol deployment or transaction support.
 - Implemented protocol support: `uniswap_v2` (L0 discovered).
   Official identity source: [Uniswap](https://github.com/Uniswap/contracts/blob/f56eb0c6016361101d103ffd2754498c9893d107/deployments/4663.md) (`official_document`). Revision: `f56eb0c6016361101d103ffd2754498c9893d107`.
   Coverage: `robinhood_chain_uniswap_v2_factory_and_pair_init_code_hash_at_source_revision`.

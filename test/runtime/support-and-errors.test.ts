@@ -235,8 +235,8 @@ describe("runtime support manifest authority", () => {
     for (const [schema, bytes, digest] of [
       [
         runtimeSupportManifestSchema,
-        4_103,
-        "25dd116ae7cf79630c017c482363308a286669add28f8bb4c76e4d63b03ef50e",
+        4802,
+        "a9b92a7491f1623896396139115c1f0ef3ea5d288c7e47c5ea8bdd2f1f4ac64e",
       ],
       [
         interfaceCapabilityCatalogSchema,
@@ -287,6 +287,11 @@ describe("runtime support manifest authority", () => {
         coverage: "Published Robinhood Chain network identity and chain ID.",
         unsupportedConclusions: ["Endpoint availability.", "Runtime availability.", "Safety."],
       },
+    }, {
+      chainId: "eip155:1", supportLevel: "L0_discovered",
+      evidence: { position: "source_defined", sourceOwner: "Ethereum",
+        canonicalUri: "https://eips.ethereum.org/EIPS/eip-155#list-of-chain-ids",
+        coverage: "Ethereum Mainnet network identity and chain ID.", unsupportedConclusions: ["Endpoint availability.", "Protocol deployment or transaction support."] },
     }]);
     expect(snapshot.capabilities.map((entry) => entry.capabilityId)).toEqual([
       "account.balance",

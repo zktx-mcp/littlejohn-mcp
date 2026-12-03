@@ -1,3 +1,4 @@
+import {parseEvmChainId, type EvmChainId} from "../evm/identities.js";
 import { presentationCopy as copy, statusCopy, failureText } from "./presentation-copy.js";
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
@@ -14,7 +15,7 @@ import { deliveryUnknownCliExitCode } from "./delivery-exit.js";
 import type { LocalOperationClient, LocalOperationResult } from "./operation-client.js";
 
 export type SigningCliCommand =
-  | Readonly<{ kind: "start"; account: AddressTarget; file: string }>
+  | Readonly<{ kind: "start"; chainId?: EvmChainId; account: AddressTarget; file: string }>
   | Readonly<{ kind: "get_review" | "cancel_review"; operationId: string }>;
 const invalid = (): never => { throw new TypeError("Signing command input is invalid."); };
 export const parseSigningCliCommand = (args: readonly string[]): SigningCliCommand => {
@@ -28,13 +29,13 @@ export const parseSigningCliCommand = (args: readonly string[]): SigningCliComma
   const flags = new Map<string, string>();
   for (let index = 0; index < rest.length; index++) {
     const key = rest[index]!;
-    if (flags.has(key) || !["--active", "--address", "--file"].includes(key)) return invalid();
+    if (flags.has(key) || !["--active", "--address", "--file", "--chain"].includes(key)) return invalid();
     const value = key === "--active" ? "true" : rest[++index];
     if (value === undefined || value.length === 0 || value.startsWith("--")) return invalid();
     flags.set(key, value);
   }
   if (flags.has("--active") === flags.has("--address") || !flags.has("--file")) return invalid();
-  return { kind: "start", account: addressTargetSchema.parse(flags.has("--active") ? { kind: "active_wallet" } : { kind: "address", address: flags.get("--address") }), file: flags.get("--file")! };
+  return { kind: "start", ...(flags.has("--chain") && {chainId: parseEvmChainId(flags.get("--chain"))}), account: addressTargetSchema.parse(flags.has("--active") ? { kind: "active_wallet" } : { kind: "address", address: flags.get("--address") }), file: flags.get("--file")! };
 };
 
 const readPayload = async (file: string, signal: AbortSignal): Promise<unknown> => {
@@ -89,7 +90,7 @@ export const runSigningCliCommand = async (client: LocalOperationClient, command
   try {
     const payload = await readPayload(command.file, output.interruptSignal);
     output.interruptSignal.throwIfAborted();
-    input = signingCommandSchema.parse(captureCanonicalJson({ account: command.account, payload }));
+    input = signingCommandSchema.parse(captureCanonicalJson({ ...(command.chainId && {chainId: command.chainId}), account: command.account, payload }));
   } catch { return fail(createSigningFailure(output.interruptSignal.aborted ? "request_aborted" : "invalid_input")); }
   try {
     const pending = client.invoke(signingBindings.start.identity, input, output.interruptSignal);

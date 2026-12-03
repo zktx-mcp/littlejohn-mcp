@@ -3,7 +3,7 @@ import { captureCanonicalJson, canonicalJsonStringify, createEvidenceFactIdentit
 import { createEvmEvidenceReplayDefinition } from "../../evm/evidence-replay.js";
 import {defineEvmReadCapability} from "../../evm/capability.js";
 import {evmAddressSchema} from "../../evm/identities.js";
-import { officialAssetSnapshotEvidenceSchema } from "../../registry/official-asset-contract.js";
+import { officialAssetStatusSchema, officialAssetSnapshotEvidenceSchema } from "../../registry/official-asset-contract.js";
 import { officialAssetErrorRegistry } from "../../registry/error-registry.js";
 import { uniswapV4PoolCatalog } from "./catalog.js";
 import { uniswapV4PoolIdSchema, uniswapV4PoolKeySchema } from "./identity.js";
@@ -23,11 +23,11 @@ export const uniswapV4PoolsInputSchema = jsonObject({ stockTokenAddress: evmAddr
 export const uniswapV4PoolsDataSchema = jsonObject({
   stockTokenAddress: evmAddressSchema,
   snapshot: officialAssetSnapshotEvidenceSchema,
-  officialMember: z.boolean(),
+  assetStatus: officialAssetStatusSchema.nullable(),
   candidates: z.array(jsonObject({ poolId: uniswapV4PoolIdSchema, stockTokenAddress: evmAddressSchema, poolKey: uniswapV4PoolKeySchema }).strict())
     .max(uniswapV4PoolCatalog.length),
 }).strict().superRefine((value, context) => {
-  const expected = value.officialMember ? uniswapV4PoolCatalog.filter((pool) => pool.stockTokenAddress === value.stockTokenAddress) : [];
+  const expected = value.assetStatus === "active" ? uniswapV4PoolCatalog.filter((pool) => pool.stockTokenAddress === value.stockTokenAddress) : [];
   if (canonicalJsonStringify(captureCanonicalJson(expected)) !== canonicalJsonStringify(captureCanonicalJson(value.candidates))) {
     context.addIssue({ code: "custom", message: "Pool candidates do not match the exact admitted catalog and selected asset." });
   }
@@ -39,7 +39,7 @@ export const uniswapV4PoolsEvidence = Object.freeze({
     const bound = binder.bind(target);
     return {
       observationExpectations: [{ slot: bound.slot, claims: [{ role: bound.roles.value, value: captureCanonicalJson({
-        stockTokenAddress: data.stockTokenAddress, snapshot: data.snapshot, officialMember: data.officialMember,
+        stockTokenAddress: data.stockTokenAddress, snapshot: data.snapshot, assetStatus: data.assetStatus,
       }) }] }], observationReferences: [],
       factRequirements: [{ fact, outcome: "observed" as const, observationSlots: [bound.slot], requiredObservationSlots: [bound.slot], minimumObservationCount: 1 }],
       conclusionDrafts: [{ conclusion, outcomeFact: fact, evidenceFacts: [fact], freshnessRuleId: "official_asset_snapshot_current" as const }], warningRequirements: [],

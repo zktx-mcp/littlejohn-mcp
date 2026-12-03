@@ -1,3 +1,4 @@
+import { ContractSourceCapacityError } from "../intelligence/ports.js";
 import {
   createApplicationFailure,
   type ApplicationFailure,
@@ -94,6 +95,7 @@ export const admitChainReadFailure = (
   error: unknown,
   callerSignal: AbortSignal,
 ): ApplicationFailure | undefined => {
+  if (ContractSourceCapacityError.owns(error)) return createChainFailure("runtime_busy");
   const operationFailure = getChainOperationFailure(error);
   if (operationFailure !== undefined) return operationFailure;
 

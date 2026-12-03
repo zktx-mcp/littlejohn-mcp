@@ -14,9 +14,12 @@ describe("Uniswap V4 pool selection", () => {
         officialAssetObservationAuthority: fixture.deps.officialAssetObservationAuthority,
         invocationAuthority: fixture.deps.invocationAuthority, invocationPorts: fixture.invocationPorts });
       const selected = await invokeBinding(uniswapV4PoolsCapability, binding, { stockTokenAddress: request.stockTokenAddress });
-      expect(selected).toMatchObject({ ok: true, data: { officialMember: true, candidates: [{ poolId: request.poolId }] } });
+      expect(selected).toMatchObject({ ok: true, data: { assetStatus: "active", candidates: [{ poolId: request.poolId }] } });
+      fixture.setListingStatus("inactive");
+      expect(await invokeBinding(uniswapV4PoolsCapability, binding, {stockTokenAddress: request.stockTokenAddress}))
+        .toMatchObject({ok: true, data: {assetStatus: "inactive", candidates: []}});
       const absent = await invokeBinding(uniswapV4PoolsCapability, binding, { stockTokenAddress: `0x${"ab".repeat(20)}` });
-      expect(absent).toMatchObject({ ok: true, data: { officialMember: false, candidates: [] } });
+      expect(absent).toMatchObject({ ok: true, data: { assetStatus: null, candidates: [] } });
       expect(fixture.readsCall).not.toHaveBeenCalled();
       expect(fixture.estimate).not.toHaveBeenCalled();
     } finally { await fixture.close(); }

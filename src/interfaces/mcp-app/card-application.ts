@@ -7,18 +7,20 @@ import {createApplicationLifecycle} from "../../runtime/application-lifecycle.js
 import type {PresentationSnapshotRecord, PresentationSnapshotStore, ReviewPresentationSource} from "../../runtime/presentation-snapshot.js";
 import {operationToolResultEvidence, createPresentationSnapshotResource, createWalletOperationQrMetadata} from "./contracts.js";
 import {admitCardRecord, admitCardActionDelivery, cardIdInputSchema, cardOpeningSchema, cardReadReferenceSchema,
-  cardReadStartContract, cardDecisionStartContract, assertCardPresentationSource, admitCardSourceResult, cardReferenceContract, cardState,
+  cardReadStartContract, cardDecisionStartContract, assertCardPresentationSource, admitCardSourceResult, cardReferenceContract, cardState, isCardInputTransition,
   cardPresentationDeliverySchema, type CardOutcome, type CardRecord, type DecisionCardRecord, type ReadCardRecord,
   type CardReadInput, type CardCreationResult, type CardDecisionStartInput,
   type PresentationCardStore, type CardPresentation, type CardPresentationDelivery, type CardActionDelivery} from "./card-contract.js";
 import {cardSources, CardDomainError, type CardDomains, type CardSource, type CardOperationObservation, type PreparedCardSource} from "./card-sources.js";
 import {presentationContractRegistry, type PresentationDecisionKind} from "./registry.js";
 import {projectCardOperation} from "./card-projection.js";
+import {createWalletOperationCancellation, type WalletManagementOperation} from "../../wallet/contracts.js";
 import {isWalletOperationCancellableState, isWalletOperationTerminalState} from "../../wallet/operation-state.js";
 import {walletAccountSelectionContracts, type WalletAccountSelection} from "../../wallet/account-selection-contract.js";
 import {normalizeWalletError} from "../../wallet/errors.js";
-import {CardError} from "./card-errors.js";
+import {CardError, CardReadUnavailable, cardStoredReadError} from "./card-errors.js";
 import {getRuntimeOperationFailure} from "../../runtime/errors.js";
+import type {AdmitReviewDiscard} from "../../review/material-port.js";
 import type {PreparedReviewDispatch} from "../../review/prepared-dispatch.js";
 import {admitSnapshotRecord} from "./snapshot-record.js";
 
@@ -32,6 +34,7 @@ export interface CardApplicationDependencies {
   readonly store: PresentationCardStore;
   readonly snapshots: PresentationSnapshotStore;
   readonly reviews: ReviewPresentationSource;
+  readonly admitReviewDiscard: AdmitReviewDiscard;
   readonly domains: CardDomains;
   readonly readExecution: CardReadExecutionPort;
 }
@@ -43,6 +46,10 @@ interface ResolvedCard {
   readonly selection?: WalletAccountSelection;
   readonly sourceAvailable?: boolean;
 }
+type DecisionControl =
+  | {kind: "input" | "none" | "unavailable"}
+  | {kind: "cancel_wallet"; operation: WalletManagementOperation};
+
 const terminalOperation = (observation: CardOperationObservation): boolean =>
   observation.value.domain !== "wallet" || isWalletOperationTerminalState(observation.value.state);
 const digest = (value: unknown): string => sha256Bytes(new TextEncoder().encode(canonicalJsonStringify(captureCanonicalJson(value))));
@@ -170,31 +177,34 @@ export class PresentationCardApplication {
       return {record, ...(record.snapshotId === null ? {} : {snapshot: this.#snapshot(record.snapshotId)})};
     }
     const source = this.#sources[record.kind];
+    const closedOperation = record.inputState === "input_closed" && source.operation !== undefined;
     let snapshot: PresentationSnapshotRecord | undefined;
     if (record.snapshotId !== null) {
-      try {snapshot = this.#decisionSnapshot(record);}
+      try {snapshot = this.#decisionSnapshot(record, closedOperation);}
       catch (error) {
-        if (record.inputState === "input_closed" && error instanceof CardError && error.failure.error.code === "runtime_state_unavailable") {
+        if (record.inputState === "input_closed" && error instanceof CardReadUnavailable) {
           return {record, sourceAvailable: false};
         }
         throw error;
       }
     }
     if (source.operation !== undefined) {
-      // Domain state is observed even on another card that refers to the same Review.
+      const storedOnly = closedOperation && snapshot === undefined;
+      const mode = storedOnly ? "stored" : includePrivate ? "presentation" : "public";
       let operation: CardOperationObservation | null;
-      try {operation = await source.operation(this.dependencies.domains, record, includePrivate);}
+      try {operation = await source.operation(this.dependencies.domains, record, mode);}
       catch (error) {
-        if (error instanceof CardDomainError) return {record, sourceAvailable: false,
+        if (!(error instanceof CardReadUnavailable)) throw error;
+        this.#assertOpen(); record = this.#currentDecision(record);
+        return {record, sourceAvailable: false,
           ...(record.inputState === "input_pending" && snapshot !== undefined ? {snapshot} : {})};
-        throw error;
       }
-      this.#assertOpen(); record = decisionRecord(this.#read(cardId));
-      if (snapshot !== undefined) this.#admitDecisionSnapshot(record, snapshot);
+      this.#assertOpen(); record = this.#currentDecision(record);
+      if (storedOnly && (operation === null || !terminalOperation(operation))) return {record, sourceAvailable: false};
       if (record.outcome?.kind === "operation" && operation !== null && !terminalOperation(operation)) {
         try {operation = await source.operation(this.dependencies.domains, record);}
-        catch {operation = null;}
-        this.#assertOpen(); record = decisionRecord(this.#read(cardId));
+        catch (error) {if (!(error instanceof CardReadUnavailable)) throw error; operation = null;}
+        this.#assertOpen(); record = this.#currentDecision(record);
         if (operation !== null && !terminalOperation(operation)) operation = null;
       }
       if (operation !== null) {
@@ -267,7 +277,13 @@ export class PresentationCardApplication {
       const resolved = await this.#resolve(cardId);
       const record = decisionRecord(resolved.record);
       if (record.inputState === "input_closed") return this.#present(resolved);
-      if (record.operationId !== null) this.#sources[record.kind].discard?.(this.dependencies.domains, record.operationId);
+      const control = this.#decisionControl(resolved);
+      if (control.kind === "unavailable") throw new CardReadUnavailable();
+      if (control.kind !== "input") throw new CardError("state_conflict");
+      if (record.kind === "signing" || record.kind === "transaction") {
+        this.#assertOpen();
+        return this.#present({record: this.dependencies.store.discardPrivateDecision(record, this.dependencies.admitReviewDiscard)});
+      }
       return this.#present({record: this.#closeInput(record, "discarded")});
     });
   }
@@ -280,8 +296,16 @@ export class PresentationCardApplication {
         const call = this.#active.get(cardId);
         call?.controller.abort();
         if (call !== undefined) await call.settled;
-      } else if (record.kind === "wallet" && record.closeReason === "submitted") await this.#sources.wallet.end?.(this.dependencies.domains, record);
-      else if ((record.kind === "signing" || record.kind === "transaction") && record.closeReason === "submitted") {
+      } else if (record.kind === "wallet" && record.closeReason === "submitted") {
+        const control = this.#decisionControl(resolved);
+        if (control.kind === "unavailable") throw new CardReadUnavailable();
+        if (control.kind !== "cancel_wallet") return this.#present(resolved);
+        try {await this.dependencies.domains.wallet.cancel(createWalletOperationCancellation(control.operation));}
+        catch (error) {
+          const failure = normalizeWalletError(error).failure;
+          if (failure.error.code !== "state_conflict") throw new CardDomainError(failure);
+        }
+      } else if ((record.kind === "signing" || record.kind === "transaction") && record.closeReason === "submitted") {
         const call = this.#active.get(cardId);
         call?.controller.abort();
         if (call !== undefined) await call.settled;
@@ -295,10 +319,17 @@ export class PresentationCardApplication {
     return this.#track(async () => {
       this.#assertOpen(deliverySignal);
       const context = cardOpeningSchema.parse(captureCanonicalJson(contextInput));
-      const initial = decisionRecord((await this.#resolve(context.cardId)).record);
+      const resolved = await this.#resolve(context.cardId);
+      const initial = decisionRecord(resolved.record);
       this.#assertOpen(deliverySignal);
-      if (initial.inputState !== "input_pending" || this.#expired(initial)) throw new CardError("state_conflict");
+      if (initial.inputState !== "input_pending") throw new CardError("state_conflict");
       const source = this.#sources[initial.kind];
+      const control = this.#decisionControl(resolved);
+      if (control.kind === "unavailable") {
+        if (this.#expired(initial)) throw new CardError("state_conflict");
+        // The private Review owner distinguishes a held preparation from consumed material.
+        if (source.prepareDispatch === undefined) throw new CardReadUnavailable();
+      } else if (control.kind !== "input") throw new CardError("state_conflict");
       let decision: CanonicalJson | undefined;
       try {decision = captureCanonicalJson(source.decision(input));} catch {throw new CardError("invalid_input");}
       input = undefined;
@@ -342,13 +373,13 @@ export class PresentationCardApplication {
         const result = await pending;
         let current: DecisionCardRecord | undefined;
         try {
-          current = decisionRecord(this.#read(initial.cardId));
+          current = this.#currentDecision(initial);
           if (current.inputState !== "input_closed" || current.closeReason !== "submitted") throw new CardError("presentation_inconsistent");
           if (result.outcome !== null) current = this.#setOutcome(current, result.outcome);
         } catch {this.#storageFailed = true; current = undefined;}
         let presentation: Pick<CardActionDelivery, "presentation" | "qr"> = {presentation: {status: "unavailable", cardId: initial.cardId}};
         try {if (current !== undefined) presentation = this.#present(result.operation === undefined ||
-          (current.outcome?.kind === "operation" && !terminalOperation(result.operation)) ? await this.#resolve(initial.cardId, true) : {record: current, operation: result.operation}, true);}
+          (current.outcome?.kind === "operation" && !terminalOperation(result.operation)) ? await this.#resolve(initial.cardId, true) : {record: current, operation: result.operation, ...(resolved.snapshot === undefined ? {} : {snapshot: resolved.snapshot})}, true);}
         catch { /* A display failure never rewrites the admitted domain result. */ }
         // HTTP and MCP disposal own private delivery; they never rewrite an admitted outcome.
         return admitCardActionDelivery({result: result.value, ...presentation});
@@ -371,9 +402,21 @@ export class PresentationCardApplication {
     });
   }
 
+  #decisionControl({record, sourceAvailable, snapshot, selection, operation}: ResolvedCard): DecisionControl {
+    if (sourceAvailable === false) return {kind: "unavailable"};
+    if (record.kind === "preparing" || record.kind === "read") return {kind: "none"};
+    if (record.inputState === "input_pending") {
+      if (this.#expired(record)) return {kind: "none"};
+      if (snapshot === undefined || (record.kind === "wallet_selection" && selection === undefined)) return {kind: "unavailable"};
+      return {kind: "input"};
+    }
+    if (record.kind === "wallet" && record.closeReason === "submitted" && operation?.value.domain === "wallet" &&
+        isWalletOperationCancellableState(operation.value.state)) return {kind: "cancel_wallet", operation: operation.value};
+    return {kind: "none"};
+  }
+
   #present(resolved: ResolvedCard, controls = false): CardPresentationDelivery {
     const {record, snapshot, operation, selection} = resolved;
-    controls = controls && resolved.sourceAvailable !== false;
     const actions: CardPresentation["actions"] = [];
     if (record.kind === "preparing") return this.#delivery({state: cardState(record), display: {kind: "summary"}, actions});
     if (record.kind === "read") {
@@ -386,30 +429,76 @@ export class PresentationCardApplication {
     if (record.inputState === "input_pending") {
       if (snapshot === undefined && resolved.sourceAvailable === false) return this.#delivery({state: cardState(record), display: {kind: "summary"}, actions});
       if (snapshot === undefined || snapshot.resultDigest !== record.resultDigest) throw new CardError("presentation_inconsistent");
-      if (controls && (record.kind !== "wallet_selection" || selection !== undefined)) actions.push("confirm", "discard");
+      if (controls && this.#decisionControl(resolved).kind === "input") actions.push("confirm", "discard");
       return this.#delivery({state: cardState(record), display: {kind: "decision", resource: this.#resource(snapshot,
         record.snapshotId !== null ? {kind: "sqlite"} : {kind: "review_memory", operationId: record.operationId!, expiresAt: record.expiresAt!})}, actions,
         ...(selection === undefined ? {} : {selection})});
     }
     if (operation !== undefined) {
-      const originalControls = controls && record.closeReason === "submitted";
-      if (originalControls && operation.value.domain === "wallet" && isWalletOperationCancellableState(operation.value.state)) actions.push("stop");
-      const original = record.kind === "wallet" ? snapshot ?? this.#decisionSnapshot(record) : undefined;
-      if (original !== undefined) this.#admitDecisionSnapshot(record, original);
+      const originalControls = controls && resolved.sourceAvailable !== false && record.closeReason === "submitted";
+      if (controls && this.#decisionControl(resolved).kind === "cancel_wallet") actions.push("stop");
+      const original = record.kind === "wallet" ? snapshot : undefined;
       return this.#delivery({state: cardState(record), display: {kind: "operation", value: projectCardOperation(operation.value),
         ...(original === undefined ? {} : {review: this.#resource(original)})}, actions},
         originalControls && operation.value.domain === "wallet" && operation.value.state === "awaiting_wallet_approval" && operation.qr !== undefined
           ? createWalletOperationQrMetadata(operation.value, operation.qr) : undefined);
     }
-    if (controls && (record.kind === "signing" || record.kind === "transaction") && record.closeReason === "submitted" &&
+    if (controls && resolved.sourceAvailable !== false && (record.kind === "signing" || record.kind === "transaction") && record.closeReason === "submitted" &&
         record.outcome === null && this.#active.has(record.cardId)) actions.push("stop");
     return this.#delivery({state: cardState(record), display: {kind: "summary"}, actions});
   }
-  #decisionSnapshot(record: DecisionCardRecord): PresentationSnapshotRecord {
+  #currentDecision(before: DecisionCardRecord): DecisionCardRecord {
+    const current = decisionRecord(this.#read(before.cardId));
+    if (current.cardId !== before.cardId || current.kind !== before.kind || current.operationId !== before.operationId ||
+        current.expiresAt !== before.expiresAt || current.resultDigest !== before.resultDigest ||
+        current.snapshotId !== before.snapshotId || !isCardInputTransition(before, current)) throw new CardError("presentation_inconsistent");
+    return current;
+  }
+  #storedReview(record: DecisionCardRecord): PreparedCardSource {
+    if (record.kind !== "wallet" && record.kind !== "token_selection") throw new CardError("presentation_inconsistent");
+    try {return this.#sources[record.kind].existing(this.dependencies.domains, record.operationId, this.dependencies.reviews);}
+    catch (error) {
+      const failure = cardStoredReadError(error);
+      if (failure.failure.error.code === "wallet_operation_not_found" || failure.failure.error.code === "token_operation_not_found") {
+        throw new CardError("presentation_inconsistent");
+      }
+      throw failure;
+    }
+  }
+  #decisionSnapshot(record: DecisionCardRecord, allowUnavailable = false): PresentationSnapshotRecord | undefined {
     if (record.snapshotId === null) throw new CardError("presentation_inconsistent");
-    const snapshot = this.#snapshot(record.snapshotId);
-    this.#admitDecisionSnapshot(record, snapshot);
-    return snapshot;
+    const result = this.dependencies.snapshots.read(record.snapshotId);
+    if (result.status === "available") {
+      try {this.#admitDecisionSnapshot(record, result.value);}
+      catch (error) {
+        if (allowUnavailable && error instanceof CardReadUnavailable) return undefined;
+        throw error;
+      }
+      return result.value;
+    }
+    if (result.reason === "snapshot_inconsistent") throw new CardError("presentation_inconsistent");
+    if (!allowUnavailable || (result.reason !== "runtime_unavailable" && result.reason !== "snapshot_missing")) {
+      throw new CardReadUnavailable();
+    }
+    // The domain retains the exact request and Review. Verify the missing resource's
+    // reference without publishing it or presenting reconstructed request details.
+    try {
+      const source = this.#sources[record.kind];
+      const original = this.#storedReview(record);
+      const admittedResult = admitCardSourceResult(record, original.input, original.value);
+      const expected = this.dependencies.snapshots.prepare({contractId: source.entry.contractId, contractVersion: record.contractVersion,
+        normalizedInput: original.input, admittedResult});
+      if (expected.status === "available" && expected.value.snapshotId === record.snapshotId) return undefined;
+    } catch (error) {
+      if (error instanceof CardReadUnavailable) {
+        // A transient detail outage leaves the card's operation ID, Review digest and
+        // deadline independently checkable. A known missing parent also needs its exact reference proven.
+        if (result.reason === "runtime_unavailable") return undefined;
+        throw error;
+      }
+      if (error instanceof CardError) throw error;
+    }
+    throw new CardError("presentation_inconsistent");
   }
   #admitDecisionSnapshot(record: DecisionCardRecord, snapshot: PresentationSnapshotRecord): void {
     try {
@@ -419,14 +508,14 @@ export class PresentationCardApplication {
       assertCardPresentationSource(record, admitted.resource.descriptor);
       admitCardSourceResult(record, admitted.normalizedInput, admitted.admittedResult);
       if (record.kind === "wallet" || record.kind === "token_selection") {
-        const original = this.#sources[record.kind].existing(this.dependencies.domains, record.operationId, this.dependencies.reviews);
+        const original = this.#storedReview(record);
         if (canonicalJsonStringify(original.input) !== canonicalJsonStringify(admitted.normalizedInput) ||
             canonicalJsonStringify(original.value) !== canonicalJsonStringify(admitted.admittedResult)) {
           throw new CardError("presentation_inconsistent");
         }
       }
     } catch (error) {
-      if (getRuntimeOperationFailure(error)?.error.code === "runtime_state_unavailable") throw new CardError("runtime_state_unavailable");
+      if (error instanceof CardError) throw error;
       throw new CardError("presentation_inconsistent");
     }
   }

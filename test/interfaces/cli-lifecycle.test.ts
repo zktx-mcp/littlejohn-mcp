@@ -385,7 +385,8 @@ describe("CLI dependent cleanup and process disposition", () => {
       expect(text).toContain("Request failed\n");
       expect(text).not.toContain(operationId);
       expect(text).toContain("Connect wallet");
-      expect(text).toContain("Network: Robinhood Chain");
+      expect(text).toContain("Requested networks: Robinhood Chain");
+      expect(text).not.toMatch(/^Network:/m);
       expect(text).toContain("Required: Transaction approval requests");
       expect(text).toContain("Optional: Message signature requests, Typed data signature requests");
 
@@ -706,10 +707,11 @@ describe("terminal output admission and direct input", () => {
       test.terminal.writeOutput("Complete Review\n"); await test.firstWrite;
       const answer = test.terminal.readLine("Confirm [y/N]: ");
       expect(test.host.stdin.listenerCount("data")).toBe(0);
+      test.host.stdin.write("y\n");
       expect(test.output).toEqual(["Complete Review\n"]);
       test.release(); await ready;
       expect(test.output).toEqual(["Complete Review\n", "Confirm [y/N]: "]);
-      test.host.stdin.write("y\n"); expect(await answer).toBe("y");
+      test.host.stdin.write("n\n"); expect(await answer).toBe("n");
       expect(test.host.stdin.listenerCount("data")).toBe(0);
     } finally {await test.close();}
   });

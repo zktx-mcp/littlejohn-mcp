@@ -1,5 +1,5 @@
 import type { CapabilityExecutionOwnerPort, CapabilitySuccess } from "../core/index.js";
-import {ObservationAuthorityRegistry, bindCapability, captureCanonicalJson, type ApplicationFailure, type BoundEvidenceObservationTarget, type CanonicalJson, type HandlerInvocationContext, type InvocationBoundaryPorts, type ObservationWriter, type ObservationAuthority, type ObservationClaim, type StaticScopeExclusion, type UnsignedDecimal} from "../core/index.js";
+import {ObservationAuthorityRegistry, parseUnsignedDecimal, bindCapability, captureCanonicalJson, type ApplicationFailure, type BoundEvidenceObservationTarget, type CanonicalJson, type HandlerInvocationContext, type InvocationBoundaryPorts, type ObservationWriter, type ObservationAuthority, type ObservationClaim, type StaticScopeExclusion, type UnsignedDecimal} from "../core/index.js";
 import {accountBalanceEvidence, accountNativeDecimalsExclusion, accountTokenEvidenceIdentity} from "../account-assets/balance-evidence.js";
 import {accountBalanceCapability} from "../account-assets/balance-capability.js";
 import {chainStatusEvidence, addressInspectEvidence, receiptLogAmountRole, transactionEventDecimalsExclusion, transactionInspectEvidence, transactionNativeDecimalsExclusion} from "./evidence.js";
@@ -421,7 +421,7 @@ const receiptClaims = (
 };
 
 const receiptData = (
-  receipt: NormalizedRpcReceipt,
+  {receipt, transaction}: Pick<ReturnType<typeof normalizeIncludedTransaction>, "receipt" | "transaction">,
   observationId: CanonicalAmount["quantityObservationId"],
   chainId: EvmChainId,
 ): Extract<TransactionInspectData["inclusion"], { status: "included" }>["receipt"] => ({
@@ -429,6 +429,10 @@ const receiptData = (
   cumulativeGasUsed: { raw: receipt.cumulativeGasUsed, observationId },
   gasUsed: { raw: receipt.gasUsed, observationId },
   effectiveGasPrice: gasRate(receipt.effectiveGasPrice, observationId, chainId),
+  totalNetworkFee: transaction.fee.kind === "unsupported" ? null : nativeAmount(
+    parseUnsignedDecimal((BigInt(receipt.gasUsed) * BigInt(receipt.effectiveGasPrice)).toString()),
+    observationId, transactionNativeDecimalsExclusion, chainId,
+  ),
   createdContract: receipt.createdContract,
   logs: receipt.logs.map((log) => ({
     address: log.address,
@@ -870,7 +874,7 @@ export const createChainReadService = (input: {
             chainAnchor: included.block,
           }],
         });
-        const receipt = receiptData(included.receipt, receiptObservationId, chainId);
+        const receipt = receiptData(included, receiptObservationId, chainId);
         const inclusion = {
           status: "included" as const,
           block: included.block,

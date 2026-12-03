@@ -313,7 +313,7 @@ availability remain separate support claims.
 
 The runtime also statically registers the independent `uniswap_v4` package.
 Its `uniswap_v4.list_pools` read lists only packaged USDG candidates whose selected
-Stock Token address remains in the current official snapshot. The list does not
+Stock Token address is active in the current official snapshot. The list does not
 establish current pool existence, liquidity, StockFactory identity or readiness.
 Review separately admits the selected PoolKey, source/code identities, current
 state, quote and simulation before creating a decision.

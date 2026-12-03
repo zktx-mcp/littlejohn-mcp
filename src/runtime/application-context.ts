@@ -71,6 +71,7 @@ export interface WalletConnectionReadCapabilityPort {
 }
 
 export interface ChainReadCapabilityPort {
+  readonly additionalReads?: ReadonlyMap<string, ChainReadCapabilityPort & { readonly tokenInspection: import("../token-catalog/ports.js").TokenCatalogInspectionPort }>;
   readonly accountBalance: CapabilityBinding<typeof accountBalanceCapability>;
   readonly addressInspect: CapabilityBinding<typeof addressInspectCapability>;
   readonly chainStatus: CapabilityBinding<typeof chainStatusCapability>;
@@ -94,4 +95,5 @@ export interface ChainOwnerApplicationContext<ActiveWallet extends object>
   readonly walletConnection: WalletConnectionReadCapabilityPort;
   readonly activeWallet: ActiveWallet;
   readonly chain: ChainOwnerBootstrapPort;
+  readonly additionalChains?: readonly ChainOwnerBootstrapPort[];
 }

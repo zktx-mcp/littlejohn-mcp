@@ -25,7 +25,7 @@ export type StockTokenPricesInput = z.infer<typeof stockTokenPricesInputSchema>;
 export const stockTokensInputSchema = jsonObject({}).strict();
 export const stockTokensDataSchema = jsonObject({
   snapshot: officialAssetSnapshotEvidenceSchema,
-  members: z.array(officialAssetSourceMemberSchema).min(1).max(officialAssetSourceDefinition.memberLimit),
+  members: z.array(officialAssetSourceMemberSchema).max(officialAssetSourceDefinition.memberLimit),
 }).strict();
 export type StockTokensData = z.infer<typeof stockTokensDataSchema>;
 
@@ -47,7 +47,7 @@ export type PricedPool = z.infer<typeof pricedPoolSchema>;
 export const stockTokenPricesDataSchema = z.discriminatedUnion("status", [
   jsonObject({
     status: z.literal("selection_unavailable"), snapshot: officialAssetSnapshotEvidenceSchema,
-    reason: z.enum(["official_asset_not_found", "official_asset_ambiguous"]),
+    reason: z.enum(["official_asset_not_found", "official_asset_ambiguous", "official_asset_not_active"]),
     candidates: z.array(officialAssetSourceMemberSchema).max(officialAssetSourceDefinition.memberLimit),
   }).strict(),
   jsonObject({
@@ -80,12 +80,14 @@ export const priceFromPoolState = (state: PoolPriceState, stock: string, stockDe
 
 export const assertStockTokenPricesData = (data: StockTokenPricesData): void => {
   if (data.status === "selection_unavailable") {
-    if (data.reason === "official_asset_not_found" ? data.candidates.length !== 0 : data.candidates.length < 2) {
+    if ((data.reason === "official_asset_not_found" && data.candidates.length !== 0) ||
+        (data.reason === "official_asset_ambiguous" && data.candidates.length < 2) ||
+        (data.reason === "official_asset_not_active" && (data.candidates.length !== 1 || data.candidates[0]?.status === "active"))) {
       throw new TypeError("Official selection outcome contradicts its candidates.");
     }
     return;
   }
-  if (data.block.chainId !== productChainId || !same(data.member, data.verification.member) ||
+  if (data.member.status !== "active" || data.block.chainId !== productChainId || !same(data.member, data.verification.member) ||
       data.source.stockTokenAddress !== data.member.contractAddress ||
       (data.verification.status === "verified" && !same(data.block, data.verification.verification.block))) {
     throw new TypeError("The selected asset verification has a different identity or block.");

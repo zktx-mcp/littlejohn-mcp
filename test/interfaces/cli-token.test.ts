@@ -25,9 +25,6 @@ import {
 } from "../../src/runtime/runtime-identity.js";
 import { createTokenOperation } from "../token-catalog/harness.js";
 import { tokenReviewFixture } from "../token-catalog/review-fixture.js";
-import { createErc20CallEncoder } from "../../src/chain/evm-standard.js";
-import { chainStatusCapability } from "../../src/chain/read-contracts.js";
-import { ScriptedRpc, createChainHandlerHarness, disconnectedWallet, rpcValue } from "../chain/handler-harness.js";
 import { openTestOwnerSession } from "./owner-session-harness.js";
 import type { RuntimeDispatchRequest } from "../../src/runtime/index.js";
 import { operationControlResources } from "../../src/interfaces/operation-bindings.js";
@@ -74,14 +71,9 @@ describe("token CLI operation projection", () => {
   ])("preserves $kind Review facts and $answer outcome for $classification tokens", async ({ kind, classification, answer, missingMetadata }) => {
     const review = tokenReviewFixture({ kind, classification, missingMetadata, createdAt: new Date().toISOString() });
     const before = JSON.stringify(review);
-    const harness = createChainHandlerHarness({ encoder: await createErc20CallEncoder(), wallet: disconnectedWallet(),
-      rpc: new ScriptedRpc([rpcValue("eth_chainId", "0x1237"), rpcValue("eth_getBlockByNumber", {
-        number: "0x2a", hash: `0x${"ab".repeat(32)}`, timestamp: "0x65a00000", transactions: [],
-      })]) });
     const requests: RuntimeDispatchRequest[] = [];
     const runtime: RuntimeDispatchPort = { async dispatchRuntimeRequest(request) {
       requests.push(request);
-      if (request.path === "/api/v1/chain-status") return { status: 200, body: captureCanonicalJson(await harness.invoke(chainStatusCapability, {})) };
       if (request.path === operationControlResources.tokenSelection.reviews) return { status: 200, body: captureCanonicalJson({ review }) };
       // The action was sent but both its response and exact recovery observation
       // were lost. No synthetic terminal result can turn this into success.
@@ -102,6 +94,7 @@ describe("token CLI operation projection", () => {
         } });
       expect(questions).toBe(1);
       const text = captured.written.join("");
+      expect(text.match(/^Network: Robinhood Chain$/gm)).toHaveLength(1);
       if (kind === "add") {
         expect(text).toContain(`Official listing: ${classification === "official" ? "Robinhood Stock Token" : "Custom token"}`);
         expect(text).toContain("Official listing does not prove token safety or ownership of underlying shares.");
@@ -127,13 +120,41 @@ describe("token CLI operation projection", () => {
       } else {
         expect(exit).toBe(0);
         expect(actions).toHaveLength(0);
-        expect(requests).toHaveLength(2);
+        expect(requests.map(request => request.path)).toEqual([operationControlResources.tokenSelection.reviews]);
         expect(text).toContain("Not submitted. This command did not apply the change.");
         expect(text).not.toMatch(/Declined|Cancelled|Completed/);
         expect(captured.errors).toEqual([]);
       }
       expect(JSON.stringify(review)).toBe(before);
-    } finally { await client.close(); await harness.close(); }
+    } finally { await client.close(); }
+  });
+
+  it("reads the original chain's saved selection without a public RPC lookup", async () => {
+    const requests: RuntimeDispatchRequest[] = [];
+    const runtime: RuntimeDispatchPort = {async dispatchRuntimeRequest(request) {
+      requests.push(request);
+      if (request.method !== "POST") throw new Error("Only the local selection read is available.");
+      const {asset} = request.body as {asset: {kind: string; chainId: string; address: string}};
+      return {status: 200, body: captureCanonicalJson({selection: {
+        account: {chainId: asset.chainId, address: accountAddress}, asset, included: asset.chainId === "eip155:1",
+        revision, createdAt: "2026-07-21T00:00:00.000Z", updatedAt: "2026-07-21T00:00:00.000Z",
+      }, historicalInspection: null})};
+    }};
+    const client = new LocalOperationClient({ownerSessions: {openOwnerSession: signal => openTestOwnerSession(runtime, signal)}});
+    try {
+      for (const [flags, network, visibility] of [
+        [[], "Robinhood Chain", "Hidden"], [["--chain", "eip155:4663"], "Robinhood Chain", "Hidden"],
+        [["--chain", "eip155:1"], "Ethereum Mainnet", "Shown"],
+      ] as const) {
+        const terminal = output(false);
+        const result = await runTokenCliCommand(unreachableRuntime, client,
+          parseTokenCliCommand(["token", "get", address, "--address", accountAddress, ...flags]), terminal.port);
+        expect(result).toBe(0);
+        expect(terminal.written.join("")).toContain(`Network: ${network}`);
+        expect(terminal.written.join("")).toContain(`Token visibility: ${visibility}`);
+      }
+      expect(requests).toHaveLength(3);
+    } finally { await client.close(); }
   });
 
   it("preserves list-limit syntax, owner capacity and omission", () => {
@@ -262,8 +283,8 @@ describe("token CLI operation projection", () => {
       expect(human.written.join("")).toBe([
         "Completed", "This request set the token to Hidden for this account.",
         `Account: ${operation.result.selection.selection.account.address}`,
-        `Token: ${operation.result.selection.selection.asset.address}`,
-        "Network: Robinhood Chain", "Token visibility: Hidden", `Completed at: ${operation.completedAt}`, "",
+        "Network: Robinhood Chain", `Token: ${operation.result.selection.selection.asset.address}`,
+        "Token visibility: Hidden", `Completed at: ${operation.completedAt}`, "",
       ].join("\n"));
 
       const json = output(false, false);

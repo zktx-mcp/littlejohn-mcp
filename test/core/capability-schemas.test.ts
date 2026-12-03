@@ -432,6 +432,7 @@ describe("capability schemas", () => {
           cumulativeGasUsed: { raw: "21000", observationId },
           gasUsed: { raw: "21000", observationId },
           effectiveGasPrice: gasRate,
+          totalNetworkFee: { ...nativeAmount, raw: "21000" },
           createdContract: { kind: "none" },
           logs: [log],
         },

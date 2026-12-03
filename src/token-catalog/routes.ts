@@ -53,9 +53,10 @@ export const tokenCatalogApplicationResult = (
 export const extendTokenCatalogQueryRoutes = (input: Readonly<{
   routes: RuntimeRouteRegistry;
   inspection: TokenCatalogInspectionPort;
+  readBindings?: Pick<CapabilityBindingRegistry, "invoke">;
   queries: TokenCatalogQueryApplicationPort;
 }>): RuntimeRouteRegistry => {
-  const inspections = new CapabilityBindingRegistry(
+  const inspections = input.readBindings ?? new CapabilityBindingRegistry(
     new CapabilityRegistry([tokenInspectCapability]),
     [input.inspection],
   );

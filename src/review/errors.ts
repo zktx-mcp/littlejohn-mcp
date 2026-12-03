@@ -9,6 +9,7 @@ export const exchangeErrorDefinitions = Object.freeze([
   ...requestReviewErrorDefinitions,
   { code: "exchange_replacement_unavailable", category: "domain", message: "The pending transaction or its replacement conditions could not be established.", retryable: true },
   { code: "exchange_conditions_unmet", category: "domain", message: "The current exchange does not satisfy the requested conditions.", retryable: true },
+  { code: "exchange_asset_not_active", category: "domain", message: "The selected token is not in the active official market list.", retryable: false },
   { code: "exchange_contract_unavailable", category: "source", message: "A required exchange contract could not be admitted.", retryable: true },
   { code: "exchange_pool_unsupported", category: "domain", message: "The selected pool is outside the supported exchange catalog.", retryable: false },
   { code: "exchange_operation_not_found", category: "domain", message: "The exchange operation was not found.", retryable: false },

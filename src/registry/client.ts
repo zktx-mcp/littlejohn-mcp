@@ -1,6 +1,7 @@
 export {
   committedOfficialAssetSnapshotSchema,
   officialAssetCandidateSchema,
+  officialAssetStatusSchema,
   officialAssetSnapshotEvidenceSchema,
   officialAssetSnapshotRevisionSchema,
   officialAssetSourceClassificationUnavailableReasons,
@@ -18,6 +19,7 @@ export {
 export type {
   CommittedOfficialAssetSnapshot,
   OfficialAssetCandidate,
+  OfficialAssetStatus,
   OfficialAssetSnapshotEvidence,
   OfficialAssetSnapshotRevision,
   OfficialAssetSourceClassificationUnavailableReason,
@@ -28,9 +30,9 @@ export type {
   StockFactoryVerification,
 } from "./official-asset-contract.js";
 export { defaultStockTokenRankSchema } from "./default-stock-token-contract.js";
-export { defaultStockTokenRank } from "./default-stock-tokens.js";
+export { defaultTokenRank } from "./default-stock-tokens.js";
 
-export { productDisplayName, productIdentifier, productChainId, productChainNumericId } from "./product-identity.js";
+export { productDisplayName, productIdentifier, productChainId, productChainNumericId, ethereumMainnetId, productChainIds } from "./product-identity.js";
 
 export { productUsdgAsset } from "./product-assets.js";
 
@@ -39,4 +41,4 @@ export { productUsdgAsset } from "./product-assets.js";
 export { createValidatedInputEvidenceFragment } from "./validated-input-evidence.js";
 export type { ValidatedInputEvidenceFragment } from "./validated-input-evidence.js";
 
-export { nativeAssetUnitDefinition } from "./native-asset.js";
+export { nativeAssetUnitDefinition, nativeAssetUnitFor } from "./native-asset.js";

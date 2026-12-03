@@ -3,9 +3,10 @@ import { projectAccountAssetCollectionView } from "./account-assets-presentation
 import { chainAnchorSchema } from "../evm/primitives.js";
 import {accountBalanceCapability} from "../account-assets/balance-capability.js";
 import {addressInspectCapability, transactionInspectCapability, chainStatusCapability, type ChainStatusData, type AddressInspectData, type TransactionInspectData} from "../chain/read-contracts.js";
-import {canonicalJsonStringify, captureCanonicalJson, getCapabilityDefinitionSnapshot, parseCapabilityInput, parseCapabilitySuccess, type CapabilitySuccess, type CanonicalJson, type ExactRational} from "../core/index.js";
+import {canonicalJsonStringify, captureCanonicalJson, getCapabilityDefinitionSnapshot, parseCapabilityInput, parseCapabilitySuccess, type CapabilitySuccess, type ApplicationFailure, type CanonicalJson, type ExactRational} from "../core/index.js";
 import {scaleRawUnitPriceToTokenUnits} from "../evm/numeric-display.js";
-import {productChainId} from "../registry/client.js";
+import {parseEvmChainId, type EvmChainId} from "../evm/identities.js";
+import {ethereumMainnetId, productChainId, productIdentifier} from "../registry/client.js";
 import {type AccountBalanceData, type AccountBalanceInput} from "../account-assets/balance-contract.js";
 import {type CanonicalAmount} from "../evm/amounts.js";
 import {
@@ -49,7 +50,7 @@ export type ReadCliCommand =
       readonly kind: "assets";
       readonly input: AccountAssetCollectionInput;
     })
-  | (ReadCommandBase & { readonly kind: "chain_status" })
+  | (ReadCommandBase & { readonly kind: "chain_status"; readonly chainId?: EvmChainId })
   | (ReadCommandBase & { readonly kind: "address"; readonly input: ReturnType<typeof addressInput> })
   | (ReadCommandBase & { readonly kind: "transaction"; readonly input: ReturnType<typeof transactionInput> })
   | (ReadCommandBase & { readonly kind: "balance"; readonly input: AccountBalanceInput })
@@ -138,18 +139,25 @@ const assertAllowedFlags = (parsed: ParsedTokens, allowed: ReadonlySet<string>):
   if ([...parsed.flags.keys()].some((name) => !allowed.has(name))) invalidInput();
 };
 
+const selectedChain = (parsed: ParsedTokens): {chainId?: EvmChainId} => {
+  const chainId = exactFlag(parsed, "--chain");
+  return chainId === undefined ? {} : { chainId: parseEvmChainId(chainId) };
+};
+
 const addressInput = (
   target: { readonly kind: "address"; readonly address: string } |
     { readonly kind: "active_wallet" },
   block: ReturnType<typeof parseBlockSelector>,
-) => parseCapabilityInput(addressInspectCapability, { target, block });
+  chain: {chainId?: EvmChainId},
+) => parseCapabilityInput(addressInspectCapability, {
+  ...chain, target, block });
 
-const transactionInput = (transactionHash: string) =>
-  parseCapabilityInput(transactionInspectCapability, { transactionHash });
+const transactionInput = (transactionHash: string, chain: {chainId?: EvmChainId}) =>
+  parseCapabilityInput(transactionInspectCapability, { transactionHash, ...chain });
 
 const parseAddress = (tokens: readonly string[]): ReadCliCommand => {
   const parsed = parseTokens(tokens, new Set(), new Set(["--active"]));
-  assertAllowedFlags(parsed, new Set(["--active", "--block"]));
+  assertAllowedFlags(parsed, new Set(["--active", "--block", "--chain"]));
   const active = parsed.flags.get("--active");
   if (!(
     (active === undefined && parsed.positionals.length === 1) ||
@@ -165,24 +173,25 @@ const parseAddress = (tokens: readonly string[]): ReadCliCommand => {
         ? { kind: "address", address: parsed.positionals[0] as string }
         : { kind: "active_wallet" },
       parseBlockSelector(exactFlag(parsed, "--block")),
+      selectedChain(parsed),
     ),
   });
 };
 
 const parseTransaction = (tokens: readonly string[]): ReadCliCommand => {
   const parsed = parseTokens(tokens);
-  assertAllowedFlags(parsed, new Set());
+  assertAllowedFlags(parsed, new Set(["--chain"]));
   if (parsed.positionals.length !== 1) return invalidInput();
   return Object.freeze({
     kind: "transaction",
     json: parsed.json,
-    input: transactionInput(parsed.positionals[0] as string),
+    input: transactionInput(parsed.positionals[0] as string, selectedChain(parsed)),
   });
 };
 
 const parseBalance = (tokens: readonly string[]): ReadCliCommand => {
   const parsed = parseTokens(tokens, new Set(["--token"]), new Set(["--active"]));
-  assertAllowedFlags(parsed, new Set(["--active", "--address", "--native", "--token", "--block"]));
+  assertAllowedFlags(parsed, new Set(["--active", "--address", "--native", "--token", "--block", "--chain"]));
   if (parsed.positionals.length !== 0) return invalidInput();
   const active = parsed.flags.get("--active");
   const address = exactFlag(parsed, "--address");
@@ -191,6 +200,7 @@ const parseBalance = (tokens: readonly string[]): ReadCliCommand => {
   const native = exactFlag(parsed, "--native");
   if (native !== "true" && native !== "false") return invalidInput();
   const input = {
+    ...selectedChain(parsed),
     account: active === undefined
       ? { kind: "address" as const, address }
       : { kind: "active_wallet" as const },
@@ -209,7 +219,7 @@ const parseBalance = (tokens: readonly string[]): ReadCliCommand => {
 
 const parseAssets = (tokens: readonly string[]): ReadCliCommand => {
   const parsed = parseTokens(tokens, new Set(), new Set(["--active"]));
-  assertAllowedFlags(parsed, new Set(["--active", "--address", "--limit", "--cursor"]));
+  assertAllowedFlags(parsed, new Set(["--active", "--address", "--limit", "--cursor", "--chain"]));
   if (parsed.positionals.length !== 0) return invalidInput();
   const active = parsed.flags.get("--active");
   const address = exactFlag(parsed, "--address");
@@ -220,6 +230,7 @@ const parseAssets = (tokens: readonly string[]): ReadCliCommand => {
   try {
     const decodedCursor: unknown = cursor === undefined ? undefined : JSON.parse(cursor);
     const input = accountAssetApplicationContracts.collection.parseInput({
+      ...selectedChain(parsed),
       account: active === undefined
         ? { kind: "address", address }
         : { kind: "active_wallet" },
@@ -273,9 +284,9 @@ export const parseReadCliCommand = (argumentsInput: readonly string[]): ReadCliC
     command === accountAssetInterfaceBindings.collection.cli.command) return parseAssets(tokens);
   if (domain === chainStatusInterface.cli.domain && command === chainStatusInterface.cli.command) {
     const parsed = parseTokens(tokens);
-    assertAllowedFlags(parsed, new Set());
+    assertAllowedFlags(parsed, new Set(["--chain"]));
     if (parsed.positionals.length !== 0) return invalidInput();
-    return Object.freeze({ kind: "chain_status", json: parsed.json });
+    return Object.freeze({ kind: "chain_status", ...selectedChain(parsed), json: parsed.json });
   }
   if (domain === addressInspectInterface.cli.domain && command === addressInspectInterface.cli.command) {
     return parseAddress(tokens);
@@ -314,6 +325,7 @@ const chainStatusHuman = (data: ChainStatusData): string => [
 
 const addressHuman = (data: AddressInspectData): string => [
   `${copy.label.account}: ${data.address}`,
+  `${copy.label.network}: ${networkText(data.block.chainId)}`,
   `${copy.label.block}: ${data.block.blockNumber}`,
   addressCodeCopy[data.status].label,
   addressCodeCopy[data.status].message,
@@ -324,6 +336,7 @@ const addressHuman = (data: AddressInspectData): string => [
 
 const transactionHuman = (data: TransactionInspectData): string => [
   `Transaction: ${data.transactionHash}`,
+  `${copy.label.network}: ${networkText(data.chainId)}`,
   `From: ${data.from}`,
   data.recipient.kind === "call"
     ? `To: ${data.recipient.address}`
@@ -338,12 +351,14 @@ const transactionHuman = (data: TransactionInspectData): string => [
         `Block: ${data.inclusion.block.blockNumber}`,
         `Receipt status: ${data.inclusion.receipt.status}`,
         `Gas used: ${data.inclusion.receipt.gasUsed.raw}`,
+        `Total network fee: ${data.inclusion.receipt.totalNetworkFee === null ? copy.label.unavailable : data.inclusion.receipt.totalNetworkFee.raw + " wei"}`,
       ]
     : []),
 ].join("\n");
 
 const balanceHuman = (data: AccountBalanceData): string => [
   `Account: ${data.account}`,
+  `${copy.label.network}: ${networkText(data.block.chainId)}`,
   `Block: ${data.block.blockNumber}`,
   data.native.status === "available"
     ? `Native balance: ${amountSummary(data.native.amount)}`
@@ -355,11 +370,12 @@ const balanceHuman = (data: AccountBalanceData): string => [
 
 const assetsHuman = (result: AccountAssetCollectionSuccess): string => {
   const view = projectAccountAssetCollectionView(result);
-  return [copy.title.accountBalances, `${copy.label.account}: ${view.account.address}`, `${copy.label.balance}: ${view.nativeBalance}`,
+  return [copy.title.accountBalances, `${copy.label.account}: ${view.account.address}`, `${copy.label.network}: ${networkText(view.account.chainId)}`, `${copy.label.balance}: ${view.nativeBalance}`,
     copy.scope.selectedTokens, ...view.balanceExplanations,
     ...view.assets.flatMap(entry => [
       `${copy.label.token}: ${entry.identity.label}`, `${copy.label.tokenAddress}: ${entry.identity.address}`,
-      `${copy.label.officialListing}: ${entry.classification.label}`,
+      ...(entry.classification.kind === "robinhood_stock_token" ? [`${copy.label.robinhoodAssetStatus}: ${entry.classification.status}`] : []),
+      ...(entry.classification.label === null ? [] : [`${copy.label.officialListing}: ${entry.classification.label}`]),
       ...(entry.classification.limitation === null ? [] : [entry.classification.limitation]),
       ...entry.quantity.fields.map(([label, value]) => `${label}: ${value}`),
       ...entry.quantity.limitations,
@@ -521,7 +537,7 @@ const requestForCommand = (
   if (identity.http.method === "GET") return {
       requestClass: "public_read",
       method: "GET",
-      path: identity.http.path,
+      path: command.kind === "chain_status" && command.chainId !== undefined ? identity.http.path + "/" + command.chainId : identity.http.path,
     };
   if (command.kind === "chain_status") {
     throw new TypeError("Chain status must use its declared GET binding.");
@@ -541,7 +557,7 @@ const parseSuccess = (
 ): CapabilitySuccess<unknown> =>
   parseCapabilitySuccess(
     identity.definition,
-    command.kind === "chain_status" ? {} : command.input,
+    command.kind === "chain_status" ? (command.chainId === undefined ? {} : { chainId: command.chainId }) : command.input,
     value,
   );
 
@@ -557,12 +573,35 @@ const humanSuccess = (command: DirectReadCliCommand, success: CapabilitySuccess<
   }
 };
 
+const accountReadGuidance = (
+  input: AccountAssetCollectionInput, failure: ApplicationFailure, afterConnect: boolean,
+): string | undefined => {
+  if (input.account.kind !== "active_wallet") return undefined;
+  const chain = input.chainId ?? productChainId;
+  const {code, retryable} = failure.error;
+  if (code === "wallet_account_unavailable") {
+    const message = `No eligible account on ${networkText(chain)}.`;
+    return input.chainId === undefined
+      ? `${message} For an approved Ethereum Mainnet account, use: ${productIdentifier} read assets --active --chain ${ethereumMainnetId}`
+      : message;
+  }
+  if (code === "wallet_account_selection_required") {
+    return `Select an account on ${networkText(chain)} with: ${productIdentifier} wallet select-account --chain ${chain}`;
+  }
+  if (afterConnect && code !== "request_aborted" && (code === "state_conflict" || retryable)) {
+    const flags = input.chainId === undefined ? "" : ` --chain ${input.chainId}`;
+    return `Retry with: ${productIdentifier} read assets --active${flags}`;
+  }
+  return undefined;
+};
+
 export const runReadCliCommand = async (
   runtime: RuntimeDispatchPort,
   client: LocalOperationClient,
   command: ReadCliCommand,
   output: ReadCliOutputPort,
   signal?: AbortSignal,
+  origin: "direct" | "after_connect" = "direct",
 ): Promise<number> => {
   if (command.kind === "assets") {
     const result = await client.invoke(accountAssetLocalOperationIdentities.collection, command.input, signal);
@@ -573,7 +612,11 @@ export const runReadCliCommand = async (
     }
     if (!result.ok) {
       if (command.json) output.writeOutput(`${canonicalJsonStringify(result.failure as unknown as CanonicalJson)}\n`);
-      else output.writeError(`${failureText(result.failure)}\n`);
+      else {
+        output.writeError(`${failureText(result.failure)}\n`);
+        const guidance = accountReadGuidance(command.input, result.failure, origin === "after_connect");
+        if (guidance !== undefined) output.writeError(`${guidance}\n`);
+      }
       return accountAssetInterfaceErrorMappings.get(result.failure.error.code).cliExitCode;
     }
     output.writeOutput(command.json

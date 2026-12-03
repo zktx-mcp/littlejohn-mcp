@@ -25,7 +25,7 @@ export type OfficialAssetSynchronizationResult =
 
 export interface OfficialAssetReadPort {
   synchronize(signal: AbortSignal): Promise<OfficialAssetSynchronizationResult>;
-  readStored(): CommittedOfficialAssetSnapshot | undefined;
+  readStored(requireCurrent?: boolean): CommittedOfficialAssetSnapshot | undefined;
 }
 
 export interface OfficialAssetSynchronizationPort extends OfficialAssetReadPort {
@@ -79,6 +79,7 @@ export const createOfficialAssetSynchronization = (
       });
     }
     if (sourceResult.status === "unavailable") {
+      if (prior !== undefined) dependencies.store.markRefreshFailed(prior.revision);
       return Object.freeze({
         status: "unavailable" as const,
         storedRevision: prior?.revision ?? null,
@@ -128,7 +129,7 @@ export const createOfficialAssetSynchronization = (
         reason: "request_aborted" as const,
       });
     },
-    readStored: () => dependencies.store.readSnapshot(),
+    readStored: (requireCurrent = false) => dependencies.store.readSnapshot(requireCurrent),
     close(): Promise<void> {
       if (closePromise !== undefined) return closePromise;
       let resolveClose!: () => void;

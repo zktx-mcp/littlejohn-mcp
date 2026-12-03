@@ -57,10 +57,10 @@ const fixture = async (options: { tools?: boolean; loseReply?: boolean; detailFa
     ledger: base.database.transactionLedgerStore() });
   const unexpected = async (): Promise<never> => { throw new Error("Unexpected domain call."); };
   const cards = new PresentationCardApplication({work: new PresentationWorkBudget(), ownerSignal: new AbortController().signal, readExecution: { execute: async () => { throw new Error("No chart read expected."); } }, clock: base.deps.clock, store: base.database.presentationCardStore(),
-    snapshots: base.database.presentationSnapshotStore(), reviews: application.presentations,
+    admitReviewDiscard: application.admitReviewDiscard, snapshots: base.database.presentationSnapshotStore(), reviews: application.presentations,
     domains: { signing: application.signing, exchange: application.exchange,
-      wallet: { prepareReview: unexpected, discardPreparedReview: () => {}, getReviewSource: () => { throw new Error("Unexpected wallet Review source."); }, getAccountSelection: unexpected, selectAccount: unexpected, review: unexpected, decide: unexpected, get: unexpected, getPresentation: unexpected, cancel: unexpected },
-      token: { prepareReview: unexpected, discardPreparedReview: () => {}, getReviewSource: () => { throw new Error("Unexpected Token Review source."); }, review: unexpected, decide: unexpected, getOperation: () => { throw new Error("Unexpected Token read."); } },
+      wallet: { prepareReview: unexpected, discardPreparedReview: () => {}, getReviewSource: () => { throw new Error("Unexpected wallet Review source."); }, getAccountSelection: unexpected, selectAccount: unexpected, review: unexpected, decide: unexpected, get: unexpected, readStoredOperation: () => {throw new Error("Unexpected stored Wallet operation read.");}, getPresentation: unexpected, cancel: unexpected },
+      token: { prepareReview: unexpected, discardPreparedReview: () => {}, getReviewSource: () => { throw new Error("Unexpected Token Review source."); }, review: unexpected, decide: unexpected, readStoredOperation: () => { throw new Error("Unexpected Token read."); } },
     } });
   const signal = new AbortController();
   const pendingActions: Promise<unknown>[] = [];
@@ -237,6 +237,7 @@ describe("stored results and user next actions", () => {
       controller.abort();
       await query;
       const record = fixture.activity.get(subject.account, subject.transactionHash);
+      if (!record) throw new Error("The pending transaction must have been recorded.");
       const before = captureCanonicalJson(record);
       const entry = presentationContracts.activityTransaction;
       const admitted = entry.parseResult(entry.parseInput(subject), record);

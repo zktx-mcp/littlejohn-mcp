@@ -14,7 +14,7 @@ import {walletProductRecoverySchema, walletCleanupRecoverySchema, type WalletPro
 import { parseWalletLocalRevision, nextWalletLocalRevision, walletLocalRevisionMaximum } from "../wallet/local-revision.js";
 import { walletAccountSelectionInputSchema, walletSelectAccountInputSchema, walletSelectAccountSuccessSchema, type WalletAccountPreference, type WalletSelectAccountInput, type WalletSelectAccountSuccess } from "../wallet/account-selection-contract.js";
 import { walletSdkCollectionLimit } from "../wallet/session-limits.js";
-import { productChainId } from "../registry/client.js";
+import { productChainId, productChainIds } from "../registry/client.js";
 import { CardError } from "../interfaces/mcp-app/card-errors.js";
 import { createPresentationCardStore } from "./presentation-card-store.js";
 import type { PresentationCardStore } from "../interfaces/mcp-app/card-contract.js";
@@ -49,11 +49,14 @@ import {
   assertCommittedOfficialAssetSnapshot,
   assertRobinhoodOfficialAssetSourceObservation,
   assertOfficialAssetSourceMember,
-  defaultStockTokenManifest,
+  defaultStockTokenManifest, defaultAssetsForChain,
   findOfficialAssetMember,
+  isActiveOfficialAsset,
+  officialAssetStatusSchema,
   officialAssetSnapshotRevisionByteLength,
   officialAssetSnapshotRevisionSchema,
   officialAssetSourceDefinition,
+  type StockFactoryVerification,
   stockFactoryVerificationSchema,
   type CommittedOfficialAssetSnapshot,
   type OfficialAssetSnapshotStore,
@@ -108,7 +111,7 @@ import type {
   WalletOperationStore,
   WalletOperationTransitionCommand,
 } from "../wallet/contracts.js";
-import { getRuntimeOperationFailure, RuntimeOperationError } from "./errors.js";
+import { getRuntimeOperationFailure, RuntimeOperationError, StoredRowReadError } from "./errors.js";
 import {
   syncDirectory,
   attestOwnerOnlyStateFile,
@@ -302,6 +305,7 @@ const rawResponseDigestField = boundedSqlText("raw_response_digest", "rawRespons
 const memberSetDigestField = boundedSqlText("member_set_digest", "memberSetDigest", 66);
 const candidateListDigestField = boundedSqlText("candidate_list_digest", "candidateListDigest", 66);
 const assetUidField = boundedSqlText("asset_uid", "assetUid", 66);
+const assetStatusField = boundedSqlText("asset_status", "assetStatus", Math.max(...officialAssetStatusSchema.options.map(value => value.length)));
 const sourceNameField = boundedSqlText("source_name", "sourceName", tokenDisplayTextLimits.utf8Bytes, true);
 const sourceSymbolField = boundedSqlText("source_symbol", "sourceSymbol", tokenDisplayTextLimits.utf8Bytes, true);
 const snapshotIdField = boundedSqlText("snapshot_id", "snapshotId", 71);
@@ -529,6 +533,9 @@ const decodeStoredAccountRecordKey = (row: SqliteRow): AccountRecordKey => decod
 const tokenCatalogStorageError = (error: unknown): Error => {
   if (error instanceof TokenCatalogOperationError) return error;
   const runtimeFailure = getRuntimeOperationFailure(error);
+  if (runtimeFailure !== undefined && error instanceof Error && error.cause instanceof StoredRowReadError) {
+    return new TokenCatalogOperationError(runtimeFailure.error.code, {cause: error.cause});
+  }
   if (runtimeFailure !== undefined) return new TokenCatalogOperationError(
     runtimeFailure.error.code === "runtime_busy" ? "runtime_state_unavailable" : runtimeFailure.error.code,
   );
@@ -851,6 +858,7 @@ const decodeOfficialAssetMemberRow = (raw: SqliteRow): OfficialAssetSourceMember
   const sourceName = sourceNameField.read(raw);
   const sourceSymbol = sourceSymbolField.read(raw);
   return assertOfficialAssetSourceMember({
+    status: officialAssetStatusSchema.parse(assetStatusField.read(raw)),
     assetUid: assetUidField.read(raw) as never,
     contractAddress: contractAddressField.read(raw) as never,
     ...(sourceName === null ? {} : { sourceName }),
@@ -879,6 +887,29 @@ const storageError = (error: unknown): Error => {
     return new RuntimeOperationError("runtime_busy");
   }
   return new RuntimeOperationError("runtime_state_unavailable");
+};
+
+// Only a returned row is decoded here. Profile and file-lease checks surround
+// this read and cannot be mistaken for a missing or unreadable detail.
+const readExactStoredRow = <T>(select: () => SqliteRow[], decode: (row: SqliteRow) => T): T | null => {
+  let rows: SqliteRow[];
+  try { rows = select(); }
+  catch (error) {
+    const code = error instanceof Error && "code" in error ? String(error.code) : "";
+    const busy = sqliteContentionCodes.has(code);
+    if (busy || /^SQLITE_IOERR(?:_|$)/u.test(code)) {
+      const failure = busy ? "runtime_busy" : "runtime_state_unavailable";
+      throw new RuntimeOperationError(failure, {cause: new StoredRowReadError("unavailable")});
+    }
+    throw error;
+  }
+  if (rows.length === 0) return null;
+  try {
+    if (rows.length !== 1 || rows[0] === undefined) throw new TypeError("Stored identity is not unique.");
+    return decode(rows[0]);
+  } catch {
+    throw new RuntimeOperationError("runtime_state_unavailable", {cause: new StoredRowReadError("inconsistent")});
+  }
 };
 
 const exclusive = <Result>(database: Database.Database, operation: () => Result): Result => {
@@ -1138,8 +1169,13 @@ const canonicalStoredArray = (text: string): string[] => {
   }
   return value as string[];
 };
+const storedProductChains = (database: Database.Database): EvmChainId[] => {
+  const exists = database.prepare("SELECT 1 FROM chain WHERE chain_id = ?");
+  return productChainIds.filter(chainId => exists.get(chainId) !== undefined);
+};
 const readWalletNamespacesRaw = (database: Database.Database, profileId: string): readonly WalletNamespace[] => {
   const fields = walletNamespaceFields;
+  const supported: readonly string[] = storedProductChains(database);
   const rows = database.prepare(`SELECT ${Object.values(fields).map((field) => field.projection()).join(", ")}
     FROM wallet_namespace ORDER BY namespace_key LIMIT ?`).all(walletConnectionLimits.namespaces + 1) as SqliteRow[];
   if (rows.length > walletConnectionLimits.namespaces) throw new TypeError("Stored Wallet namespace count is invalid.");
@@ -1154,9 +1190,9 @@ const readWalletNamespacesRaw = (database: Database.Database, profileId: string)
       const chain = walletMemberFields.chain.read(member);
       const address = walletMemberFields.address.read(member);
       if (walletMemberFields.profile.read(member) !== profileId ||
-          (walletAccountChain(account) === productChainId
-            ? chain !== productChainId || `${chain}:${address}` !== account
-            : chain !== null || address !== null)) throw new TypeError("Stored Wallet membership is inconsistent.");
+          (chain === null
+            ? address !== null || (supported.includes(productChainId) && walletAccountChain(account) === productChainId)
+            : !supported.includes(chain) || `${chain}:${address}` !== account)) throw new TypeError("Stored Wallet membership is inconsistent.");
       return account;
     });
     const chains = fields.chains.read(row);
@@ -1204,7 +1240,7 @@ const readWalletRaw = (database: Database.Database): WalletConnectionRecord => d
 
 const readWalletPreferenceRaw = (database: Database.Database, chainIdInput: EvmChainId): WalletAccountPreference => {
     const { chainId } = walletAccountSelectionInputSchema.parse({ chainId: chainIdInput });
-    if (chainId !== productChainId) throw new RuntimeOperationError("invalid_input");
+    if (!productChainIds.includes(chainId)) throw new RuntimeOperationError("invalid_input");
     const profile = readProfileRaw(database);
     const connectionField = boundedSqlText("connection_id", "connectionId", walletConnectionStorageLimits.connectionId, true);
     const addressField = boundedSqlText("account_address", "address", storedAddressBytes, true);
@@ -1250,17 +1286,20 @@ const tokenInspectionSelect = `SELECT ${chainIdField.projection()},
   FROM token_contract_inspection`;
 
 const readOfficialAssetSnapshotRaw = (
-  database: Database.Database,
+  database: Database.Database, requireCurrent = false,
 ): CommittedOfficialAssetSnapshot | undefined => database.transaction(() => {
   const rows = database.prepare(`SELECT ${chainIdField.projection()},
     ${sourceUriField.projection()}, ${sourceObservedAtField.projection()},
     ${rawResponseDigestField.projection()}, ${memberSetDigestField.projection()},
     ${candidateListDigestField.projection()}, ${sourceRevisionField.projection()},
+    CASE WHEN typeof(refresh_failed) = 'integer' THEN refresh_failed END AS refreshFailed,
     ${updatedAtField.projection()} FROM robinhood_asset_snapshot ORDER BY chain_id LIMIT 2`)
     .all() as SqliteRow[];
   if (rows.length > 1) throw new Error("Official asset snapshot identity is not unique.");
   const raw = rows[0];
   if (raw === undefined) return undefined;
+  if (raw["refreshFailed"] !== 0 && raw["refreshFailed"] !== 1) throw new Error("Stored official refresh status is invalid.");
+  if (requireCurrent && raw["refreshFailed"] === 1) return undefined;
   const row: OfficialAssetSnapshotRow = {
     chainId: chainIdField.read(raw),
     sourceUri: sourceUriField.read(raw),
@@ -1273,7 +1312,7 @@ const readOfficialAssetSnapshotRaw = (
   };
   const members = database.prepare(`SELECT ${chainIdField.projection()},
     ${contractAddressField.projection()}, ${assetUidField.projection()},
-    ${sourceNameField.projection()}, ${sourceSymbolField.projection()} FROM robinhood_asset
+    ${assetStatusField.projection()}, ${sourceNameField.projection()}, ${sourceSymbolField.projection()} FROM robinhood_asset
     WHERE chain_id = ? ORDER BY asset_uid, contract_address LIMIT ?`)
     .all(row.chainId, officialAssetSourceDefinition.memberLimit + 1) as SqliteRow[];
   if (members.length > officialAssetSourceDefinition.memberLimit) {
@@ -1300,9 +1339,11 @@ const validateDatabaseState = (database: Database.Database): void => {
   // Current authority and its exact recovery targets are startup inputs.
   // Retained history is admitted only by the exact/page reader that consumes it.
   readWalletRaw(database);
-  readWalletPreferenceRaw(database, productChainId);
-  const chain = database.prepare(`SELECT ${chainIdField.projection()} FROM chain WHERE chain_id = ? LIMIT 1`).get(productChainId) as SqliteRow | undefined;
-  if (chain !== undefined && chainIdField.read(chain) !== productChainId) throw new Error("Configured chain is inconsistent.");
+  for (const chainId of productChainIds) {
+    readWalletPreferenceRaw(database, chainId);
+    const chain = database.prepare(`SELECT ${chainIdField.projection()} FROM chain WHERE chain_id = ? LIMIT 1`).get(chainId) as SqliteRow | undefined;
+    if (chain !== undefined && chainIdField.read(chain) !== chainId) throw new Error("Configured chain is inconsistent.");
+  }
 };
 
 const bootstrapFreshDatabase = (database: Database.Database, now: UtcTimestamp): void => {
@@ -1649,6 +1690,7 @@ export class ProductDatabase {
   readonly #presentationSnapshotStore: PresentationSnapshotStore;
   readonly #presentationCardStore: PresentationCardStore;
   readonly #transactionLedgerStore: TransactionLedgerStore;
+  readonly #configuredChains = new Set<EvmChainId>([productChainId]);
   #databaseClosed = false;
   #mainLeaseClosed = false;
   #writeTransaction: { readonly afterCommit: (() => void)[] } | undefined;
@@ -1705,7 +1747,13 @@ export class ProductDatabase {
       transition: (command) => this.transitionWalletOperation(command),
     } satisfies WalletOperationStore);
     this.#officialAssetSnapshotStore = Object.freeze({
-      readSnapshot: () => this.readOfficialAssetSnapshot(),
+      readSnapshot: (requireCurrent = false) => this.readOfficialAssetSnapshot(requireCurrent),
+      markRefreshFailed: (revision) => {
+        this.#writeWithIdentity(() => {
+          if (this.#database.prepare("UPDATE robinhood_asset_snapshot SET refresh_failed = 1 WHERE revision = ?")
+            .run(revision).changes !== 1) throw new RuntimeOperationError("state_conflict");
+        });
+      },
       replaceSnapshot: (snapshot, expectedRevision) =>
         this.replaceOfficialAssetSnapshot(snapshot, expectedRevision),
     } satisfies OfficialAssetSnapshotStore);
@@ -1740,6 +1788,7 @@ export class ProductDatabase {
       readResultChunk: (input) => this.readPresentationSnapshotResultChunk(input),
     } satisfies PresentationSnapshotStore);
     this.#presentationCardStore = createPresentationCardStore(this.#database, {
+      afterCommit: (cleanup) => this.#afterWriteCommit(cleanup),
       read: (operation) => {
         try { return this.#readWithIdentity(operation); }
         catch (error) { throw error instanceof CardError ? error : storageError(error); }
@@ -1806,17 +1855,22 @@ export class ProductDatabase {
   presentationSnapshotStore(): PresentationSnapshotStore { return this.#presentationSnapshotStore; }
   transactionLedgerStore(): TransactionLedgerStore { return this.#transactionLedgerStore; }
 
-  private readLedgerRecord(accountInput: EvmAccountIdentity, hashInput: Parameters<TransactionLedgerStore["read"]>[1]): TransactionLedgerRecord | null {
+  private readLedgerRecord(accountInput: EvmAccountIdentity, hashInput: Parameters<TransactionLedgerStore["read"]>[1], forWrite = false): TransactionLedgerRecord | null {
     try {
       const account = parseEvmAccountIdentity(accountInput);
       const hash = parseHash32(hashInput);
       return this.#readWithIdentity(() => {
         this.readLedgerRevision(account);
-        const rows = this.#database.prepare(`${ledgerSelect} WHERE chain_id = ? AND transaction_hash = ? LIMIT 2`).all(account.chainId, hash) as SqliteRow[];
+        const address = forWrite ? null : account.address;
+        const rows = this.#database.prepare(`${ledgerSelect} WHERE chain_id = ? AND transaction_hash = ?
+          AND (? IS NULL OR account_address = ?) LIMIT 2`).all(account.chainId, hash, address, address) as SqliteRow[];
         if (rows.length > 1) throw new Error("Transaction ledger key is duplicated.");
         if (rows[0] === undefined) return null;
         const record = decodeLedgerRow(rows[0]);
-        if (record.account.address !== account.address) throw new Error("Transaction hash has another account attribution.");
+        if (record.account.address !== account.address) {
+          if (forWrite) throw new RuntimeOperationError("state_conflict");
+          return null;
+        }
         return record;
       });
     } catch (error) { throw storageError(error); }
@@ -1866,7 +1920,7 @@ export class ProductDatabase {
       return this.#writeWithIdentity(() => {
         const revision = this.readLedgerRevision(captured.account);
         if (expected !== undefined && expected !== revision) throw new RuntimeOperationError("state_conflict");
-        const old = this.readLedgerRecord(captured.account, captured.transactionHash);
+        const old = this.readLedgerRecord(captured.account, captured.transactionHash, true);
         assertLedgerTransition(old, captured);
         const text = canonicalJsonStringify(captureCanonicalJson(captured));
         if (old !== null && canonicalJsonStringify(captureCanonicalJson(old)) === text) return revision;
@@ -2171,6 +2225,17 @@ export class ProductDatabase {
     } catch (error) { throw storageError(error); }
   }
 
+  private retainWalletAccount(profileId: string, account: EvmAccountIdentity): void {
+    this.#database.prepare(`INSERT INTO account(profile_id, chain_id, account_address)
+    VALUES (?, ?, ?) ON CONFLICT(profile_id, chain_id, account_address) DO NOTHING`)
+    .run(profileId, account.chainId, account.address);
+    const rows = this.#database.prepare(`${accountSelect}
+    WHERE profile_id = ? AND chain_id = ? AND account_address = ?`)
+    .all(profileId, account.chainId, account.address) as SqliteRow[];
+    if (rows.length !== 1 || rows[0] === undefined) throw new Error("Account persistence failed.");
+    decodeStoredAccountRecordKey(rows[0]);
+  }
+
   private insertConfiguredChainIfAbsent(chainIdInput: EvmChainId): void {
     try {
       const chainId = parseEvmChainId(chainIdInput);
@@ -2183,6 +2248,7 @@ export class ProductDatabase {
           throw new Error("Configured chain identity is unavailable.");
         }
       });
+      if (productChainIds.includes(chainId)) this.#configuredChains.add(chainId);
     } catch (error) { throw storageError(error); }
   }
 
@@ -2255,23 +2321,26 @@ export class ProductDatabase {
         const revision = nextWalletLocalRevision(current.revision);
         const values = encodeWalletConnectionStorage(connection);
         assertWalletConnectionStorageSize(values, revision);
-        const permissions = connection.status === "connected" ? walletAccountPermissions(connection.namespaces, productChainId) : [];
-        const preference = this.readWalletPreferenceRaw(productChainId);
-        // A complete source set proves loss even when a pending proposal keeps the public projection unknown.
-        const sourceLost = preference.connectionId !== null && observedSourceIds !== null && !observedSourceIds.includes(preference.connectionId);
-        const accountLost = preference.account !== null && connection.status === "connected" &&
-          (preference.connectionId !== connection.connectionId || !permissions.some((permission) => sameEvmAccountIdentity(permission.account, preference.account!)));
-        const selectionRevision = preference.account !== null && (sourceLost || accountLost)
-          ? nextWalletLocalRevision(preference.selectionRevision) : preference.selectionRevision;
-        for (const { account } of permissions) {
-          this.#database.prepare(`INSERT INTO account(profile_id, chain_id, account_address)
-            VALUES (?, ?, ?) ON CONFLICT(profile_id, chain_id, account_address) DO NOTHING`)
-            .run(profile.profileId, account.chainId, account.address);
-          const rows = this.#database.prepare(`${accountSelect}
-            WHERE profile_id = ? AND chain_id = ? AND account_address = ?`)
-            .all(profile.profileId, account.chainId, account.address) as SqliteRow[];
-          if (rows.length !== 1 || rows[0] === undefined) throw new Error("Account persistence failed.");
-          decodeStoredAccountRecordKey(rows[0]);
+        const storedChains = storedProductChains(this.#database);
+        const supportedChains: ReadonlySet<string> = new Set(storedChains.filter(chainId => this.#configuredChains.has(chainId)));
+        for (const chainId of storedChains) {
+          const permissions = connection.status === "connected" ? walletAccountPermissions(connection.namespaces, chainId) : [];
+          const preference = this.readWalletPreferenceRaw(chainId);
+          // A complete source set proves loss even when a pending proposal keeps the public projection unknown.
+          const sourceLost = preference.connectionId !== null && observedSourceIds !== null && !observedSourceIds.includes(preference.connectionId);
+          const accountLost = preference.account !== null && connection.status === "connected" &&
+            (preference.connectionId !== connection.connectionId || !permissions.some((permission) => sameEvmAccountIdentity(permission.account, preference.account!)));
+          const selectionRevision = preference.account !== null && (sourceLost || accountLost)
+            ? nextWalletLocalRevision(preference.selectionRevision) : preference.selectionRevision;
+          if (supportedChains.has(chainId)) {
+            for (const { account } of permissions) this.retainWalletAccount(profile.profileId, account);
+          }
+          if (selectionRevision !== preference.selectionRevision) {
+            const invalidated = this.#database.prepare(`UPDATE wallet_account_preference SET connection_id = NULL, account_address = NULL,
+              selection_revision = ? WHERE profile_id = ? AND chain_id = ? AND selection_revision = ?`)
+              .run(BigInt(selectionRevision), profile.profileId, chainId, BigInt(preference.selectionRevision));
+            if (invalidated.changes !== 1) throw new RuntimeOperationError("state_conflict");
+          }
         }
         this.#database.prepare("DELETE FROM wallet_namespace_account").run();
         this.#database.prepare("DELETE FROM wallet_namespace").run();
@@ -2281,7 +2350,7 @@ export class ProductDatabase {
               VALUES (?, ?, ?, ?)`).run(namespace.key, canonicalJsonStringify(captureCanonicalJson(namespace.methods)),
                 canonicalJsonStringify(captureCanonicalJson(namespace.events)), namespace.chains === undefined ? null : canonicalJsonStringify(captureCanonicalJson(namespace.chains)));
             for (const accountId of namespace.accounts) {
-              const native = walletAccountChain(accountId) === productChainId ? parseCaip10EvmAccount(accountId) : null;
+              const native = supportedChains.has(walletAccountChain(accountId)) ? parseCaip10EvmAccount(accountId) : null;
               this.#database.prepare(`INSERT INTO wallet_namespace_account(namespace_key, account_id, profile_id, native_chain_id, native_address)
                 VALUES (?, ?, ?, ?, ?)`).run(namespace.key, accountId, profile.profileId, native?.chainId ?? null, native?.address ?? null);
             }
@@ -2294,12 +2363,6 @@ export class ProductDatabase {
           WHERE singleton = 1 AND revision = ?`).run(BigInt(revision), productBytes, cleanupBytes,
             values.status, values.reason, values.connectionId, values.expiresAt, values.sessionCount, updatedAt, BigInt(expectedRevision));
         if (result.changes !== 1) throw new RuntimeOperationError("state_conflict");
-        if (selectionRevision !== preference.selectionRevision) {
-          const invalidated = this.#database.prepare(`UPDATE wallet_account_preference SET connection_id = NULL, account_address = NULL,
-            selection_revision = ? WHERE profile_id = ? AND chain_id = ? AND selection_revision = ?`)
-            .run(BigInt(selectionRevision), profile.profileId, productChainId, BigInt(preference.selectionRevision));
-          if (invalidated.changes !== 1) throw new RuntimeOperationError("state_conflict");
-        }
         if (recoveryTransition !== undefined) {
           const operation = this.transitionWalletOperation(recoveryTransition);
           if (!isWalletOperationTerminalState(operation.state)) throw new Error("Wallet recovery operation successor must be terminal.");
@@ -2323,15 +2386,18 @@ export class ProductDatabase {
     const profile = readProfileRaw(this.#database);
     if (profile.profileId !== this.#profileId) throw new Error("Wallet recovery profile is unavailable.");
     readOwnerRaw(this.#database);
-    const preference = readWalletPreferenceRaw(this.#database, productChainId);
-    const accounts = current.connection.status === "connected"
-      ? walletAccountPermissions(current.connection.namespaces, productChainId).map((permission) => permission.account) : [];
-    if (preference.account !== null) accounts.push(preference.account);
-    for (const account of accounts) {
+    const orphan = this.#database.prepare(`SELECT 1 FROM wallet_namespace_account AS w
+      WHERE w.profile_id = ? AND w.native_chain_id IS NOT NULL AND NOT EXISTS
+      (SELECT 1 FROM account AS a WHERE a.profile_id = w.profile_id AND a.chain_id = w.native_chain_id
+        AND a.account_address = w.native_address) LIMIT 1`).get(profile.profileId);
+    if (orphan !== undefined) throw new Error("Wallet recovery retained account is unavailable.");
+    for (const chainId of storedProductChains(this.#database)) {
+      const preference = readWalletPreferenceRaw(this.#database, chainId);
+      if (preference.account === null) continue;
       const rows = this.#database.prepare(`${accountSelect}
         WHERE profile_id = ? AND chain_id = ? AND account_address = ? LIMIT 2`)
-        .all(profile.profileId, account.chainId, account.address) as SqliteRow[];
-      if (rows.length !== 1 || rows[0] === undefined) throw new Error("Wallet recovery retained account is unavailable.");
+        .all(profile.profileId, chainId, preference.account.address) as SqliteRow[];
+      if (rows.length !== 1 || rows[0] === undefined) throw new Error("Wallet recovery preferred account is unavailable.");
       decodeStoredAccountRecordKey(rows[0]);
     }
     if (current.productRecovery?.operationId !== null && current.productRecovery?.operationId !== undefined) {
@@ -2360,7 +2426,7 @@ export class ProductDatabase {
   private selectWalletAccount(inputValue: WalletSelectAccountInput, cardAdmission?: CardDecisionAdmission): WalletSelectAccountSuccess {
     try {
       const input = walletSelectAccountInputSchema.parse(inputValue);
-      if (input.chainId !== productChainId) throw new RuntimeOperationError("invalid_input");
+      if (!this.#configuredChains.has(input.chainId)) throw new RuntimeOperationError("invalid_input");
       return this.#writeWithIdentity(() => {
         const profile = readProfileRaw(this.#database);
         const current = readWalletRaw(this.#database);
@@ -2455,17 +2521,19 @@ export class ProductDatabase {
       const profile = readProfileRaw(this.#database);
       const inputField = boundedSqlBlob("input_json", "input", walletReviewRequestUtf8Bytes);
       const reviewField = boundedSqlBlob("review_json", "review", persistedOperationJsonLimits.walletBytes);
-      const rows = this.#database.prepare(`SELECT ${inputField.projection()}, ${reviewField.projection()}
-        FROM wallet_review WHERE profile_id = ? AND operation_id = ? LIMIT 2`).all(profile.profileId, operationId) as SqliteRow[];
-      if (rows.length !== 1 || rows[0] === undefined) throw new WalletOperationError("wallet_operation_not_found");
-      const inputText = decodeStoredUtf8(inputField.read(rows[0]));
-      const reviewText = decodeStoredUtf8(reviewField.read(rows[0]));
-      const input = walletManagementContracts.review.parseInput(JSON.parse(inputText));
-      const review = parseWalletReview(JSON.parse(reviewText));
-      if (canonicalJsonStringify(captureCanonicalJson(input)) !== inputText || canonicalJsonStringify(captureCanonicalJson(review)) !== reviewText ||
-          review.operationId !== operationId) throw new RuntimeOperationError("runtime_state_unavailable");
-      walletManagementContracts.review.parsePublicSuccess(input, {status: "review", review});
-      return Object.freeze({input, review});
+      const source = readExactStoredRow(() => this.#database.prepare(`SELECT ${inputField.projection()}, ${reviewField.projection()}
+        FROM wallet_review WHERE profile_id = ? AND operation_id = ? LIMIT 2`).all(profile.profileId, operationId) as SqliteRow[], row => {
+        const inputText = decodeStoredUtf8(inputField.read(row));
+        const reviewText = decodeStoredUtf8(reviewField.read(row));
+        const input = walletManagementContracts.review.parseInput(JSON.parse(inputText));
+        const review = parseWalletReview(JSON.parse(reviewText));
+        if (canonicalJsonStringify(captureCanonicalJson(input)) !== inputText || canonicalJsonStringify(captureCanonicalJson(review)) !== reviewText ||
+            review.operationId !== operationId) throw new TypeError("Stored Wallet Review does not match its input or operation ID.");
+        walletManagementContracts.review.parsePublicSuccess(input, {status: "review", review});
+        return Object.freeze({input, review});
+      });
+      if (source === null) throw new WalletOperationError("wallet_operation_not_found");
+      return source;
     }); } catch (error) { throw error instanceof WalletOperationError ? error : storageError(error); }
   }
 
@@ -2524,14 +2592,10 @@ export class ProductDatabase {
       const operationId = operationIdSchema.parse(operationIdInput);
       return this.#readWithIdentity(() => {
         const profile = readProfileRaw(this.#database);
-        const rows = this.#database.prepare(`${walletOperationSelect}
+        return readExactStoredRow(() => this.#database.prepare(`${walletOperationSelect}
           WHERE profile_id = ? AND operation_id = ?`)
-          .all(profile.profileId, operationId) as SqliteRow[];
-        if (rows.length === 0) return null;
-        if (rows.length !== 1 || rows[0] === undefined) {
-          throw new Error("Wallet operation identity is not unique.");
-        }
-        return decodeWalletOperationRow(rows[0], profile.profileId);
+          .all(profile.profileId, operationId) as SqliteRow[],
+          row => decodeWalletOperationRow(row, profile.profileId));
       });
     } catch (error) { throw storageError(error); }
   }
@@ -2654,8 +2718,8 @@ export class ProductDatabase {
     } catch (error) { throw storageError(error); }
   }
 
-  private readOfficialAssetSnapshot(): CommittedOfficialAssetSnapshot | undefined {
-    try { return this.#readWithIdentity(() => readOfficialAssetSnapshotRaw(this.#database)); }
+  private readOfficialAssetSnapshot(requireCurrent: boolean): CommittedOfficialAssetSnapshot | undefined {
+    try { return this.#readWithIdentity(() => readOfficialAssetSnapshotRaw(this.#database, requireCurrent)); }
     catch (error) { throw storageError(error); }
   }
 
@@ -2692,6 +2756,7 @@ export class ProductDatabase {
           raw_response_digest = excluded.raw_response_digest,
           member_set_digest = excluded.member_set_digest,
           candidate_list_digest = excluded.candidate_list_digest,
+          refresh_failed = 0,
           revision = excluded.revision,
           updated_at = excluded.updated_at`)
           .run(
@@ -2705,13 +2770,14 @@ export class ProductDatabase {
             snapshot.sourceObservedAt,
           );
         const insert = this.#database.prepare(`INSERT INTO robinhood_asset(
-          chain_id, contract_address, asset_uid, source_name, source_symbol
-        ) VALUES (?, ?, ?, ?, ?)`);
+          chain_id, contract_address, asset_uid, asset_status, source_name, source_symbol
+        ) VALUES (?, ?, ?, ?, ?, ?)`);
         for (const member of snapshot.members) {
           insert.run(
             snapshot.chainId,
             member.contractAddress,
             member.assetUid,
+            member.status,
             member.sourceName ?? null,
             member.sourceSymbol ?? null,
           );
@@ -2896,7 +2962,10 @@ export class ProductDatabase {
   ): ReturnType<AccountTokenSelectionStore["initializeDefaults"]> {
     try {
       const account = evmAccountIdentitySchema.parse(input.account);
-      const snapshotRevision = officialAssetSnapshotRevisionSchema.parse(input.snapshotRevision);
+      const snapshotRevision = officialAssetSnapshotRevisionSchema.nullable().parse(input.snapshotRevision);
+      if ((account.chainId === productChainId) !== (snapshotRevision !== null) || !this.#configuredChains.has(account.chainId)) {
+        throw new RuntimeOperationError("invalid_input");
+      }
       const now = parseUtcTimestamp(input.now);
       return this.#writeWithIdentity(() => {
         const profile = readProfileRaw(this.#database);
@@ -2907,22 +2976,25 @@ export class ProductDatabase {
           throw new RuntimeOperationError("state_conflict");
         }
         decodeStoredAccountRecordKey(accountRows[0]);
-        const snapshot = readOfficialAssetSnapshotRaw(this.#database);
-        if (snapshot === undefined || snapshot.revision !== snapshotRevision) {
+        const snapshot = snapshotRevision === null ? undefined : readOfficialAssetSnapshotRaw(this.#database, true);
+        if (snapshotRevision !== null && snapshot?.revision !== snapshotRevision) {
           throw new RuntimeOperationError("state_conflict");
         }
         const currentState = this.getTokenSelectionStateRaw(profile.profileId, account);
         if (currentState?.defaultsInitialized === true) {
           return Object.freeze({ state: currentState, selections: Object.freeze([]) });
         }
-        const missing = defaultStockTokenManifest.assets.filter((entry) => {
+        const defaults = defaultAssetsForChain(account.chainId);
+        if (snapshot === undefined && defaults.length === 0) throw new RuntimeOperationError("state_conflict");
+        const missing = defaults.filter((entry, rank) => {
           const asset = erc20AssetIdentitySchema.parse({
             kind: "erc20", chainId: account.chainId, address: entry.contractAddress,
           });
           if (this.getTokenSelectionRaw(profile.profileId, account, asset) !== undefined) return false;
+          if (snapshot === undefined) return true;
           const member = findOfficialAssetMember(snapshot, entry.contractAddress);
-          if (member === undefined) return false;
-          if (member.assetUid !== entry.assetUid) {
+          if (!isActiveOfficialAsset(member)) return false;
+          if (member.assetUid !== defaultStockTokenManifest.assets[rank]?.assetUid) {
             throw new RuntimeOperationError("state_conflict");
           }
           return true;
@@ -2930,37 +3002,25 @@ export class ProductDatabase {
         if (missing.length !== input.verifiedDefaults.length) {
           throw new RuntimeOperationError("state_conflict");
         }
-        const verifiedDefaults = input.verifiedDefaults.map((item) => {
-          const parsedVerification = stockFactoryVerificationSchema.safeParse(
-            item.verification,
-          );
-          if (!parsedVerification.success) {
-            throw new RuntimeOperationError("state_conflict");
+        let block: StockFactoryVerification["block"] | undefined;
+        for (const [index, supplied] of input.verifiedDefaults.entries()) {
+          const expected = missing[index]!;
+          if (supplied.asset.kind !== "erc20" || supplied.asset.chainId !== account.chainId ||
+              supplied.asset.address !== expected.contractAddress) throw new RuntimeOperationError("state_conflict");
+          if (snapshot === undefined) {
+            if (supplied.verification !== null) throw new RuntimeOperationError("state_conflict");
+            continue;
           }
-          return Object.freeze({
-            asset: item.asset,
-            verification: parsedVerification.data,
-          });
-        });
-        for (let index = 0; index < missing.length; index += 1) {
-          const expected = missing[index];
-          const supplied = verifiedDefaults[index];
-          if (expected === undefined || supplied === undefined ||
-            supplied.asset.chainId !== account.chainId ||
-            supplied.asset.address !== expected.contractAddress ||
-            supplied.verification.assetUid !== expected.assetUid ||
-            supplied.verification.contractAddress !== expected.contractAddress ||
-            supplied.verification.block.chainId !== account.chainId) {
-            throw new RuntimeOperationError("state_conflict");
-          }
+          const parsed = stockFactoryVerificationSchema.safeParse(supplied.verification);
+          if (!parsed.success) throw new RuntimeOperationError("state_conflict");
+          const proof = parsed.data;
+          const member = findOfficialAssetMember(snapshot, expected.contractAddress);
+          if (proof.assetUid !== member?.assetUid || proof.contractAddress !== expected.contractAddress ||
+              proof.block.chainId !== account.chainId || (block !== undefined &&
+              (block.blockHash !== proof.block.blockHash || block.blockNumber !== proof.block.blockNumber ||
+               block.blockTimestamp !== proof.block.blockTimestamp))) throw new RuntimeOperationError("state_conflict");
+          block = proof.block;
         }
-        const verificationBlock = verifiedDefaults[0]?.verification.block;
-        if (verificationBlock !== undefined && verifiedDefaults.some((item) =>
-          item.verification.block.chainId !== verificationBlock.chainId ||
-          item.verification.block.blockHash !== verificationBlock.blockHash ||
-          item.verification.block.blockNumber !== verificationBlock.blockNumber ||
-          item.verification.block.blockTimestamp !== verificationBlock.blockTimestamp
-        )) throw new RuntimeOperationError("state_conflict");
         const stateRevision = tokenSelectionSetRevisionSchema.parse(
           randomBytes(tokenCatalogContractLimits.selectionRevisionBytes).toString("base64url"),
         );
@@ -2981,7 +3041,7 @@ export class ProductDatabase {
           if (update.changes !== 1) throw new RuntimeOperationError("state_conflict");
         }
         const selections: TokenSelection[] = [];
-        for (const item of verifiedDefaults) {
+        for (const item of input.verifiedDefaults) {
           this.#database.prepare(`INSERT INTO contract(chain_id, contract_address) VALUES (?, ?)
             ON CONFLICT(chain_id, contract_address) DO NOTHING`).run(account.chainId, item.asset.address);
           this.#database.prepare(`INSERT INTO token_contract(chain_id, contract_address) VALUES (?, ?)
@@ -3060,17 +3120,19 @@ export class ProductDatabase {
     const profile = readProfileRaw(this.#database);
     const inputField = boundedSqlBlob("input_json", "input", presentationSnapshotLimits.inputBytes);
     const resultField = boundedSqlBlob("result_json", "result", persistedOperationJsonLimits.tokenSelectionBytes);
-    const rows = this.#database.prepare(`SELECT ${inputField.projection()}, ${resultField.projection()} FROM token_selection_review
-      WHERE profile_id = ? AND operation_id = ? LIMIT 2`).all(profile.profileId, operationId) as SqliteRow[];
-    if (rows.length !== 1 || rows[0] === undefined) throw new TokenCatalogOperationError("token_operation_not_found");
-    const inputText = decodeStoredUtf8(inputField.read(rows[0]));
-    const resultText = decodeStoredUtf8(resultField.read(rows[0]));
-    const contract = tokenCatalogApplicationContracts.selectionChangeReview;
-    const input = contract.parseInput(JSON.parse(inputText));
-    const result = contract.parsePublicSuccess(input, JSON.parse(resultText));
-    if (canonicalJsonStringify(captureCanonicalJson(input)) !== inputText || canonicalJsonStringify(captureCanonicalJson(result)) !== resultText ||
-        result.review.operationId !== operationId) throw new TokenCatalogOperationError("runtime_state_unavailable");
-    return Object.freeze({input, result});
+    const source = readExactStoredRow(() => this.#database.prepare(`SELECT ${inputField.projection()}, ${resultField.projection()} FROM token_selection_review
+      WHERE profile_id = ? AND operation_id = ? LIMIT 2`).all(profile.profileId, operationId) as SqliteRow[], row => {
+      const inputText = decodeStoredUtf8(inputField.read(row));
+      const resultText = decodeStoredUtf8(resultField.read(row));
+      const contract = tokenCatalogApplicationContracts.selectionChangeReview;
+      const input = contract.parseInput(JSON.parse(inputText));
+      const result = contract.parsePublicSuccess(input, JSON.parse(resultText));
+      if (canonicalJsonStringify(captureCanonicalJson(input)) !== inputText || canonicalJsonStringify(captureCanonicalJson(result)) !== resultText ||
+          result.review.operationId !== operationId) throw new TypeError("Stored token Review does not match its input or operation ID.");
+      return Object.freeze({input, result});
+    });
+    if (source === null) throw new TokenCatalogOperationError("token_operation_not_found");
+    return source;
   }
 
   private readTokenReviewSource(operationId: string): TokenSelectionReviewSource {
@@ -3085,14 +3147,10 @@ export class ProductDatabase {
       const operationId = operationIdSchema.parse(operationIdInput);
       return this.#readWithIdentity(() => {
         const profile = readProfileRaw(this.#database);
-        const rows = this.#database.prepare(`${tokenSelectionOperationSelect}
+        return readExactStoredRow(() => this.#database.prepare(`${tokenSelectionOperationSelect}
           WHERE profile_id = ? AND operation_id = ?`)
-          .all(profile.profileId, operationId) as SqliteRow[];
-        if (rows.length === 0) return null;
-        if (rows.length !== 1 || rows[0] === undefined) {
-          throw new Error("Token selection operation identity is not unique.");
-        }
-        return decodeTokenSelectionOperationRow(rows[0], profile.profileId);
+          .all(profile.profileId, operationId) as SqliteRow[],
+          row => decodeTokenSelectionOperationRow(row, profile.profileId));
       });
     } catch (error) { throw tokenCatalogStorageError(error); }
   }
@@ -3139,6 +3197,7 @@ export class ProductDatabase {
           ) throw new TokenCatalogOperationError("state_conflict");
           return existing;
         }
+        if (!this.#configuredChains.has(account.chainId)) throw new TokenCatalogOperationError("invalid_input");
 
         if (expectedConnectionRevision !== null) {
           this.assertCurrentWalletConnection(account, expectedConnectionRevision);
@@ -3166,15 +3225,13 @@ export class ProductDatabase {
         }> | null = null;
         if (action.review.kind === "add") {
           if (inspection === null) throw new TokenCatalogOperationError("invalid_input");
-          const snapshot = readOfficialAssetSnapshotRaw(this.#database);
-          if (
-            snapshot === undefined ||
-            snapshot.revision !== action.review.fixedEvidence.officialSnapshotRevision
-          ) throw new RuntimeOperationError("state_conflict");
-          const member = findOfficialAssetMember(snapshot, asset.address) ?? null;
+          const expected = action.review.fixedEvidence.officialSnapshotRevision;
+          const snapshot = expected === null ? undefined : readOfficialAssetSnapshotRaw(this.#database, true);
+          if (expected !== null && snapshot?.revision !== expected) throw new RuntimeOperationError("state_conflict");
+          const member = snapshot === undefined ? null : findOfficialAssetMember(snapshot, asset.address) ?? null;
           const projection = createTokenAdditionReviewProjection({
             inspection,
-            officialSnapshotRevision: snapshot.revision,
+            officialSnapshotRevision: expected,
             officialMember: member,
             officialVerification: verification,
           });

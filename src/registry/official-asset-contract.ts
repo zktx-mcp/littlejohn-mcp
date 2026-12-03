@@ -89,9 +89,13 @@ export const stockFactoryAdmissionManifest = deepFreezeValue(
 export const officialAssetSourceLabelSchema = tokenDisplayTextSchema
   .refine((value) => value.length > 0, "Official source labels cannot be empty.");
 
+export const officialAssetStatusSchema = z.enum(["active", "inactive", "unspecified"]);
+export type OfficialAssetStatus = z.infer<typeof officialAssetStatusSchema>;
+
 export const officialAssetSourceMemberSchema = jsonObject({
   assetUid: hash32Schema,
   contractAddress: evmAddressSchema,
+  status: officialAssetStatusSchema,
   sourceName: officialAssetSourceLabelSchema.optional(),
   sourceSymbol: officialAssetSourceLabelSchema.optional(),
 }).strict();
@@ -100,6 +104,7 @@ export type OfficialAssetSourceMember = z.infer<typeof officialAssetSourceMember
 export const officialAssetCandidateSchema = jsonObject({
   assetUid: hash32Schema,
   contractAddress: evmAddressSchema,
+  status: officialAssetStatusSchema,
   sourceName: officialAssetSourceLabelSchema.nullable(),
   sourceSymbol: officialAssetSourceLabelSchema.nullable(),
 }).strict();
@@ -113,7 +118,6 @@ const officialAssetSourceSnapshotShape = {
   candidateListDigest: hash32Schema,
   chainId: evmChainIdSchema,
   members: z.array(officialAssetSourceMemberSchema)
-    .min(1)
     .max(officialAssetSourceDefinition.memberLimit),
 } as const;
 
@@ -181,8 +185,15 @@ const memberSetPayload = (
   members: members.map((member) => ({
     assetUid: member.assetUid,
     contractAddress: member.contractAddress,
+    status: member.status,
+    sourceName: member.sourceName ?? null,
+    sourceSymbol: member.sourceSymbol ?? null,
   })),
 }) as const;
+
+export function isActiveOfficialAsset(member: OfficialAssetSourceMember | undefined): member is OfficialAssetSourceMember & { status: "active" } {
+  return member?.status === "active";
+}
 
 const candidateListPayload = (
   members: readonly OfficialAssetSourceMember[],
@@ -190,7 +201,7 @@ const candidateListPayload = (
   version: "1",
   chainId: officialAssetSourceDefinition.chainId,
   sourceUri: officialAssetSourceDefinition.sourceUri,
-  members: members.map((member) => ({
+  members: members.filter(isActiveOfficialAsset).map((member) => ({
     assetUid: member.assetUid,
     contractAddress: member.contractAddress,
     sourceName: member.sourceName ?? null,

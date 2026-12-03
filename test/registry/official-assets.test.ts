@@ -72,10 +72,10 @@ describe("official asset source", () => {
       { assetUid: uid(1), contractAddress: address(1) },
       { assetUid: uid(2), contractAddress: address(2) },
     ]);
-    const memberCanonical = `{"chainId":"eip155:4663","members":[{"assetUid":"${uid(1)}","contractAddress":"${address(1)}"},{"assetUid":"${uid(2)}","contractAddress":"${address(2)}"}],"sourceUri":"${expectedSourceUri}","version":"1"}`;
+    const memberCanonical = `{"chainId":"eip155:4663","members":[{"assetUid":"${uid(1)}","contractAddress":"${address(1)}","sourceName":"Token 1","sourceSymbol":"T1","status":"active"},{"assetUid":"${uid(2)}","contractAddress":"${address(2)}","sourceName":"Token 2","sourceSymbol":"T2","status":"active"}],"sourceUri":"${expectedSourceUri}","version":"1"}`;
     const candidateCanonical = `{"chainId":"eip155:4663","members":[{"assetUid":"${uid(1)}","contractAddress":"${address(1)}","sourceName":"Token 1","sourceSymbol":"T1"},{"assetUid":"${uid(2)}","contractAddress":"${address(2)}","sourceName":"Token 2","sourceSymbol":"T2"}],"sourceUri":"${expectedSourceUri}","version":"1"}`;
     expect(snapshot.memberSetDigest).toBe(
-      "0x74690e3965edcc0f971c20f4591ea3021f3a38f9cde62d5c90853325bf218540",
+      "0x6d8c7089196da30ea73497ac8c55012090dc3e312d6a5cb07f0623fb8cbb23c2",
     );
     expect(snapshot.candidateListDigest).toBe(
       "0xee2118b01cb881612ba97558e0b392dbbecde83771548c06e6298d264bb93bdc",
@@ -90,7 +90,22 @@ describe("official asset source", () => {
       tokenName: "",
       tokenSymbol: "🪙".repeat(129),
     })] }));
-    expect(snapshot.members[0]).toEqual({ assetUid: uid(1), contractAddress: address(1) });
+    expect(snapshot.members[0]).toEqual({ status: "active", assetUid: uid(1), contractAddress: address(1) });
+  });
+
+  it("retains all listing states and excludes other-chain deployments without treating them as malformed", async () => {
+    const snapshot = await readSnapshot(bytes({ assets: [
+      asset(1), asset(2, {status: "ASSET_STATUS_INACTIVE"}),
+      asset(3, {status: "ASSET_STATUS_UNSPECIFIED"}), asset(4, {deployments: [{chainId: 1, contractAddress: address(4)}]}),
+    ] }));
+    expect(snapshot.members.map(member => [member.contractAddress, member.status])).toEqual([
+      [address(1), "active"], [address(2), "inactive"], [address(3), "unspecified"],
+    ]);
+    const activeOnly = await readSnapshot(bytes({assets: [asset(1)]}));
+    expect(snapshot.candidateListDigest).toBe(activeOnly.candidateListDigest);
+    expect(snapshot.memberSetDigest).not.toBe(activeOnly.memberSetDigest);
+    const foreignOnly = await readSnapshot(bytes({assets: [asset(4, {deployments: [{chainId: 1, contractAddress: address(4)}]})]}));
+    expect(foreignOnly.members).toEqual([]);
   });
 
   it("rejects every incomplete or ambiguous complete-set shape", async () => {
@@ -98,8 +113,7 @@ describe("official asset source", () => {
       { assets: [] },
       { assets: [asset(1), asset(2, { id: uid(1) })] },
       { assets: [asset(1), asset(2, { deployments: [{ chainId: productChainNumericId, contractAddress: address(1) }] })] },
-      { assets: [asset(1, { status: "ASSET_STATUS_INACTIVE" })] },
-      { assets: [asset(1, { deployments: [{ chainId: 1, contractAddress: address(1) }] })] },
+      { assets: [asset(1, { status: "UNKNOWN_STATUS" })] },
       { assets: [asset(1, { deployments: [
         { chainId: productChainNumericId, contractAddress: address(1) },
         { chainId: productChainNumericId, contractAddress: address(2) },

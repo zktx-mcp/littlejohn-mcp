@@ -1,4 +1,5 @@
 export const tokenCatalogErrorDefinitions = Object.freeze([
+  { code: "token_official_snapshot_stale", category: "state", message: "Refresh the official Stock Token list before adding this token.", retryable: true },
   {
     code: "token_selection_already_included",
     category: "state",
@@ -44,6 +45,7 @@ export const tokenCatalogErrorDefinitions = Object.freeze([
 ] as const);
 
 export const tokenCatalogInterfaceErrorMappingDefinitions = Object.freeze([
+  { code: "token_official_snapshot_stale", httpStatus: 409, problemTitle: "Official token list needs refresh", cliExitCode: 5 },
   { code: "token_selection_already_included", httpStatus: 409, problemTitle: "Token already included", cliExitCode: 5 },
   { code: "token_selection_not_found", httpStatus: 404, problemTitle: "Token selection not found", cliExitCode: 3 },
   { code: "token_selection_not_included", httpStatus: 409, problemTitle: "Token not included", cliExitCode: 5 },

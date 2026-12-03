@@ -11,7 +11,7 @@ export const exchangeToolContracts = Object.freeze({
 });
 
 export const activityToolContracts = Object.freeze({
-  get: Object.freeze({ contract: receiptApplicationContracts.get, mcp: Object.freeze({ name: "activity_get_transaction", description: "Read the stored transaction and its actual result without a network lookup.", visibility: ["model", "app"] as const, annotations: read }) }),
+  get: Object.freeze({ contract: receiptApplicationContracts.get, mcp: Object.freeze({ name: "activity_get_transaction", description: "Read the stored transaction and its actual result without a network lookup. Its stored fee is the receipt gas charge.", visibility: ["model", "app"] as const, annotations: read }) }),
   list: Object.freeze({ contract: receiptApplicationContracts.list, mcp: Object.freeze({ name: "activity_list_transactions", description: "List the account's recorded transactions without network work.", visibility: ["model", "app"] as const, annotations: read }) }),
   inspect: Object.freeze({ contract: receiptApplicationContracts.inspect, mcp: Object.freeze({ name: "activity_inspect_transaction", description: "Explicitly re-read one transaction and receipt within a finite wait and update its ledger. This cannot resend or replace a transaction.", visibility: ["model", "app"] as const, annotations: { ...command, destructiveHint: true } }) }),
 });

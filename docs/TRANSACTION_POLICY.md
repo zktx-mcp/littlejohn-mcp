@@ -123,7 +123,7 @@ A signature never authorizes Little John MCP to submit it to another service.
 [ERC-191 version 0x45](https://eips.ethereum.org/EIPS/eip-191).
 `eth_signTypedData_v4` signs the exact declared types, domain and values using
 [EIP-712](https://eips.ethereum.org/EIPS/eip-712). No chain, verifier, nonce or
-expiry is silently inserted. A supplied domain chain must be the product chain;
+expiry is silently inserted. A supplied domain chain must equal the chain selected for this request;
 an absent chain remains unbound. This command performs no transaction broadcast,
 nonce reconciliation, receipt read, ledger insertion or automatic external use.
 
@@ -222,6 +222,10 @@ localized values, unordered fields, or approximate numeric values.
 
 ## Review And Simulation
 
+A Robinhood Stock Token transaction requires an active official listing at
+preparation and direct-decision revalidation, including fee replacements
+whose decoded action depends on that Stock Token.
+
 - The review binds one account, one transaction request, and one transaction
   commitment.
 - The canonical review owns the decoded action meaning and every applicable
@@ -258,7 +262,7 @@ localized values, unordered fields, or approximate numeric values.
   changed allowance or nonce, or commitment mismatch cancel the handoff and
   require refresh or block the request.
 - When the active session already approves the selected account, the canonical
-  product chain identified by `docs/PRODUCT_POLICY.md`, and the required
+  selected supported chain identified by `docs/PRODUCT_POLICY.md`, and the required
   method, the coordinator sends the request on that session without another QR
   pairing.
 - Missing or expired session state, session deletion, missing chain, missing
@@ -270,7 +274,7 @@ localized values, unordered fields, or approximate numeric values.
 ## Broadcast And Receipt
 
 - A wallet-returned transaction hash is not success evidence by itself.
-- Little John MCP re-reads the transaction and receipt from Robinhood Chain.
+- Little John MCP re-reads the transaction and receipt from the chain bound to that transaction.
 - The receipt path verifies transaction fields included in the commitment,
   status, block,
   finality state, logs, actual asset deltas, fees, allowances, and other

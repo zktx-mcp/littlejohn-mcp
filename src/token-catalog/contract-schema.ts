@@ -1,3 +1,4 @@
+import {evmChainIdSchema} from "../evm/identities.js";
 import {walletAccountResolutionFailureCodes} from "../wallet/error-definitions.js";
 import {walletBoundAccountReferenceSchema} from "../wallet/bound-account-contract.js";
 import {createEvmCapabilitySuccessSchema} from "../evm/capability.js";
@@ -19,7 +20,7 @@ import {defineEvmReadCapability} from "../evm/capability.js";
 import {tokenStandardObservationResultSchema, tokenStandardOrder, type TokenStandardId, type TokenStandardObservationStatus} from "../evm/token-standards.js";
 import { tokenCatalogErrorRegistry } from "./error-registry.js";
 import {
-  officialAssetSnapshotRevisionSchema,
+  productChainId, ethereumMainnetId, officialAssetSnapshotRevisionSchema, officialAssetStatusSchema,
   type OfficialAssetSnapshotRevision,
   type OfficialAssetSourceMember,
   type OfficialAssetSourceUnavailableReason,
@@ -918,6 +919,7 @@ export type TokenSelectionState = z.infer<typeof tokenSelectionStateSchema>;
 
 export const tokenOfficialSelectionEvidenceSchema = z.object({
   assetUid: hash32Schema,
+  status: officialAssetStatusSchema,
   snapshotRevision: officialAssetSnapshotRevisionSchema,
   verificationBlock: chainAnchorSchema,
 }).strict();
@@ -1005,12 +1007,12 @@ const additionReviewWithoutDigestSchema = z.object({
   decision: z.object({
     name: optionalTokenTextSchema,
     symbol: optionalTokenTextSchema,
-    officialClassification: z.enum(["official", "unlisted"]),
+    officialClassification: z.enum(["official", "unlisted", "not_applicable"]),
     warningCodes: tokenInspectionWarningCodeSubsetSchema,
   }).strict(),
   fixedEvidence: z.object({
     inspectionBlock: chainAnchorSchema,
-    officialSnapshotRevision: officialAssetSnapshotRevisionSchema,
+    officialSnapshotRevision: officialAssetSnapshotRevisionSchema.nullable(),
     officialEvidence: tokenOfficialSelectionEvidenceSchema.nullable(),
   }).strict(),
 }).strict();
@@ -1062,6 +1064,9 @@ const validateTokenSelectionReview = (
   }
   if (review.kind === "add") {
     if (
+      (review.target.asset.chainId !== productChainId && review.target.asset.chainId !== ethereumMainnetId) ||
+      (review.target.asset.chainId !== productChainId) !== (review.fixedEvidence.officialSnapshotRevision === null) ||
+      (review.target.asset.chainId !== productChainId) !== (review.decision.officialClassification === "not_applicable") ||
       previous?.included === true ||
       (previous !== null && review.precondition.selectionSetRevision === null) ||
       review.fixedEvidence.inspectionBlock.chainId !== review.target.asset.chainId ||
@@ -1109,7 +1114,7 @@ const projectTokenInspectionReviewFacts = (inspection: TokenInspectionSuccess) =
 
 export const createTokenAdditionReviewProjection = (input: Readonly<{
   inspection: TokenInspectionSuccess;
-  officialSnapshotRevision: OfficialAssetSnapshotRevision;
+  officialSnapshotRevision: OfficialAssetSnapshotRevision | null;
   officialMember: OfficialAssetSourceMember | null;
   officialVerification: StockFactoryVerification | null;
 }>): Readonly<{
@@ -1124,6 +1129,10 @@ export const createTokenAdditionReviewProjection = (input: Readonly<{
     throw new TypeError("Official token verification does not match its source member.");
   }
   const block = facts.inspectionBlock;
+  if ((block.chainId === productChainId) !== (input.officialSnapshotRevision !== null) ||
+      (block.chainId !== productChainId && (block.chainId !== ethereumMainnetId || member !== null || verification !== null))) {
+    throw new TypeError("Official token evidence differs from its chain.");
+  }
   if (member !== null && verification !== null && (
     member.contractAddress !== inspection.data.asset.address ||
     member.assetUid !== verification.assetUid ||
@@ -1133,7 +1142,7 @@ export const createTokenAdditionReviewProjection = (input: Readonly<{
   return deepFreezeValue({
     decision: {
       ...facts.decision,
-      officialClassification: member === null ? "unlisted" : "official",
+      officialClassification: block.chainId !== productChainId ? "not_applicable" : member === null ? "unlisted" : "official",
     },
     fixedEvidence: {
       inspectionBlock: block,
@@ -1141,8 +1150,9 @@ export const createTokenAdditionReviewProjection = (input: Readonly<{
       officialEvidence: member === null || verification === null
         ? null
         : {
+            status: member.status,
             assetUid: member.assetUid,
-            snapshotRevision: input.officialSnapshotRevision,
+            snapshotRevision: input.officialSnapshotRevision!,
             verificationBlock: verification.block,
           },
     },
@@ -1282,15 +1292,18 @@ const selectionInputSchema = z.object({
   asset: erc20AssetIdentitySchema,
 }).strict();
 const selectionsInputSchema = z.object({
+  chainId: evmChainIdSchema.optional(),
   account: addressTargetSchema,
   limit: z.number().int().min(1).max(tokenCatalogContractLimits.listMaximumLimit).optional(),
   cursor: evmAddressSchema.optional(),
 }).strict().transform((value) => ({
+  ...(value.chainId && {chainId: value.chainId}),
   account: value.account,
   limit: value.limit ?? tokenCatalogContractLimits.listDefaultLimit,
   cursor: value.cursor ?? null,
 }));
 const selectionsRequestSchema = z.object({
+  chainId: evmChainIdSchema.optional(),
   account: addressTargetSchema,
   limit: z.number().int().min(1).max(tokenCatalogContractLimits.listMaximumLimit),
   cursor: evmAddressSchema.nullable(),
@@ -1320,14 +1333,14 @@ const selectionListResultSchema = z.object({
 export type TokenSelectionInput = z.output<typeof selectionInputSchema>;
 export type TokenSelectionRequest = z.output<typeof selectionInputSchema>;
 export type TokenSelectionListInput = z.input<typeof selectionsInputSchema>;
-export type TokenSelectionListRequest = z.output<typeof selectionsInputSchema>;
+export type TokenSelectionListRequest = z.output<typeof selectionsRequestSchema>;
 export type TokenSelectionListResult = z.output<typeof selectionListResultSchema>;
 export type TokenCatalogOperationInput = z.output<typeof tokenCatalogOperationInputSchema>;
 
 const contractFailureCodes = Object.freeze({
   selection: ["internal_error", "invalid_input", "request_aborted", "runtime_state_unavailable", "token_selection_not_found", ...walletAccountResolutionFailureCodes],
   selections: ["internal_error", "invalid_input", "request_aborted", "runtime_state_unavailable", ...walletAccountResolutionFailureCodes],
-  review: ["chain_response_unavailable", "factory_identity_mismatch", "internal_error", "invalid_input", "not_found", "rate_limited", "request_aborted", "result_too_large", "runtime_busy", "runtime_state_unavailable", "source_inconsistent", "source_unavailable", "state_conflict", "token_code_missing", "token_identity_mismatch", "token_selection_already_included", "token_selection_not_found", "token_selection_not_included", "token_selection_revision_changed", "token_total_supply_reverted", ...walletAccountResolutionFailureCodes],
+  review: ["token_official_snapshot_stale", "official_asset_response_too_large", "official_asset_response_unavailable", "chain_response_unavailable", "factory_identity_mismatch", "internal_error", "invalid_input", "not_found", "rate_limited", "request_aborted", "result_too_large", "runtime_busy", "runtime_state_unavailable", "source_inconsistent", "source_unavailable", "state_conflict", "token_code_missing", "token_identity_mismatch", "token_selection_already_included", "token_selection_not_found", "token_selection_not_included", "token_selection_revision_changed", "token_total_supply_reverted", ...walletAccountResolutionFailureCodes],
   addSelection: ["chain_response_unavailable", "factory_identity_mismatch", "internal_error", "invalid_input", "not_found", "rate_limited", "request_aborted", "result_too_large", "runtime_busy", "runtime_state_unavailable", "source_inconsistent", "source_unavailable", "state_conflict", "token_code_missing", "token_identity_mismatch", "token_review_expired", "token_selection_already_included", "token_selection_revision_changed", "token_total_supply_reverted", "wallet_session_unusable", "wallet_account_unavailable"],
   removeSelection: ["internal_error", "invalid_input", "request_aborted", "runtime_busy", "runtime_state_unavailable", "state_conflict", "token_review_expired", "token_selection_not_found", "token_selection_not_included", "token_selection_revision_changed", "wallet_session_unusable", "wallet_account_unavailable"],
   operation: ["internal_error", "invalid_input", "runtime_state_unavailable", "token_operation_not_found"],
@@ -1461,6 +1474,7 @@ export const tokenCatalogApplicationContracts = Object.freeze({
     successSchema: selectionListResultSchema,
     failureCodes: contractFailureCodes.selections,
     validatePublicSuccess: (input, success) => {
+      if (success.account.chainId !== (input.chainId ?? productChainId)) throw new TypeError("Token list chain differs from its request.");
       if (
         (input.account.kind === "address" &&
           input.account.address !== success.account.address) ||

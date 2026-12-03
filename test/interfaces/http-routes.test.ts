@@ -3,10 +3,10 @@ import { createPriceFixture, oversizedCandidateResponse } from "../stock-token-p
 import type { StockTokenPriceReadPort } from "../../src/stock-token-prices/ports.js";
 import { parseMarketCliCommand, runMarketCliCommand } from "../../src/interfaces/market-cli.js";
 import { LocalOperationClient } from "../../src/interfaces/operation-client.js";
-import { stockTokenPricesInterface, stockTokenTradeHistoryInterface, stockTokensInterface } from "../../src/interfaces/identities.js";
+import { chainStatusInterface, stockTokenPricesInterface, stockTokenTradeHistoryInterface, stockTokensInterface } from "../../src/interfaces/identities.js";
 import { publicReadResponseLimitBytes } from "../../src/runtime/http-limits.js";
 import { openTestOwnerSession } from "./owner-session-harness.js";
-import { captureCanonicalJson, parseCapabilityInput } from "../../src/core/index.js";
+import { captureCanonicalJson, parseCapabilityInput, parseCapabilitySuccess, sourceReferenceSchema } from "../../src/core/index.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -130,7 +130,7 @@ const interfaceManifest = () => extendInterfaceSupportManifest(extendProtocolHar
   )),
 ));
 
-const createRoutes = async (walletData?: unknown, prices?: StockTokenPriceReadPort): Promise<{
+const createRoutes = async (walletData?: unknown, prices?: StockTokenPriceReadPort, secondary?: ChainHandlerHarness): Promise<{
   readonly routes: RuntimeRouteRegistry;
   readonly chain: ChainHandlerHarness;
   readonly manifest: ReturnType<typeof interfaceManifest>;
@@ -156,7 +156,9 @@ const createRoutes = async (walletData?: unknown, prices?: StockTokenPriceReadPo
     routes: extendPublicInterfaceRoutes({
       routes: await baseRoutes(),
       bindings: createPublicReadBindings({
-      chainReads: chain.service.chainReads,
+      chainReads: secondary === undefined ? chain.service.chainReads : { ...chain.service.chainReads,
+        additionalReads: new Map([["eip155:1", {...secondary.service.chainReads, tokenInspection: tokenCatalogInterfaceHarnessPorts().tokenInspection}]]),
+      },
       walletConnection: walletConnection(walletData),
       tokenInspection: tokenCatalogInterfaceHarnessPorts().tokenInspection,
       uniswapV2Quote: uniswapV2QuoteHarnessBinding(),
@@ -187,6 +189,27 @@ const invoke = async (
 };
 
 describe("public read HTTP routes", () => {
+  it("routes explicit chain status to the selected network and rejects misconfigured and absent endpoints", async () => {
+    const network = readRuntimeConfiguration({LITTLEJOHN_MCP_ETHEREUM_RPC_URL: "https://ethereum.example"}).ethereumRpc!;
+    const ethereum = createChainHandlerHarness({network, encoder, rpc: new ScriptedRpc([
+      rpcValue("eth_chainId", "0x1"),
+      rpcValue("eth_getBlockByNumber", {number: "0x11", hash: blockHash, timestamp: "0x65a00000", transactions: []}),
+      rpcValue("eth_chainId", "0x1237"),
+    ]), chainRpc: {owner: "user_configured", reference: sourceReferenceSchema.parse({kind: "public", sourceId: "ethereum-rpc", uri: "https://ethereum.example/"})}});
+    chainHarnesses.push(ethereum);
+    const {routes, chain} = await createRoutes(undefined, undefined, ethereum);
+    const target = publicInterfaceRoutes.chainStatus + "/eip155:1";
+    const selected = await invoke(routes, "GET", target);
+    expect(selected).toMatchObject({ok: true, body: {data: {
+      chainId: "eip155:1", latestBlock: {chainId: "eip155:1", blockNumber: "17"}},
+      meta: {chainId: "eip155:1"}}});
+    if (!selected.ok) throw new Error("Expected the Ethereum result.");
+    expect(() => parseCapabilitySuccess(chainStatusInterface.definition, {}, selected.body)).toThrow();
+    expect(await invoke(routes, "GET", target)).toMatchObject({ok: false, problem: {code: "source_inconsistent"}});
+    expect(await invoke(routes, "GET", publicInterfaceRoutes.chainStatus + "/eip155:10")).toMatchObject({ok: false});
+    expect(chain.rpc.calls).toEqual([]);
+    expect(ethereum.rpc.remainingSteps).toBe(0);
+  });
   it("carries candidate-body overflow through the registered price HTTP route and CLI", async () => {
     const fixture = createPriceFixture({ fetch: async () => oversizedCandidateResponse() });
     const output: string[] = [];

@@ -85,7 +85,7 @@ export const feeReplacementObservationSchema = unsignedSchema.extend({ semanticC
       unit.asset.chainId !== value.block.chainId || unit.asset.address !== tokens[index] || !same(unit.block, value.block))) {
       context.addIssue({ code: "custom", message: "Replacement amounts require current token units at the observation block." });
     }
-    if (value.official !== null && (!same(value.official.verification.block, value.block) ||
+    if (value.official !== null && (value.official.member.status !== "active" || !same(value.official.verification.block, value.block) ||
       value.official.member.assetUid !== value.official.verification.assetUid ||
       value.official.member.contractAddress !== value.official.verification.contractAddress ||
       !value.contracts.some((entry) => entry.facts.target === value.official!.member.contractAddress &&

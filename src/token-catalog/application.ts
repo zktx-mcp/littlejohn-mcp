@@ -1,3 +1,5 @@
+import {tokenNetworkFor} from "./network.js";
+import {productChainId} from "../registry/client.js";
 import {sameEvmAccountIdentity, type EvmAccountIdentity} from "../evm/identities.js";
 import {type ApplicationFailure} from "../core/index.js";
 import { requireAvailableAddressTarget } from "../chain/address-target.js";
@@ -35,7 +37,7 @@ const requireAccountAsset = async (
   signal?: AbortSignal,
 ): Promise<EvmAccountIdentity> => {
   const { account } = requireAvailableAddressTarget(
-    await dependencies.addressTargets.resolve(target, signal),
+    await tokenNetworkFor(dependencies, dependencies.additionalNetworks, asset.chainId).addressTargets.resolve(target, signal),
   );
   if (account.chainId !== asset.chainId) throw new TokenCatalogOperationError("invalid_input");
   return account;
@@ -76,7 +78,7 @@ export const createTokenCatalogApplication = (input: Readonly<{
       catch { return contract.parseFailure(invalidInput()); }
       try {
         const { account } = requireAvailableAddressTarget(
-          await input.dependencies.addressTargets.resolve(request.account, signal),
+          await tokenNetworkFor(input.dependencies, input.dependencies.additionalNetworks, request.chainId ?? productChainId).addressTargets.resolve(request.account, signal),
         );
         if (signal?.aborted) throw new TokenCatalogOperationError("request_aborted");
         const page = input.dependencies.store.listSelections({
@@ -120,6 +122,7 @@ export const createTokenCatalogApplication = (input: Readonly<{
       } catch (error) { return normalizedFailure(contract, error); }
     },
 
+    readStoredOperation: operationId => input.operations.getOperation(operationId),
     getOperation(inputValue) {
       const contract = tokenCatalogApplicationContracts.operation;
       let request;

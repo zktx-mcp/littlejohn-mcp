@@ -89,7 +89,6 @@ import {
 import {
   operationInterfaceBindingList,
   operationInterfaceBindings,
-  walletOperationPresentationIdentity,
   type OperationInterfaceBinding,
   type OperationToolVisibility,
 } from "./operation-bindings.js";
@@ -97,7 +96,6 @@ import {
   createOperationToolResultDescriptor,
   createOperationToolResultDescriptorFromEvidence,
   operationToolInputEvidence,
-  createWalletOperationQrMetadata,
   operationToolResultMetadataKey,
   presentationMcpTools,
   presentationSnapshotChunkSchema,
@@ -529,21 +527,6 @@ const operationTool = (
         deliveryRecovery.schema,
       ),
     invoke: async (value: unknown, signal: AbortSignal): Promise<McpInvocationResult> => {
-      if (binding === operationInterfaceBindings.walletOperation) {
-        const result = await client.invoke(walletOperationPresentationIdentity, value, signal);
-        if ("status" in result || !result.ok) return result;
-        return success(
-          result.value.operation,
-          result.value.qr === undefined
-            ? undefined
-            : {
-                [walletOperationQrMetadataKey]: createWalletOperationQrMetadata(
-                  result.value.operation,
-                  result.value.qr,
-                ),
-              },
-        );
-      }
       const result = await client.invoke(identity, value, signal);
       return "status" in result || !result.ok ? result : decision ? cardSuccess(admitCardActionDelivery(result.value)) : success(result.value);
     },
@@ -991,7 +974,12 @@ export const createMcpServer = (
       tools: {},
       resources: {},
     },
-    instructions: "Read Robinhood Chain data and inspect token contracts, including scoped official-asset membership and deployment identity when established by their evidence. This does not establish token safety. Confirmation-dependent account token selection and wallet connection management changes require a direct App or interactive CLI decision. Models cannot sign or authorize transactions. A direct App or interactive CLI decision is required before requesting a transaction in the external Wallet.",
+    instructions: [
+      "Use Robinhood Chain unless the user explicitly names a network. An ether price question identifies ETH as the asset and uses that same network rule.",
+      "Keep prices, charts, transaction lookups and wallet requests on the selected network. If the requested tool or market is unavailable there, report it without substituting another network or asset.",
+      "Ethereum Mainnet reads require a configured endpoint. Current price and chart tools cover Robinhood Stock Tokens priced in USDG. Native ETH prices and Ethereum Mainnet exchange reviews are unavailable.",
+      "Inspect token contracts, including scoped official-asset membership and deployment identity when established by their evidence. This does not establish token safety. Confirmation-dependent account token selection and wallet connection management changes require a direct App or interactive CLI decision. Models cannot sign or authorize transactions. A direct App or interactive CLI decision is required before requesting a transaction in the external Wallet.",
+    ].join(" "),
   });
   const app = createMcpAppPresentationService(server, snapshotStore, appResource, {
     async read(operationId) {

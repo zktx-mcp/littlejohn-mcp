@@ -122,23 +122,23 @@ describe("account asset contracts", () => {
     for (const [schema, expectedBytes, expectedDigest] of [
       [
         accountAssetClassificationSchema,
-        6_007,
-        "ef81c01a614f6fd36d92057b9fc223e3c4a109a3a8450be5c8b790221be8bf7e",
+        6288,
+        "72ac53ec3bbc743603ef18ef4d9416ca88146a956b44041ea359cc384430b004",
       ],
       [
         contractAccountAssetSchema,
-        12_278,
-        "e15f673ac41fac30f1d966ba807fde8f0656b734570be2c816ac02b23700188b",
+        12559,
+        "164301d4f53ef1ee57e03eeaf7888b59544acec4914c2ec437ff61e7ac1aa8a9",
       ],
       [
         accountAssetApplicationContracts.collection.successSchema,
-        19_137,
-        "340b0e8fac70eb66f59f0606a1496fda6f954eba42d49a5dc47fb8e294bbb74f",
+        21544,
+        "8470a4e78b01f9bc70dc64b476a662578b12f4125058f198deff45efb18fa471",
       ],
       [
         accountAssetCursorSchema,
-        3_736,
-        "b71b68a8e68ac43357023b0cb56122b3c4d5c63e08c15f7e6877de6dfb2a790e",
+        5256,
+        "6ce6acad3299999a428c72c39c1972e4d1b8d6de772094ed4a9145fea924e0d6",
       ],
     ] as const) {
       const canonical = canonicalOutputSchema(schema);
@@ -165,6 +165,7 @@ describe("account asset contracts", () => {
         assetUid: `0x${"04".repeat(32)}`,
         contractAddress: item.selection.asset.address,
         sourceName: "Asset 1",
+        status: "active",
         sourceSymbol: "A1",
       },
       verification: {
@@ -233,6 +234,7 @@ describe("account asset contracts", () => {
           assetUid: `0x${byte.repeat(32)}`,
           contractAddress: item.selection.asset.address,
           sourceName: item.name.status === "available" ? item.name.value : null,
+          status: "active",
           sourceSymbol: item.symbol.status === "available" ? item.symbol.value : null,
         },
         verification: {
@@ -460,6 +462,26 @@ describe("account asset contracts", () => {
       expect(() => schema.parse(collectionResult(entries)))
         .toThrow("Account asset collection identities differ.");
     }
+  });
+
+  it("admits an Ethereum continuation at the same address as a Robinhood default", () => {
+    const eth = parseEvmChainId("eip155:1");
+    const address = defaultStockTokenManifest.assets[0]!.contractAddress;
+    const original = contractAsset(1, address);
+    const local = collectionResult([original]);
+    const ethAccount = {...account, chainId: eth};
+    const asset = {...original.selection.asset, chainId: eth, address};
+    const revision = {account: ethAccount, officialSnapshotStatus: "not_applicable" as const,
+      officialSnapshotRevision: null, selectionSetRevision: local.viewRevision.selectionSetRevision};
+    const row = {...original, selection: {...original.selection, account: ethAccount, asset},
+      classification: {kind: "erc20"}, requiredStandards: {...original.requiredStandards, asset,
+        block: {...original.requiredStandards.block, chainId: eth}}};
+    const result = {...local, account: ethAccount, native: {...local.native, asset: {...local.native.asset, chainId: eth}},
+      viewRevision: revision, block: {...local.block, chainId: eth}, assets: [row],
+      nextCursor: {...revision, group: "other", address}};
+    const contract = accountAssetApplicationContracts.collection;
+    expect(contract.parsePublicSuccess({chainId: eth, account: target, limit: 1, cursor: null}, result).nextCursor)
+      .toMatchObject({group: "other", address});
   });
 
   it("binds cursor group and rank to its address independently of the last-address relation", () => {

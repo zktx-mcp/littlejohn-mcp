@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {createCanonicalClock, createObservationAuthority, parseCapabilityDataAt, parseUtcTimestamp, sourceReferenceSchema} from "../../src/core/index.js";
 import {walletConnectionCapability} from "../../src/wallet/connection-capability.js";
 import { createRobinhoodOfficialAssetSourceClient } from "../../src/registry/official-assets.js";
+import { createOfficialAssetSynchronization } from "../../src/registry/synchronization.js";
 import { ProductDatabase } from "../../src/runtime/database.js";
 import { createAddressTargetResolver } from "../../src/chain/address-target.js";
 import { ensureOwnerOnlyDirectory, runtimePaths } from "../../src/runtime/paths.js";
@@ -51,6 +52,7 @@ const createState = async (
   chainReads?: TokenAdditionChainReadPort,
   disconnected = false,
   afterChainRead?: () => void,
+  emptyCatalog = false,
 ) => {
   const directory = await mkdtemp(resolve(tmpdir(), "littlejohn-token-operation-"));
   directories.push(directory);
@@ -75,7 +77,8 @@ const createState = async (
         [],
         [`wallet-session:${Buffer.alloc(32).toString("base64url")}`]);
   const controller = new AbortController();
-  const sourceResult = await createRobinhoodOfficialAssetSourceClient({
+  let catalogReads = 0;
+  const source = createRobinhoodOfficialAssetSourceClient({
     fetch: (async () => new Response(JSON.stringify({
       assets: [{
         id: `0x${"11".repeat(32)}`,
@@ -86,12 +89,20 @@ const createState = async (
       }],
     }), { status: 200, headers: { "content-type": "application/json" } })) as typeof fetch,
     now: () => new Date(currentTime),
-  }).read(controller.signal);
-  if (sourceResult.status !== "observed") throw new Error("Expected official source observation.");
-  const officialSnapshot = database.officialAssetSnapshotStore().replaceSnapshot(
-    sourceResult.observation,
-    null,
-  );
+  });
+  if (!emptyCatalog) {
+    const sourceResult = await source.read(controller.signal);
+    if (sourceResult.status !== "observed") throw new Error("Expected official source observation.");
+    database.officialAssetSnapshotStore().replaceSnapshot(sourceResult.observation, null);
+  }
+  const officialAssets = createOfficialAssetSynchronization({
+    source: {read: signal => { catalogReads++; return source.read(signal); }},
+    store: {
+      readSnapshot: current => database.officialAssetSnapshotStore().readSnapshot(current),
+      markRefreshFailed: revision => database.officialAssetSnapshotStore().markRefreshFailed(revision),
+      replaceSnapshot: (value, revision) => database.officialAssetSnapshotStore().replaceSnapshot(value, revision),
+    }, signal: controller.signal,
+  });
   const chainInputs: Array<Parameters<TokenAdditionChainReadPort["inspectAndVerifyOfficial"]>[0]> = [];
   const inspections: TokenInspectionSuccess[] = [];
   const additionChainReads: TokenAdditionChainReadPort = chainReads ?? Object.freeze({
@@ -136,7 +147,7 @@ const createState = async (
   const createCoordinator = () => new TokenCatalogCoordinator({
     addressTargets: createAddressTargetResolver({ chainId, activeWallet }),
     additionChainReads,
-    officialAssets: Object.freeze({ readStored: () => officialSnapshot }),
+    officialAssets,
     store: database.tokenCatalogStore(),
     clock,
     signal: controller.signal,
@@ -144,6 +155,7 @@ const createState = async (
   const coordinator = createCoordinator();
   return {
     path,
+    get catalogReads() { return catalogReads; },
     get database() { return database; },
     coordinator,
     createApplication: () => createTokenCatalogApplication({
@@ -174,6 +186,26 @@ const account = Object.freeze({ chainId, address: walletAddress });
 const activeTarget = Object.freeze({ kind: "active_wallet" as const });
 
 describe("token selection durable operations", () => {
+  it("fetches the absent catalog once on an explicit addition and refuses a failed refresh even after reopen", async () => {
+    const state = await createState(undefined, true, undefined, true);
+    try {
+      const request = {kind: "add" as const, account: {kind: "address" as const, address: walletAddress}, asset};
+      const review = (await state.coordinator.review(request)).review;
+      expect(state.catalogReads).toBe(1);
+      await state.coordinator.decide({review, initiatedBy: "cli"});
+      expect(state.catalogReads).toBe(1);
+      const store = state.database.officialAssetSnapshotStore();
+      store.markRefreshFailed(store.readSnapshot()!.revision);
+      await state.coordinator.close();
+      await state.reopen();
+      const successor = state.createCoordinator();
+      const another = {...request, account: {...request.account, address: tokenAddress}};
+      try { await expect(successor.review(another)).rejects.toMatchObject({failure: {error: {code: "token_official_snapshot_stale"}}}); }
+      finally { await successor.close(); }
+      expect(state.catalogReads).toBe(1);
+    } finally { await state.coordinator.close(); state.database.close(); }
+  });
+
   it("keeps an explicit disconnected Review pure and retains its account only on confirmed addition", async () => {
     const state = await createState(undefined, true);
     const explicitTarget = Object.freeze({ kind: "address" as const, address: walletAddress });

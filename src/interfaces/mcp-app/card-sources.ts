@@ -6,10 +6,10 @@ import {signingApplicationContracts, type SigningApplicationPort} from "../../re
 import {signingDirectDecisionSchema, signingResponseContext, admitSigningCompletion} from "../../review/signing-contracts.js";
 import {signingFailureCode, createSigningFailure} from "../../review/signing-errors.js";
 import type {PreparedReviewDispatch} from "../../review/prepared-dispatch.js";
-import {walletManagementContracts, walletDirectActionSchema, createWalletOperationCancellation, parseWalletOperationPresentation,
-  type WalletManagementOperation, type WalletQrMatrix, type WalletManagementPort, type WalletPreparedReview} from "../../wallet/contracts.js";
+import {walletManagementContracts, walletDirectActionSchema, parseWalletOperationPresentation,
+  type WalletManagementOperation, type WalletOperationPresentation, type WalletQrMatrix, type WalletManagementPort, type WalletPreparedReview} from "../../wallet/contracts.js";
 import {walletAccountSelectionContracts} from "../../wallet/account-selection-contract.js";
-import {isWalletOperationCancellableState, isWalletOperationTerminalState} from "../../wallet/operation-state.js";
+import {isWalletOperationTerminalState} from "../../wallet/operation-state.js";
 import {normalizeWalletError} from "../../wallet/errors.js";
 import {tokenCatalogApplicationContracts, tokenSelectionDirectActionSchema, type TokenCatalogOperation} from "../../token-catalog/client.js";
 import type {TokenCatalogManagementApplicationPort} from "../../token-catalog/ports.js";
@@ -17,13 +17,13 @@ import type {PreparedTokenSelectionReview} from "../../token-catalog/review-sour
 import type {ReviewPresentationSource} from "../../runtime/presentation-snapshot.js";
 import {operationToolResultEvidence} from "./contracts.js";
 import {createDeliveryUnknown, createSelectorDeliveryUnknown} from "../operation-delivery.js";
-import {CardError} from "./card-errors.js";
+import {CardError, cardStoredReadError} from "./card-errors.js";
 import {describeCardSource, type CardSourceIdentity, type CardOutcome, type DecisionCardRecord, type CardDecisionAdmission} from "./card-contract.js";
 import {presentationContractRegistry, type PresentationDecisionKind, type PresentationContractEntry} from "./registry.js";
 
 export interface CardDomains {
   readonly wallet: WalletManagementPort;
-  readonly token: TokenCatalogManagementApplicationPort;
+  readonly token: Omit<TokenCatalogManagementApplicationPort, "getOperation">;
   readonly signing: SigningApplicationPort;
   readonly exchange: ExchangeApplicationPort;
 }
@@ -46,6 +46,7 @@ export interface PreparedCardSource {
   readonly tokenReview?: PreparedTokenSelectionReview;
   discard(): void;
 }
+type OperationRead = "public" | "presentation" | "stored";
 export interface CardSource {
   readonly entry: PresentationContractEntry;
   prepare(domains: CardDomains, input: unknown, signal: AbortSignal): Promise<PreparedCardSource>;
@@ -55,9 +56,7 @@ export interface CardSource {
   creatingValue(decision: unknown): unknown;
   dispatch(domains: CardDomains, input: unknown, signal: AbortSignal, admission?: CardDecisionAdmission): Promise<CardDispatchResult>;
   prepareDispatch?(domains: CardDomains, input: unknown, signal: AbortSignal): Promise<PreparedReviewDispatch<CardDispatchResult>>;
-  operation?(domains: CardDomains, record: DecisionCardRecord, includeQr?: boolean): Promise<CardOperationObservation | null>;
-  discard?(domains: CardDomains, operationId: string): unknown;
-  end?(domains: CardDomains, record: DecisionCardRecord): Promise<void>;
+  operation?(domains: CardDomains, record: DecisionCardRecord, mode?: OperationRead): Promise<CardOperationObservation | null>;
   unknown(record: DecisionCardRecord, input?: unknown): CardOutcome;
 }
 const tokenValue = (value: unknown, contract: {parseFailure(value: unknown): ApplicationFailure}): unknown => {
@@ -85,19 +84,25 @@ const privateExisting = (entry: PresentationContractEntry, id: string, reviews: 
   };
   return admittedSource(entry, decode(record.inputBytes), decode(record.resultBytes));
 };
-const readWalletOperation = async (wallet: WalletManagementPort, record: DecisionCardRecord, includeQr = false): Promise<CardOperationObservation | null> => {
+const readWalletOperation = async (wallet: WalletManagementPort, record: DecisionCardRecord, mode: OperationRead = "public"): Promise<CardOperationObservation | null> => {
   const id = operationId(record);
+  let observed: WalletOperationPresentation;
   try {
-    const observed = includeQr ? parseWalletOperationPresentation(await wallet.getPresentation(id)) : {operation: await wallet.get(id)};
-    const operation = walletManagementContracts.operation.parsePublicSuccess({operationId: id}, observed.operation);
-    if (operationToolResultEvidence({status: "review", review: operation.review}).sha256 !== record.resultDigest) throw new CardError("presentation_inconsistent");
-    return {value: operation, ...(observed.qr === undefined ? {} : {qr: observed.qr})};
+    observed = mode === "presentation" ? await wallet.getPresentation(id)
+      : {operation: mode === "stored" ? wallet.readStoredOperation(id) : await wallet.get(id)};
   } catch (error) {
-    if (error instanceof CardError) throw error;
-    const failure = normalizeWalletError(error).failure;
-    if (failure.error.code === "wallet_operation_not_found") return null;
-    throw new CardDomainError(failure);
+    const failure = cardStoredReadError(error);
+    if (failure.failure.error.code === "wallet_operation_not_found") return null;
+    throw failure;
   }
+  let operation: WalletManagementOperation;
+  try {
+    if (mode === "presentation") observed = parseWalletOperationPresentation(observed);
+    operation = walletManagementContracts.operation.parsePublicSuccess({operationId: id}, observed.operation);
+  } catch {throw new CardError("presentation_inconsistent");}
+  if (operation.review.actionExpiresAt !== record.expiresAt ||
+      operationToolResultEvidence({status: "review", review: operation.review}).sha256 !== record.resultDigest) throw new CardError("presentation_inconsistent");
+  return {value: operation, ...(observed.qr === undefined ? {} : {qr: observed.qr})};
 };
 const signingPrepared = async (port: SigningApplicationPort, input: unknown, signal: AbortSignal): Promise<PreparedReviewDispatch<CardDispatchResult>> => {
   const decision = signingDirectDecisionSchema.parse(input);
@@ -162,13 +167,7 @@ export const cardSources: Readonly<Record<PresentationDecisionKind, CardSource>>
           return {value: captureCanonicalJson(operation), operation: {value: operation}, outcome: isWalletOperationTerminalState(operation.state) ? {kind: "operation"} : null};
         } catch (error) { throw new CardDomainError(normalizeWalletError(error).failure); }
       },
-      operation: (domains, record, includeQr) => readWalletOperation(domains.wallet, record, includeQr),
-      async end(domains, record) {
-        const observed = await readWalletOperation(domains.wallet, record);
-        if (observed?.value.domain !== "wallet" || !isWalletOperationCancellableState(observed.value.state)) return;
-        try { await domains.wallet.cancel(createWalletOperationCancellation(observed.value)); }
-        catch (error) { const failure = normalizeWalletError(error).failure; if (failure.error.code !== "state_conflict") throw new CardDomainError(failure); }
-      },
+      operation: (domains, record, mode) => readWalletOperation(domains.wallet, record, mode),
       unknown: (record) => ({kind: "delivery", result: createDeliveryUnknown("decide", operationId(record))}),
     },
     wallet_selection: {
@@ -211,14 +210,18 @@ export const cardSources: Readonly<Record<PresentationDecisionKind, CardSource>>
       },
       async operation(domains, record) {
         const command = tokenCatalogApplicationContracts.operation.parseInput({operationId: operationId(record)});
-        const raw = domains.token.getOperation(command);
-        if (typeof raw === "object" && raw !== null && "ok" in raw && raw.ok === false) {
-          const failure = tokenCatalogApplicationContracts.operation.parseFailure(raw);
-          if (failure.error.code === "token_operation_not_found") return null;
-          throw new CardDomainError(failure);
+        let raw: TokenCatalogOperation;
+        try {raw = domains.token.readStoredOperation(command.operationId);}
+        catch (error) {
+          const failure = cardStoredReadError(error);
+          if (failure.failure.error.code === "token_operation_not_found") return null;
+          throw failure;
         }
-        const value = tokenCatalogApplicationContracts.operation.parsePublicSuccess(command, raw);
-        if (operationToolResultEvidence({review: value.review}).sha256 !== record.resultDigest) throw new CardError("presentation_inconsistent");
+        let value: TokenCatalogOperation;
+        try {value = tokenCatalogApplicationContracts.operation.parsePublicSuccess(command, raw);}
+        catch {throw new CardError("presentation_inconsistent");}
+        if (value.review.actionExpiresAt !== record.expiresAt ||
+            operationToolResultEvidence({review: value.review}).sha256 !== record.resultDigest) throw new CardError("presentation_inconsistent");
         return {value};
       },
       unknown: (record) => ({kind: "delivery", result: createDeliveryUnknown("decide", operationId(record))}),
@@ -236,7 +239,6 @@ export const cardSources: Readonly<Record<PresentationDecisionKind, CardSource>>
       creatingValue: (input) => signingDirectDecisionSchema.parse(input).review,
       prepareDispatch: (domains, input, signal) => signingPrepared(domains.signing, input, signal),
       async dispatch(domains, input, signal) {const prepared = await signingPrepared(domains.signing, input, signal); try {return await prepared.execute();} finally {prepared.discard();}},
-      discard: (domains, id) => domains.signing.cancel(id),
       unknown: () => ({kind: "signing", status: "delivery_unknown"}),
     },
     transaction: {
@@ -252,7 +254,6 @@ export const cardSources: Readonly<Record<PresentationDecisionKind, CardSource>>
       creatingValue: (input) => exchangeDirectDecisionSchema.parse(input).review,
       prepareDispatch: (domains, input, signal) => transactionPrepared(domains.exchange, input, signal),
       async dispatch(domains, input, signal) {const prepared = await transactionPrepared(domains.exchange, input, signal); try {return await prepared.execute();} finally {prepared.discard();}},
-      discard: (domains, id) => domains.exchange.cancel(id),
       unknown: () => ({kind: "transaction", result: {status: "delivery_unknown"}}),
     },
   };

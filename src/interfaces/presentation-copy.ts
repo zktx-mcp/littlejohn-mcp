@@ -1,6 +1,8 @@
 import type { ApplicationFailure } from "../core/client.js";
 import {canonicalJsonStringify, captureCanonicalJson} from "../core/client.js";
-import { productChainId, productDisplayName } from "../registry/client.js";
+import { ethereumMainnetId, productChainId, productDisplayName } from "../registry/client.js";
+import {walletAccountChain, type WalletNamespace} from "../wallet/account-admission.js";
+import type { WalletReview } from "../wallet/operation-contract.js";
 import type { DeliveryUnknown } from "./operation-delivery.js";
 
 // Human projections only. Canonical states, errors and authority remain with
@@ -14,7 +16,7 @@ export const presentationCopy = Object.freeze({
     signature: "Signature request", transactionResult: "Transaction result", transactions: "Recorded transactions",
   },
   label: {
-    account: "Account", currentAccount: "Current account", accountToUse: "Account to use", network: "Network",
+    account: "Account", currentAccount: "Current account", accountToUse: "Account to use", network: "Network", requestedNetworks: "Requested networks",
     wallet: "Wallet", token: "Token", tokenAddress: "Token address", name: "Name", symbol: "Symbol",
     balance: "Balance", totalSupply: "Total supply", amount: "Amount", rawAmount: "Raw amount",
     tokenBalance: "Token balance", adjustedBalance: "Adjusted balance", currentAdjustmentFactor: "Current adjustment factor",
@@ -25,7 +27,7 @@ export const presentationCopy = Object.freeze({
     contractDetails: "Contract details", priceDetails: "Price details", yourRequest: "Your request", chartData: "Chart data",
     dataSource: "Data source", errorDetails: "Error details", exchangeAmounts: "Exchange amounts", accountAndFees: "Account and fees",
     approvalDetails: "Approval details", warnings: "Warnings", dataLimits: "Data limits",
-    networkFee: "Network fee", maximumNetworkFee: "Maximum network fee", estimatedNetworkFee: "Estimated network fee", poolFee: "Pool fee",
+    robinhoodAssetStatus: "Robinhood asset status", networkFee: "Gas fee (receipt)", maximumNetworkFee: "Maximum network fee", estimatedNetworkFee: "Estimated network fee", poolFee: "Pool fee",
     recipient: "Recipient", spender: "Spender", gasLimit: "Gas limit", maximumFeePerGas: "Maximum fee per gas",
     priorityFeeLimit: "Priority fee limit", nonce: "Nonce", transactionHash: "Transaction hash", replacesTransaction: "Replaces transaction",
     dataToSign: "Data to sign", messageBytes: "Message bytes", signingMethod: "Signing method", networkBinding: "Network binding", signature: "Signature",
@@ -102,7 +104,24 @@ export const presentationCopy = Object.freeze({
   },
 } as const);
 export const visibilityText = (included: boolean): string => included ? "Shown" : "Hidden";
-export const networkText = (chainId: string): string => chainId === productChainId ? "Robinhood Chain" : `Unsupported network (${chainId})`;
+export const networkText = (chainId: string): string => chainId === productChainId ? "Robinhood Chain" : chainId === ethereumMainnetId ? "Ethereum Mainnet" : `Unsupported network (${chainId})`;
+export const requestedWalletNetworks = (review: Extract<WalletReview, {kind: "connect"}>): readonly string[] =>
+  [review.target.chainId, ...(review.decision.additionalChains ?? [])];
+
+export const walletNamespaceAccountFields = (namespace: WalletNamespace) => {
+  const remaining = new Set(namespace.chains);
+  if (namespace.key.includes(":")) remaining.add(namespace.key);
+  const rows: (readonly (readonly [string, string])[])[] = [];
+  for (const account of namespace.accounts) {
+    const chain = walletAccountChain(account);
+    remaining.delete(chain);
+    rows.push([[presentationCopy.label.account, account], [presentationCopy.label.network, networkText(chain)]]);
+  }
+  for (const chain of remaining) rows.push([[presentationCopy.label.network, networkText(chain)]]);
+  return rows;
+};
+
+
 export const permissionText = (method: string): string => Object.hasOwn(presentationCopy.permission, method)
   ? presentationCopy.permission[method as keyof typeof presentationCopy.permission] : method;
 export const tokenTextIssue = (field: "name" | "symbol", reason: "call_failed" | "malformed" | "unsafe_text"): string => ({
@@ -185,6 +204,7 @@ export const connectionCopy = Object.freeze({
   unresolved: state("Needs attention", "A usable wallet connection could not be confirmed.", "unavailable"),
 });
 export const readReasonCopy = Object.freeze({
+  official_asset_not_active: "This token is not listed as active for this market.",
   official_asset_not_found: "No matching official Stock Token was found.",
   official_asset_symbol_ambiguous: "This symbol matches more than one official Stock Token. Use the token address to identify it.",
   stock_factory_unavailable: "The official token's on-chain identity could not be verified.",
@@ -209,6 +229,7 @@ const failureMessages: Readonly<Record<string, string>> = Object.freeze({
   review_unavailable: "The details needed for this request are no longer available.",
   wallet_operation_not_found: "This saved result could not be found.", token_operation_not_found: "This saved result could not be found.", exchange_operation_not_found: "This saved result could not be found.", presentation_not_found: "This saved result could not be found.",
   token_selection_already_included: "The token is already shown for this account.", token_selection_not_included: "The token is hidden for this account.", token_selection_not_found: "This token has no saved display setting for this account.",
+  token_official_snapshot_stale: "Refresh the official Stock Token list before adding this token.",
   token_selection_revision_changed: "The information used for this request has changed.", state_conflict: "The information used for this request has changed.",
   token_total_supply_reverted: "The token's total supply could not be read.", runtime_state_unavailable: `${productDisplayName} could not get the local information needed for this request.`, runtime_busy: `${productDisplayName} is busy with another request.`,
   port_conflict: `${productDisplayName} could not verify the local service at its connection address.`, request_aborted: "The request ended before a result was confirmed.",
@@ -216,6 +237,7 @@ const failureMessages: Readonly<Record<string, string>> = Object.freeze({
   source_inconsistent: "The returned data could not be verified.", presentation_inconsistent: "The returned data could not be verified.", rate_limited: "The data source is limiting requests.", not_found: "The requested data was not found.",
   factory_identity_mismatch: "The token or contract identity could not be verified.", token_identity_mismatch: "The token or contract identity could not be verified.", token_code_missing: "The token or contract identity could not be verified.",
   ...Object.fromEntries(["result_too_large", "payload_too_large", "presentation_capacity_exceeded", "review_capacity_exceeded", "exchange_capacity_exceeded", "pool_candidate_response_too_large", "official_asset_response_too_large"].map(code => [code, `This request or result is larger than ${productDisplayName} can handle.`])),
+  exchange_asset_not_active: "The selected token is not in the active official market list.",
   exchange_conditions_unmet: "The current exchange does not meet your requested conditions.", exchange_replacement_unavailable: "An eligible pending transaction could not be confirmed for replacement.", exchange_contract_unavailable: "A required exchange contract could not be verified.", exchange_pool_unsupported: "This pool is not supported for this exchange.",
 });
 const categoryMessages = {
@@ -248,10 +270,14 @@ export const walletOperationCopy = (state: import("../wallet/contracts.js").Wall
 export const connectionStatusCopy = (value: import("../wallet/connection-contract.js").WalletConnectionData): StatusCopy =>
   value.status === "unknown" ? connectionCopy[value.reason]
     : value.status === "disconnected" && value.reason === "expired" ? connectionCopy.expired : connectionCopy[value.status];
+export const robinhoodStatusText = (status: import("../registry/client.js").OfficialAssetStatus): string =>
+  ({active: "Active", inactive: "Inactive", unspecified: "Not specified"})[status];
+
 // Preserve exact data while making controls, separators and direction changes
 // inspectable instead of allowing them to control terminal or visual output.
 export const exactDataText = (value: unknown): string => canonicalJsonStringify(captureCanonicalJson(value))
-  .replace(/[\u007f-\u009f\u2028-\u202e\u2066-\u2069]/gu, character => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`);
+  .replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}\u007f-\u009f\u2028\u2029]/gu, character =>
+    character.split("").map(unit => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`).join(""));
 export const failureDetailsFields = (
   error: Pick<ApplicationFailure["error"], "code" | "message"> & Partial<Pick<ApplicationFailure["error"], "issues">>,
 ): readonly (readonly [string, string])[] => [

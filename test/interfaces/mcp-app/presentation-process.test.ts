@@ -37,8 +37,7 @@ import {
   tokenCatalogApplicationContracts,
   tokenSelectionDetailSchema,
 } from "../../../src/token-catalog/client.js";
-import { stockTokenTradeHistoryAvailableFixture } from
-  "../stock-token-trade-history-fixture.js";
+import {stockTokenTradeHistoryAvailableFixture, withActiveHistoryMember} from "../stock-token-trade-history-fixture.js";
 import maximumTradeHistorySuccess from
   "../../stock-token-trade-history/maximum-success.json" with { type: "json" };
 import { capturedCodexCreatingApplicationFailure } from
@@ -168,7 +167,7 @@ describe("MCP App presentation process", () => {
   it.each(["failure", "unavailable"] as const)("preserves a received chunk %s and stops before further chunk reads", async (kind) => {
     const store = await openStore();
     const maximumInput = parseCapabilityInput(stockTokenTradeHistoryCapability, { symbol: "A".repeat(32), period: { count: 12, unit: "month" } });
-    const maximum = parseCapabilitySuccess(stockTokenTradeHistoryCapability, maximumInput, maximumTradeHistorySuccess);
+    const maximum = parseCapabilitySuccess(stockTokenTradeHistoryCapability, maximumInput, withActiveHistoryMember(maximumTradeHistorySuccess));
     const prepared = store.prepare({ contractId: "market.stock_token_trade_history", contractVersion: "1", normalizedInput: maximumInput, admittedResult: captureCanonicalJson(maximum) });
     if (prepared.status !== "available") throw new Error("Valid multi-chunk source required.");
     const resource = createPresentationSnapshotResource(prepared.value, maximumInput);
@@ -193,12 +192,14 @@ describe("MCP App presentation process", () => {
     const service = new McpAppPresentationService(store, createMcpAppResource("<!doctype html><main>Little John</main>"),
       {read: async () => {throw new Error("Immutable data cannot read a live Review.");}});
     const maximumInput = parseCapabilityInput(stockTokenTradeHistoryCapability, {symbol: "A".repeat(32), period: {count: 12, unit: "month"}});
-    const maximum = parseCapabilitySuccess(stockTokenTradeHistoryCapability, maximumInput, maximumTradeHistorySuccess);
+    const maximum = parseCapabilitySuccess(stockTokenTradeHistoryCapability, maximumInput, withActiveHistoryMember(maximumTradeHistorySuccess));
     const value = captureCanonicalJson(maximum);
     const resource = await retainResource(service, store, stockTokenTradeHistoryCapability, maximumInput, canonicalResult(value));
     const reads: {name: string; argumentsValue: Record<string, unknown>}[] = [];
-    expect(resource.descriptor.resultUtf8Bytes).toBe(595_952);
-    expect(595_952).toBeLessThanOrEqual(stockTokenTradeHistoryMaximumSuccessUtf8Bytes);
+    // One added member status; the two evidence digests retain their fixed widths.
+    const expectedBytes = 595_952 + Buffer.byteLength(',"status":"active"', "utf8");
+    expect(resource.descriptor.resultUtf8Bytes).toBe(expectedBytes);
+    expect(expectedBytes).toBeLessThanOrEqual(stockTokenTradeHistoryMaximumSuccessUtf8Bytes);
     const result = await readSource(fakeApp({host: "standard", serverTools: true, callTool: chunkTool(service, reads)}), resource);
     expect(result.result).toEqual(value);
     expect(reads.map(call => call.argumentsValue["index"])).toEqual([0, 1, 2]);

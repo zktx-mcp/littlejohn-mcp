@@ -76,14 +76,15 @@ describe("official asset contract", () => {
 
   it("preserves the independent official-candidate schema projection", () => {
     const canonical = canonicalOutputSchema(officialAssetCandidateSchema);
-    expect(Buffer.byteLength(canonical, "utf8")).toBe(431);
+    expect(Buffer.byteLength(canonical, "utf8")).toBe(510);
     expect(createHash("sha256").update(canonical, "utf8").digest("hex")).toBe(
-      "a2a3edd7a20f92e8f7584e67a3a348b310fe70386dcebf98e910ad70b5e87ffa",
+      "abfcd439521277ab04f562e42d16b2a1ea8d64f135613009e458717b75069620",
     );
   });
 
   it("projects one complete public evidence value from the admitted snapshot", () => {
     const members = [{
+      status: "active" as const,
       assetUid: parseHash32(`0x${"33".repeat(32)}`),
       contractAddress: parseEvmAddressInput(`0x${"44".repeat(20)}`),
       sourceName: "Example Stock Token",
@@ -140,6 +141,7 @@ describe("official asset contract", () => {
       tokenCodeHash: `0x${"77".repeat(32)}`,
     })).toThrow();
     const member = {
+      status: "active" as const,
       assetUid: `0x${"33".repeat(32)}`,
       contractAddress: parseEvmAddressInput(`0x${"44".repeat(20)}`),
     };
@@ -165,6 +167,7 @@ describe("official asset contract", () => {
     const unavailable = assertStockFactoryVerificationResult({
       status: "unavailable",
       member: {
+        status: "active",
         assetUid: parseHash32(member.assetUid),
         contractAddress: member.contractAddress,
       },

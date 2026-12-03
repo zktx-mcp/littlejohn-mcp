@@ -23,7 +23,7 @@ describe("Registry application ownership", () => {
         return officialAssetSourceUnavailable("source_unavailable");
       } },
       store: {
-        readSnapshot: () => undefined,
+        markRefreshFailed: () => { throw new Error("No stored snapshot."); }, readSnapshot: () => undefined,
         replaceSnapshot: () => { throw new Error("Unavailable source must not commit."); },
       },
     });

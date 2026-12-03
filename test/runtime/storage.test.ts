@@ -2231,6 +2231,7 @@ describe("SQLite product state", () => {
       accountAddress: string;
     }[];
     expect(rows.map(decodeAccountRecordKey)).toEqual([
+      { profileId: database.ownerStore().readProfile().profileId, account: {chainId: alternateChainId, address: addressA} },
       {
         profileId: database.ownerStore().readProfile().profileId,
         account: { chainId: configuredChainId, address: addressA },

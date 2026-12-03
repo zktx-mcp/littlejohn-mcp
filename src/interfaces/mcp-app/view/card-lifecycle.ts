@@ -423,13 +423,15 @@ export const mountCard = async (
     if (!loaded.ok) {fail(loaded.issue); return undefined;}
     const admitted = loaded.value;
     admitCardSourceResult(record, admitted.normalizedInput, admitted.result);
-    const rendered = renderPresentation(admitted.entry, admitted.result);
+    const rendered = renderPresentation(admitted.entry, admitted.result, admitted.normalizedInput);
     const operation = operationReviewContext(admitted);
     if (operation?.domain === "wallet" && operation.review.kind === "disconnect") {
       const targets = await readWalletReviewTargets(app, operation.review, signal);
       if (signal.aborted || current !== delivery || hasConclusiveDirectResult()) return undefined;
       if (!targets.ok) {fail(targets.issue); return undefined;}
-      rendered.node.insertBefore(renderWalletDisconnectTargets(targets.value), rendered.node.querySelector(".operation-region"));
+      const facts = rendered.node.querySelector(".request-facts");
+      if (facts === null) throw new TypeError("The original disconnect Review must contain its subject.");
+      facts.append(renderWalletDisconnectTargets(targets.value));
     }
     return {admitted, rendered};
   };
@@ -464,7 +466,7 @@ export const mountCard = async (
       current = previous.delivery;
       return;
     }
-    if (previous?.complete && hasSavedOutcome(previous.delivery.presentation.state.record) &&
+    if (previous !== undefined && hasSavedOutcome(previous.delivery.presentation.state.record) &&
         previous.delivery.presentation.display.kind === "operation" && next.display.kind === "summary") {
       fail();
       return;
@@ -530,13 +532,20 @@ export const mountCard = async (
       const loaded = await readPresentationResource(app, next.display.resource, signal);
       if (signal.aborted || current !== delivery || hasConclusiveDirectResult()) return;
       if (!loaded.ok) { fail(loaded.issue); return; }
-      const rendered = renderPresentation(loaded.value.entry, loaded.value.result);
+      const rendered = renderPresentation(loaded.value.entry, loaded.value.result, loaded.value.normalizedInput);
       article = rendered.node; hasDecisionFacts = false; view.replace(rendered);
       displayed = { kind: "state", delivery, complete: true, snapshotDisplayed: true, fingerprint };
       return;
     }
     if (next.display.kind === "operation" && next.display.review !== undefined && !hasDecisionFacts) {
-      if (record.kind !== "wallet") throw new TypeError("An original Wallet source is required.");
+      if (record.kind !== "wallet" || next.display.value.kind !== "wallet") throw new TypeError("An original Wallet source is required.");
+      // The admitted outcome survives even if its original Review or target chunks cannot be read.
+      if (isWalletOperationTerminalState(next.display.value.state)) {
+        article = renderSavedCard(record);
+        presentTerminalResult(article, renderCardOperation(next.display.value));
+        view.replaceStatic(article);
+        displayed = {kind: "state", delivery, complete: false};
+      }
       const loaded = await readSourceFacts(record, next.display.review, delivery);
       if (loaded === undefined) return;
       article = loaded.rendered.node; hasDecisionFacts = true; view.replace(loaded.rendered);
@@ -550,6 +559,12 @@ export const mountCard = async (
       const node = renderCardOperation(next.display.value, delivery.qr?.qr);
       if (next.display.value.kind !== "wallet" || isWalletOperationTerminalState(next.display.value.state)) presentTerminalResult(article, node);
       else replaceOperationRegion(article, node);
+      if (next.display.value.kind === "wallet" && isWalletOperationTerminalState(next.display.value.state) &&
+          !hasDecisionFacts && next.display.review === undefined) {
+        displayed = {kind: "state", delivery, complete: false};
+        fail();
+        return;
+      }
     } else if (hasSavedOutcome(record) && next.display.kind !== "summary") presentTerminalResult(article, renderCardStateMessage(record));
     if (record.kind !== "read" && record.kind !== "preparing" && record.outcome?.kind === "operation" && next.display.kind === "summary") {
       appendSavedRead(article.querySelector<HTMLElement>(".operation-region") ?? article);

@@ -553,9 +553,7 @@ describe("Sourcify source verification adapter", () => {
       }),
     });
 
-    await expect(adapter.port.inspect(request())).resolves.toMatchObject({
-      status: "unavailable",
-    });
+    await expect(adapter.port.inspect(request())).resolves.toMatchObject({status: "unavailable"});
   });
 
   it("does not treat an anonymous OwnershipTransferred event as ERC-173", async () => {
@@ -695,9 +693,7 @@ describe("Sourcify source verification adapter", () => {
       status: "exact_match",
     });
     expect(cancellations).toEqual([false]);
-    await expect(adapter.port.inspect(request())).resolves.toMatchObject({
-      status: "unavailable",
-    });
+    await expect(adapter.port.inspect(request())).resolves.toMatchObject({status: "unavailable"});
     expect(cancellations).toEqual([false, true]);
     expect(pulls).toEqual([3, 2]);
   });
@@ -723,9 +719,7 @@ describe("Sourcify source verification adapter", () => {
     for (const result of timedOut) {
       await expect(result).resolves.toMatchObject({ status: "unavailable" });
     }
-    await expect(adapter.port.inspect(request())).resolves.toMatchObject({
-      status: "unavailable",
-    });
+    await expect(adapter.port.inspect(request())).rejects.toThrow("local capacity");
     expect(fetchImplementation).toHaveBeenCalledTimes(4);
 
     const lateBody = new ReadableStream<Uint8Array>({
@@ -836,9 +830,7 @@ describe("Sourcify source verification adapter", () => {
     await vi.waitFor(() => expect(bodyReadStarted).toBe(true));
     const retained = Array.from({ length: 3 }, () => adapter.port.inspect(request()));
     expect(fetchCalls).toBe(4);
-    await expect(adapter.port.inspect(request())).resolves.toMatchObject({
-      status: "unavailable",
-    });
+    await expect(adapter.port.inspect(request())).rejects.toThrow("local capacity");
     expect(fetchCalls).toBe(4);
 
     controller.abort();
@@ -956,9 +948,7 @@ describe("Sourcify source verification adapter", () => {
       fetch: async () => response(),
     });
     for (let index = 0; index < 5; index += 1) {
-      await expect(adapter.port.inspect(request())).resolves.toMatchObject({
-        status: "unavailable",
-      });
+      await expect(adapter.port.inspect(request())).resolves.toMatchObject({status: "unavailable"});
     }
   });
 
@@ -971,7 +961,7 @@ describe("Sourcify source verification adapter", () => {
     });
     const controllers = Array.from({ length: 4 }, () => new AbortController());
     const active = controllers.map((controller) => adapter.port.inspect(request(controller.signal)));
-    await expect(adapter.port.inspect(request())).resolves.toMatchObject({ status: "unavailable" });
+    await expect(adapter.port.inspect(request())).rejects.toThrow("local capacity");
     for (const controller of controllers) controller.abort();
     for (const pending of active) await expect(pending).rejects.toMatchObject({ name: "AbortError" });
   });
@@ -989,7 +979,7 @@ describe("Sourcify source verification adapter", () => {
     await vi.advanceTimersByTimeAsync(10_000);
     await expect(pending).resolves.toMatchObject({ status: "unavailable" });
     const retained = Array.from({ length: 3 }, () => adapter.port.inspect(request()));
-    await expect(adapter.port.inspect(request())).resolves.toMatchObject({ status: "unavailable" });
+    await expect(adapter.port.inspect(request())).rejects.toThrow("local capacity");
     for (const settle of settles) settle(jsonResponse({ ...identity, runtimeMatch: "match" }));
     for (const requestResult of retained) {
       await expect(requestResult).resolves.toMatchObject({ status: "non_exact_match" });

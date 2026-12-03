@@ -1,11 +1,12 @@
 #!/usr/bin/env node
-import { presentationCopy as copy, statusCopy, connectionCopy, connectionStatusCopy, walletOperationCopy, networkText, permissionText, failureText, deliveryUnknownText } from "./interfaces/presentation-copy.js";
+import {parseEvmChainId, type EvmChainId} from "./evm/identities.js";
+import { presentationCopy as copy, statusCopy, connectionCopy, connectionStatusCopy, walletOperationCopy, networkText, requestedWalletNetworks, walletNamespaceAccountFields, permissionText, failureText, deliveryUnknownText } from "./interfaces/presentation-copy.js";
 import { runtimeCliCommandIdentities } from "./runtime/management-contract.js";
 import { RuntimeClient } from "./runtime/client.js";
 import { parseRuntimeManagementCommand, runRuntimeManagement, type RuntimeManagementCommand, type RuntimeManagementCall } from "./runtime/management-client.js";
 import {walletAccountBindings} from "./interfaces/wallet-account-bindings.js";
 import type {WalletAccountSelection} from "./wallet/account-selection-contract.js";
-import {productChainId, productIdentifier} from "./registry/client.js";
+import {ethereumMainnetId, productChainId, productIdentifier} from "./registry/client.js";
 import {readWalletDisconnectTargets} from "./wallet/disconnect-target-reader.js";
 import type {WalletDisconnectTarget} from "./wallet/operation-contract.js";
 
@@ -127,7 +128,7 @@ export interface CliRunResult {
 type CliProcessEvent = "exit" | "SIGINT" | "SIGTERM" | "SIGHUP";
 
 export interface CliProcessPort {
-  readonly stdin: NodeJS.ReadableStream & { readonly isTTY?: boolean };
+  readonly stdin: NodeJS.ReadableStream & { readonly isTTY?: boolean; readonly isRaw?: boolean; setRawMode?(enabled: boolean): unknown };
   readonly stdout: NodeJS.WritableStream & {
     readonly isTTY?: boolean;
     readonly columns?: number;
@@ -140,9 +141,9 @@ export interface CliProcessPort {
 
 type WalletCliCommand =
   | { readonly kind: "status"; readonly json: boolean }
-  | { readonly kind: "account_selection"; readonly json: boolean }
-  | { readonly kind: "select_account"; readonly json: false }
-  | { readonly kind: "connect"; readonly json: false }
+  | { readonly kind: "account_selection"; readonly chainId?: EvmChainId; readonly json: boolean }
+  | { readonly kind: "select_account"; readonly chainId?: EvmChainId; readonly json: false }
+  | { readonly kind: "connect"; readonly chainId?: EvmChainId; readonly json: false }
   | { readonly kind: "disconnect"; readonly json: false }
   | { readonly kind: "operation"; readonly operationId: string; readonly json: boolean }
   | { readonly kind: "cancel"; readonly operationId: string; readonly json: false };
@@ -195,6 +196,13 @@ const parseJsonFlag = (tokens: readonly string[]): boolean => {
   return invalidInput();
 };
 
+const walletChainOption = (tokens: readonly string[]) => {
+  const index = tokens.indexOf("--chain");
+  if (index < 0) return { chainId: {}, rest: tokens };
+  return { chainId: { chainId: parseEvmChainId(tokens[index + 1]) },
+    rest: [...tokens.slice(0, index), ...tokens.slice(index + 2)] };
+};
+
 const parseOperationCommand = (tokens: readonly string[]): CliCommand => {
   const jsonTokens = tokens.filter((token) => token === "--json");
   const positionals = tokens.filter((token) => token !== "--json");
@@ -212,19 +220,22 @@ const parseCommand = (argumentsInput: readonly string[]): CliCommand => {
   const [domain, command, ...tokens] = argumentsInput;
   if (command === undefined) return invalidInput();
   if (domain === walletAccountBindings.get.cli.domain && command === walletAccountBindings.get.cli.command) {
-    return Object.freeze({kind: "account_selection", json: parseJsonFlag(tokens)});
+    const { chainId, rest } = walletChainOption(tokens);
+    return Object.freeze({kind: "account_selection", ...chainId, json: parseJsonFlag(rest)});
   }
   if (domain === walletAccountBindings.select.cli.domain && command === walletAccountBindings.select.cli.command) {
-    if (tokens.length !== 0) return invalidInput();
-    return Object.freeze({kind: "select_account", json: false});
+    const { chainId, rest } = walletChainOption(tokens);
+    if (rest.length !== 0) return invalidInput();
+    return Object.freeze({kind: "select_account", ...chainId, json: false});
   }
   if (domain === walletConnectionInterface.cli.domain && command === walletConnectionInterface.cli.command) {
     return Object.freeze({ kind: "status", json: parseJsonFlag(tokens) });
   }
   if (domain === operationInterfaceBindings.walletConnect.cli?.domain &&
     command === operationInterfaceBindings.walletConnect.cli.command) {
-    if (tokens.length !== 0) return invalidInput();
-    return Object.freeze({ kind: "connect", json: false });
+    const {chainId, rest} = walletChainOption(tokens);
+    if (rest.length || (chainId.chainId !== undefined && chainId.chainId !== productChainId && chainId.chainId !== ethereumMainnetId)) return invalidInput();
+    return Object.freeze({ kind: "connect", ...chainId, json: false });
   }
   if (domain === operationInterfaceBindings.walletDisconnect.cli?.domain &&
     command === operationInterfaceBindings.walletDisconnect.cli.command) {
@@ -315,7 +326,7 @@ const connectionSummary = (connection: WalletConnectionData): string => {
   const value = connectionStatusCopy(connection);
   return [value.label, value.message,
     ...(connection.status === "connected" ? connection.namespaces.flatMap(namespace => [
-      ...namespace.accounts.map(account => `${copy.label.account}: ${account}`),
+      ...walletNamespaceAccountFields(namespace).flatMap(row => row.map(([label, value]) => `${label}: ${value}`)),
       `${copy.label.approvedPermissions}: ${namespace.methods.filter(method => Object.hasOwn(copy.permission, method)).map(permissionText).join(", ")}`,
       ...(namespace.methods.some(method => !Object.hasOwn(copy.permission, method)) ? [`${copy.label.otherPermissions}: ${namespace.methods.filter(method => !Object.hasOwn(copy.permission, method)).join(", ")}`] : []),
     ]) : connection.status === "unresolved" && BigInt(connection.sessionCount) > 1n ? [copy.scope.multipleConnections] : []),
@@ -324,20 +335,46 @@ const connectionSummary = (connection: WalletConnectionData): string => {
 const writeConnectionHuman = (terminal: CliTerminalPort, connection: WalletConnectionData): void => {
   terminal.writeOutput(`${connectionSummary(connection)}\n`);
 };
+const readCliDisconnectTargets = (runtime: CliRuntimePort, review: Extract<WalletReview, {kind: "disconnect"}>) =>
+  readWalletDisconnectTargets(review, {
+    async readResultChunk(snapshotId, index) {
+      const result = await runtime.presentationSnapshotStore().readResultChunk({snapshotId, index});
+      if (result.status !== "available") throw new CliApplicationFailure(createWalletFailure("runtime_state_unavailable"));
+      return result.value.bytes;
+    },
+  });
+
+const disconnectTargetLines = (targets: readonly WalletDisconnectTarget[]): string[] =>
+  targets.flatMap(target => [`${copy.label.wallet}: ${target.sourceId}`,
+    target.status === "available" ? connectionSummary(target.connection) : `${copy.label.connectionDetails}: ${copy.label.unavailable} (${target.reason})`]);
+
 const walletReviewHuman = (review: WalletReview, targets: readonly WalletDisconnectTarget[]): string => [
   review.kind === "connect" ? copy.action.connect : copy.action.disconnect,
-  `${copy.label.network}: ${networkText(review.target.chainId)}`,
-  ...(review.kind === "connect" ? [copy.scope.connect,
+  ...(review.kind === "connect" ? [
+    `${copy.label.requestedNetworks}: ${requestedWalletNetworks(review).map(networkText).join(", ")}`, copy.scope.connect,
     `${copy.label.required}: ${review.decision.requiredMethods.map(permissionText).join(", ")}`,
     `${copy.label.optional}: ${review.decision.optionalMethods.map(permissionText).join(", ")}`,
-  ] : [copy.scope.disconnect, ...targets.flatMap(target => [`${copy.label.wallet}: ${target.sourceId}`,
-    target.status === "available" ? connectionSummary(target.connection) : `${copy.label.connectionDetails}: ${copy.label.unavailable} (${target.reason})`])]),
+  ] : [copy.scope.disconnect, ...disconnectTargetLines(targets)]),
   `${copy.label.availableUntil}: ${review.actionExpiresAt}`,
 ].join("\n");
-const writeOperationHuman = (terminal: CliTerminalPort, operation: WalletManagementOperation): void => {
+
+const writeOperationHuman = async (
+  terminal: CliTerminalPort, runtime: CliRuntimePort, operation: WalletManagementOperation, reviewedTargets?: readonly WalletDisconnectTarget[],
+): Promise<void> => {
   const value = walletOperationCopy(operation.state, operation.kind);
-  terminal.writeOutput(`${operation.failure === null ? `${value.label}\n${value.message}` : failureText(operation.failure)}\n${copy.label.network}: ${networkText(operation.review.target.chainId)}\n`);
-  if (operation.state === "failed" && operation.review.kind === "connect") terminal.writeOutput(`${copy.label.yourRequest}\n${walletReviewHuman(operation.review, [])}\n`);
+  terminal.writeOutput(`${operation.failure === null ? `${value.label}\n${value.message}` : failureText(operation.failure)}\n`);
+  if (operation.review.kind === "connect") {
+    terminal.writeOutput(`${copy.label.requestedNetworks}: ${requestedWalletNetworks(operation.review).map(networkText).join(", ")}\n`);
+    if (operation.state === "failed") terminal.writeOutput(`${copy.label.yourRequest}\n${walletReviewHuman(operation.review, [])}\n`);
+    return;
+  }
+  let targets: readonly WalletDisconnectTarget[];
+  try { targets = reviewedTargets ?? await readCliDisconnectTargets(runtime, operation.review); }
+  catch {
+    terminal.writeError(`${statusCopy.detailsUnavailable.label}\n${statusCopy.detailsUnavailable.message}\n`);
+    return;
+  }
+  terminal.writeOutput([copy.label.yourRequest, ...disconnectTargetLines(targets), ""].join("\n"));
 };
 
 const cancelledResponse = async (
@@ -647,18 +684,19 @@ const runWalletTransition = async (
   client: LocalOperationClient,
   kind: WalletOperationKind,
   dependencies: CliDependencies,
+  selectedChain?: EvmChainId,
 ): Promise<void> => {
   const readConnectedAssets = async (): Promise<void> => {
-    const exitCode = await runReadCliCommand(
+    const args = ["read", "assets", "--active"];
+    if (selectedChain !== undefined) args.push("--chain", selectedChain);
+    await runReadCliCommand(
       runtime,
       client,
-      parseReadCliCommand(["read", "assets", "--active"]),
+      parseReadCliCommand(args),
       dependencies.terminal,
       dependencies.terminal.interruptSignal,
+      "after_connect",
     );
-    if (exitCode !== 0) {
-      dependencies.terminal.writeError(`Retry with: ${productIdentifier} read assets --active\n`);
-    }
   };
   const reviewed = await getConnectionChangeReview(client, kind);
   if (reviewed.status === "current_connection") {
@@ -670,13 +708,7 @@ const runWalletTransition = async (
     dependencies.terminal.writeOutput(`Disconnected (${reviewed.reason}).\n`);
     return;
   }
-  const targets = reviewed.review.kind === "disconnect" ? await readWalletDisconnectTargets(reviewed.review, {
-    async readResultChunk(snapshotId, index) {
-      const result = await runtime.presentationSnapshotStore().readResultChunk({snapshotId, index});
-      if (result.status !== "available") throw new CliApplicationFailure(createWalletFailure("runtime_state_unavailable"));
-      return result.value.bytes;
-    },
-  }) : [];
+  const targets = reviewed.review.kind === "disconnect" ? await readCliDisconnectTargets(runtime, reviewed.review) : [];
   dependencies.terminal.writeOutput(`${walletReviewHuman(reviewed.review, targets)}\n`);
   const decision = await readCliDecision(
     dependencies.terminal,
@@ -691,7 +723,7 @@ const runWalletTransition = async (
   const terminalOperation = isWalletOperationTerminalState(operation.state)
     ? operation
     : await waitForTerminalOperation(client, operation, dependencies);
-  writeOperationHuman(dependencies.terminal, terminalOperation);
+  await writeOperationHuman(dependencies.terminal, runtime, terminalOperation, targets);
   const failure = operationFailure(terminalOperation);
   if (failure !== undefined) throw new CliApplicationFailure(failure);
   if (terminalOperation.result?.kind === "connected") {
@@ -755,7 +787,7 @@ const runCommand = async (
     case "account_selection":
     case "select_account": {
       const state = resolvedLocalOperation<WalletAccountSelection>(await client.invoke(walletAccountBindings.get.identity,
-        {chainId: productChainId}, dependencies.terminal.interruptSignal));
+        {chainId: command.chainId ?? productChainId}, dependencies.terminal.interruptSignal));
       if (command.json) { writeCanonical(dependencies.terminal, state); return; }
       const terminal = dependencies.terminal;
       terminal.writeOutput(`${copy.title.accountSelection}\n${copy.scope.accountSelection}\n${copy.label.network}: ${networkText(state.chainId)}\n`);
@@ -784,7 +816,7 @@ const runCommand = async (
     case "operation": {
       const operation = await getOperation(client, command.operationId);
       if (command.json) writeCanonical(dependencies.terminal, operation);
-      else writeOperationHuman(dependencies.terminal, operation);
+      else await writeOperationHuman(dependencies.terminal, runtime, operation);
       return;
     }
     case "cancel": {
@@ -796,16 +828,16 @@ const runCommand = async (
       const failure = operationFailure(terminalOperation);
       if (failure !== undefined) {
         if (terminalOperation.kind === "connect" && terminalOperation.state === "failed") {
-          writeOperationHuman(dependencies.terminal, terminalOperation);
+          await writeOperationHuman(dependencies.terminal, runtime, terminalOperation);
         }
         throw new CliApplicationFailure(failure);
       }
-      writeOperationHuman(dependencies.terminal, terminalOperation);
+      await writeOperationHuman(dependencies.terminal, runtime, terminalOperation);
       return;
     }
     case "connect":
     case "disconnect":
-      await runWalletTransition(runtime, client, command.kind, dependencies);
+      await runWalletTransition(runtime, client, command.kind, dependencies, command.kind === "connect" ? command.chainId : undefined);
   }
 };
 
@@ -1298,7 +1330,28 @@ export const createProcessTerminal = (
       const current = {}; question = current;
       const joined = lifetime(signal);
       try {
-        const emitted = await raceWithInterrupt(() => outputOwner.writePrompt(prompt), joined);
+        const stdin = host.stdin;
+        if (stdin.isTTY !== true || host.stdout.isTTY !== true) throw new Error("A direct question requires a live TTY.");
+        const wasRaw = stdin.isRaw === true;
+        const discardPending = (): void => {
+          let pending: Buffer | string | null;
+          while ((pending = stdin.read() as Buffer | string | null) !== null) {
+            if (pending.includes("\u0003") || pending.includes("\u0004")) requestInterrupt();
+          }
+        };
+        let emitted: Awaited<ReturnType<typeof raceWithInterrupt<void>>>;
+        try {
+          stdin.setRawMode?.(true);
+          stdin.on("readable", discardPending);
+          discardPending();
+          emitted = await raceWithInterrupt(() => outputOwner.writePrompt(prompt), joined);
+          // Let already queued TTY input drain while the affirmative reader is still closed.
+          await new Promise<void>(resolve => setImmediate(resolve));
+          discardPending();
+        } finally {
+          stdin.removeListener("readable", discardPending);
+          stdin.setRawMode?.(wasRaw);
+        }
         if (emitted.kind === "interrupted" || joined.aborted || disposed) return "";
         if (host.stdin.isTTY !== true || host.stdout.isTTY !== true) throw new Error("A direct question requires a live TTY.");
         const input = host.stdin as typeof host.stdin & {readonly readableEnded?: boolean; readonly destroyed?: boolean};

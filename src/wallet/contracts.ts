@@ -60,6 +60,7 @@ export interface WalletManagementPort extends WalletAccountSelectionPort {
   review(input: WalletReviewRequest): Promise<WalletReviewResult>;
   decide(input: WalletDirectAction, cardAdmission?: CardDecisionAdmission): Promise<WalletManagementOperation>;
   get(operationId: WalletManagementOperation["operationId"]): Promise<WalletManagementOperation>;
+  readStoredOperation(operationId: string): WalletManagementOperation;
   cancel(input: WalletOperationCancellation): Promise<WalletManagementOperation>;
   getPresentation(
     operationId: WalletManagementOperation["operationId"],
