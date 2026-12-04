@@ -19,8 +19,8 @@ import {
   readInterfaceIdentities,
   uniswapV4PoolsInterface,
   stockTokenTradeHistoryInterface,
-  stockTokenPricesInterface,
-  stockTokensInterface,
+  poolPricesInterface,
+  marketAssetsInterface,
   tokenCatalogInterfaceBindingList,
 } from "../../src/interfaces/identities.js";
 import { LocalOperationClient } from "../../src/interfaces/operation-client.js";
@@ -119,12 +119,12 @@ describe("operation interface binding authority", () => {
       .toBe(stockTokenTradeHistoryErrorRegistry);
     expect(stockTokenTradeHistoryInterface.responseAuthority.interfaceMappings)
       .toBe(stockTokenTradeHistoryInterfaceErrorMappings);
-    for (const identity of [stockTokenPricesInterface, stockTokenTradeHistoryInterface, stockTokensInterface]) {
+    for (const identity of [poolPricesInterface, stockTokenTradeHistoryInterface, marketAssetsInterface]) {
       if (identity.localReadIdentity === undefined) throw new Error("Market requires its typed local read identity.");
       const binding = resolveLocalOperationIdentity(identity.localReadIdentity);
       expect(binding).toMatchObject({action: "read", maximumResponseBytes: publicReadResponseLimitBytes});
       if (binding.action !== "read") throw new Error("Market requires a local read binding.");
-      const input = identity === stockTokensInterface ? {} : {symbol: "AAPL"};
+      const input = identity === marketAssetsInterface ? {} : {symbol: "AAPL"};
       const admitted = binding.contract.parseInput(input);
       expect(binding.operationId(admitted)).toBeUndefined();
       expect(binding.actionRequest(admitted, undefined)).toEqual({method: "POST", path: identity.http.path, body: admitted});

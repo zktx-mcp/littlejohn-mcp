@@ -1,3 +1,8 @@
+import {ethereumHistoryFixture, ethereumHistoryInput, outsideEthereumHistoryPublication} from "../ethereum-history-fixture.js";
+import {admitSnapshotRecord} from "../../../src/interfaces/mcp-app/snapshot-record.js";
+import {formatImmutableReadResult} from "../../../src/interfaces/immutable-read-contracts.js";
+import {parseCapabilitySuccess} from "../../../src/core/index.js";
+import {stockTokenTradeHistoryCapability} from "../../../src/stock-token-trade-history/contracts.js";
 import {checkPrivateDiscard} from "./private-discard-check.js";
 import {createTokenCatalogApplication} from "../../../src/token-catalog/application.js";
 import {TokenCatalogCoordinator} from "../../../src/token-catalog/coordinator.js";
@@ -751,5 +756,97 @@ describe("backend card state", () => {
     expect(withoutDetails.presentation.display).toEqual({ kind: "summary" });
     expect(withoutDetails.presentation.actions).toEqual([]);
     } finally {releaseReply(); if (pending !== undefined) await Promise.allSettled([pending]);}
+  });
+});
+
+describe("persisted Ethereum market history", () => {
+  it("distinguishes an unconnected market from an unregistered asset before any source read", async () => {
+    const fixture = ethereumHistoryFixture(false);
+    try {
+      for (const [query, reason] of [[ethereumHistoryInput, "history_source_not_configured"],
+        [{chainId: "eip155:1", symbol: "WETH"}, "no_registered_market"]] as const) {
+        const response = await fixture.invoke(query);
+        expect(response).toMatchObject({ok: true, meta: {chainId:"eip155:1"}, data: {status:"unavailable", chainId:"eip155:1",reason},
+          evidence: {sources: [{sourceClass:"validated_input"}],conclusions:[{id:"market_request_scoped", reason:"validated_input"}]}});
+        if (!response.ok) throw new Error("Missing public result");
+        expect(response.data).not.toHaveProperty("block");
+        expect(response.data).not.toHaveProperty("positions");
+      }
+      for (const port of [fixture.current,fixture.decimals,fixture.read,fixture.rejected,fixture.official]) expect(port).not.toHaveBeenCalled();
+    } finally {await fixture.close();}
+  });
+
+  const reopenHistoryCard = async (fixture: ReturnType<typeof ethereumHistoryFixture>) => {
+    const test = await setup();
+    const execute = vi.fn(async (request: {input: unknown}) => captureCanonicalJson(await fixture.invoke(request.input)));
+    const app = new PresentationCardApplication({...test.dependencies,readExecution:{execute}});
+    try {
+      const created = await app.startRead({capabilityId:"market.trade_history",input:ethereumHistoryInput},new AbortController().signal);
+      await vi.waitFor(() => expect(test.database.presentationCardStore().read(created.cardId)).toMatchObject({preparationState:"completed"}));
+      const original = (await app.open(anotherOpening(created))).presentation;
+      if (original.display.kind!=="snapshot") throw new Error("Expected an immutable chart");
+      const id=original.display.resource.descriptor.snapshotId;
+      await app.close();
+      test.database.close();
+      const db=await ProductDatabase.open(test.path,parseUtcTimestamp(test.dependencies.clock.now()));
+      const offline=new PresentationCardApplication({...test.dependencies, store:db.presentationCardStore(),
+        snapshots:db.presentationSnapshotStore(),readExecution:{execute:unexpected}});
+      try {
+        fixture.advanceTo("2026-10-01T00:00:00.000Z");
+        const reopened = (await offline.open({
+          cardId: created.cardId,
+          cardOpenRequestId: Buffer.alloc(32, 94).toString("base64url"),
+        })).presentation;
+        expect(reopened.display).toEqual(original.display);
+        const record=db.presentationSnapshotStore().read(id);
+        if(record.status!=="available") throw new Error("Missing persisted source");
+        const saved=admitSnapshotRecord(record.value);
+        const result=parseCapabilitySuccess(stockTokenTradeHistoryCapability,ethereumHistoryInput,saved.admittedResult);
+        expect(execute).toHaveBeenCalledTimes(1);
+        expect(fixture.read).toHaveBeenCalledTimes(1);
+        expect(fixture.official).not.toHaveBeenCalled();
+        expect(fixture.rejected).not.toHaveBeenCalled();
+        expect(fixture.current).toHaveBeenCalledOnce();
+        expect(fixture.decimals).toHaveBeenCalledOnce();
+        expect(saved.admittedResult).toEqual(await execute.mock.results[0]!.value);
+        const publication = await fixture.read.mock.results[0]!.value;
+        return {result, saved, root: publication.archive.root};
+      } finally {await offline.close();db.close();}
+    } finally {await app.close();await fixture.close();}
+  };
+
+  it("keeps both trading hours, the intervening gap and their evidence on reopening the original SQLite card", async () => {
+    const {result, saved} = await reopenHistoryCard(ethereumHistoryFixture(true));
+    if(result.data.status!=="available" || !("market" in result.data)) throw new Error("Expected Ethereum history");
+    expect(result.data.archive.observedAt).toBe("2026-09-15T10:01:35.000Z");
+    expect(result.data.archive.root.finalizedBlock.blockTimestamp).toBe("2026-09-15T10:01:11.000Z");
+    expect(result.meta.evaluatedAt).toBe("2026-09-15T10:01:59.000Z");
+    expect(result.data.coverage).toMatchObject({status:"partial",gaps:[{fromTimestamp:"2026-09-15T08:00:00.000Z",untilTimestamp:"2026-09-15T09:00:00.000Z"}]});
+    expect(result.evidence.conclusions.map(c=>[c.id,c.reason])).toEqual([
+      ["quote_token_decimals_observed","observed"],["selected_market_history_observed","observed"]]);
+    expect(result.evidence.sources.map(s=>s.sourceClass).sort()).toEqual(["chain_rpc","official_document","public_dataset","validated_input"]);
+    expect(result.data.positions.filter(p=>p.candle).map(p=>[p.representedStart,p.candle?.close.numerator,p.candle?.quoteVolumeRaw])).toEqual([
+      ["2026-09-15T07:00:00.000Z","2000","2000000000"],["2026-09-15T09:00:00.000Z","2000","2000000000"]]);
+    const packet=formatImmutableReadResult("market.trade_history",saved.normalizedInput,saved.admittedResult);
+    const text=packet.content[0];
+    if(text?.type!=="text") throw new Error("Missing market history summary");
+    expect(text.text).toContain("2026-09-15T08:00:00.000Z to 2026-09-15T09:00:00.000Z: Published data is unavailable");
+    expect(text.text).toContain("2026-09-15T07:15:00.000Z to 2026-09-15T08:00:00.000Z: No qualifying trades");
+    const data = result.data;
+    expect(()=>parseCapabilitySuccess(stockTokenTradeHistoryCapability,ethereumHistoryInput,{...result,
+      data:{...data,coverage:{...data.coverage,gaps:[]}}})).toThrow();
+    // Changing a well-formed root digest keeps the data shape valid but invalidates its archive observation.
+    expect(()=>parseCapabilitySuccess(stockTokenTradeHistoryCapability,ethereumHistoryInput,{...result,
+      data:{...data,archive:{...data.archive,root:{...data.archive.root,jsonSha256:"e".repeat(64)}}}})).toThrow();
+  });
+
+  it("reopens an outside-range card with its original root, receipt time and no resolution members", async () => {
+    const fixture = ethereumHistoryFixture(true, {publication: outsideEthereumHistoryPublication});
+    const {result, root} = await reopenHistoryCard(fixture);
+    expect(result.data).toMatchObject({status: "unavailable", reason: "outside_published_coverage",
+      archive: {root, observedAt: "2026-09-15T10:01:35.000Z", resolutionMembers: []}});
+    expect(result.meta.evaluatedAt).toBe("2026-09-15T10:01:59.000Z");
+    expect(result.evidence.sources.find(source => source.purpose === "market_history"))
+      .toMatchObject({sourceClass: "public_dataset"});
   });
 });

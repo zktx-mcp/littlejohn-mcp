@@ -31,9 +31,10 @@ import {
   stockTokenTradeHistoryCapability,
   stockTokenTradeHistoryErrorRegistry,
 } from "../stock-token-trade-history/contracts.js";
-import { stockTokenPricesCapability, stockTokensCapability, stockTokenPricesErrorRegistry } from "../stock-token-prices/contracts.js";
-import { stockTokenPricesInterfaceErrorMappings } from "../stock-token-prices/errors.js";
-import { stockTokenPricesHumanSummary, stockTokensHumanSummary } from "./stock-token-price-presentation.js";
+import { poolPricesCapability, marketAssetsCapability, poolPricesErrorRegistry } from "../market-prices/contracts.js";
+import { poolPricesInterfaceErrorMappings } from "../market-prices/errors.js";
+import {poolSpotPriceScope} from "../market-prices/capability-evidence.js";
+import { poolPricesHumanSummary, marketAssetsHumanSummary } from "./market-price-presentation.js";
 import {
   stockTokenTradeHistoryInterfaceErrorMappings,
 } from "../stock-token-trade-history/errors.js";
@@ -80,9 +81,9 @@ export const publicInspectionPaths = Object.freeze({
 } as const);
 
 export const marketControlRoutes = Object.freeze({
-  priceQueries: "/api/v1/internal/control/stock-token-price-queries",
-  tradeHistoryQueries: "/api/v1/internal/control/stock-token-trade-history-queries",
-  tokens: "/api/v1/internal/control/stock-tokens",
+  priceQueries: "/api/v1/internal/control/pool-price-queries",
+  tradeHistoryQueries: "/api/v1/internal/control/trade-history-queries",
+  tokens: "/api/v1/internal/control/market-assets",
 } as const);
 
 export const uniswapV2PublicRoutes = Object.freeze({
@@ -270,7 +271,7 @@ export const uniswapV2QuoteInterface = identity({
   http: { method: "POST", path: uniswapV2PublicRoutes.exactInputQuotes },
   mcp: {
     name: "uniswap_v2_quote_exact_input",
-    description: "Quote exact raw input across the declared Uniswap V2 routes.",
+    description: "Quote exact raw input on Robinhood Chain across the declared Uniswap V2 routes.",
     openWorldHint: true,
   },
   cli: {
@@ -284,9 +285,9 @@ export const uniswapV2QuoteInterface = identity({
 export const uniswapV4PoolsInterface: ReadInterfaceIdentity<typeof uniswapV4PoolsCapability> = Object.freeze({
   definition: uniswapV4PoolsCapability, capabilityId: getCapabilityDefinitionSnapshot(uniswapV4PoolsCapability).capabilityId,
   http: { method: "POST" as const, path: "/api/v1/internal/control/uniswap-v4/pool-queries" },
-  mcp: { name: "uniswap_v4_list_pools", description: "Refresh official asset membership and list the packaged USDG pool candidates. This does not establish current liquidity or execution.",
+  mcp: { name: "uniswap_v4_list_pools", description: "List packaged candidates for a base asset on the selected network. Robinhood requires active official membership. This does not establish current liquidity or execution.",
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true } },
-  cli: { domain: "uniswap-v4" as const, command: "list-pools", argumentSyntax: "<stock-token-address> [--json]" },
+  cli: { domain: "uniswap-v4" as const, command: "list-pools", argumentSyntax: "(<token-address> | --native) [--chain <chain-id>] [--json]" },
   responseAuthority: { applicationErrors: officialAssetErrorRegistry, interfaceMappings: officialAssetInterfaceErrorMappings },
 });
 const poolsFailureSchema = applicationFailureSchemaFor(officialAssetErrorRegistry, getCapabilityDefinitionSnapshot(uniswapV4PoolsCapability).failureCodes);
@@ -302,15 +303,15 @@ export const stockTokenTradeHistoryInterface = identity({
   definition: stockTokenTradeHistoryCapability,
   http: { method: "POST", path: marketControlRoutes.tradeHistoryQueries },
   mcp: {
-    name: "market_get_stock_token_trade_history",
-    description: "Read finalized Stock Token/USDG trades for one requested period. A partial position with a candle retains the full stored natural interval and may include activity outside represented request bounds; only a complete position with no candle establishes no qualifying Swap.",
+    name: "market_get_trade_history",
+    description: "Read finalized trades for one market and period on the selected network (default Robinhood Chain). Ethereum ETH/USDC requires a connected history source. A partial position with a candle retains the full stored natural interval and may include activity outside represented request bounds; only a complete position with no candle establishes no qualifying Swap.",
     openWorldHint: true,
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   },
   cli: {
     domain: "market",
-    command: "stock-token-trade-history",
-    argumentSyntax: "<symbol> [--period <count> --unit <day|week|month|year>] [--json]",
+    command: "trade-history",
+    argumentSyntax: "(<symbol> | --token <address> | --native) [--chain <chain-id>] [--period <count> --unit <day|week|month|year>] [--json]",
   },
   responseAuthority: stockTokenTradeHistoryResponseAuthority,
   localReadIdentity: createLocalOperationIdentity({
@@ -330,54 +331,54 @@ export const stockTokenTradeHistoryInterface = identity({
   projectSuccessText: (success) => stockTokenTradeHistoryHumanSummary(success.data, success.meta.evaluatedAt),
 });
 
-const stockTokenPriceResponseAuthority = Object.freeze({
-  applicationErrors: stockTokenPricesErrorRegistry, interfaceMappings: stockTokenPricesInterfaceErrorMappings,
+const marketPriceResponseAuthority = Object.freeze({
+  applicationErrors: poolPricesErrorRegistry, interfaceMappings: poolPricesInterfaceErrorMappings,
 });
-export const stockTokenPricesInterface = identity({
-  definition: stockTokenPricesCapability,
+export const poolPricesInterface = identity({
+  definition: poolPricesCapability,
   http: { method: "POST", path: marketControlRoutes.priceQueries },
-  mcp: { name: "market_get_stock_token_prices",
-    description: "Read current on-chain Stock Token/USDG pool spot prices and fees for the returned candidates. Supply a symbol or exact token address. This is not every pool, a USD valuation, an execution quote or a best-price selection.", openWorldHint: true,
+  mcp: { name: "market_get_pool_prices",
+    description: `Read spot prices and fees for returned pools by symbol, native asset or ERC-20 address. Ethereum Mainnet uses the configured Ethereum RPC for native ETH/USDC. ${poolSpotPriceScope}`, openWorldHint: true,
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true } },
-  cli: { domain: "market", command: "stock-token-prices", argumentSyntax: "(<symbol> | --token <address>) [--json]" },
-  responseAuthority: stockTokenPriceResponseAuthority,
+  cli: { domain: "market", command: "pool-prices", argumentSyntax: "(<symbol> | --token <address> | --native) [--chain <chain-id>] [--json]" },
+  responseAuthority: marketPriceResponseAuthority,
   localReadIdentity: createLocalOperationIdentity({
     action: "read",
     maximumResponseBytes: publicReadResponseLimitBytes,
     contract: {
-      errorRegistry: stockTokenPricesErrorRegistry,
-      parseInput: (value: unknown) => parseCapabilityInput(stockTokenPricesCapability, value),
-      normalizeFailure: (value: unknown) => applicationFailureSchemaFor(stockTokenPricesErrorRegistry,
-        getCapabilityDefinitionSnapshot(stockTokenPricesCapability).failureCodes).parse(value),
+      errorRegistry: poolPricesErrorRegistry,
+      parseInput: (value: unknown) => parseCapabilityInput(poolPricesCapability, value),
+      normalizeFailure: (value: unknown) => applicationFailureSchemaFor(poolPricesErrorRegistry,
+        getCapabilityDefinitionSnapshot(poolPricesCapability).failureCodes).parse(value),
     },
-    errorMappings: stockTokenPricesInterfaceErrorMappings,
+    errorMappings: poolPricesInterfaceErrorMappings,
     operationId: () => undefined,
     actionRequest: (input) => ({ method: "POST", path: marketControlRoutes.priceQueries, body: captureCanonicalJson(input) }),
-    parseActionResponse: (input, _operation, value) => parseCapabilitySuccess(stockTokenPricesCapability, input, value),
+    parseActionResponse: (input, _operation, value) => parseCapabilitySuccess(poolPricesCapability, input, value),
   }),
-  projectSuccessText: (success) => stockTokenPricesHumanSummary(success.data),
+  projectSuccessText: (success) => poolPricesHumanSummary(success.data),
 });
-export const stockTokensInterface = identity({
-  definition: stockTokensCapability, http: { method: "POST", path: marketControlRoutes.tokens },
-  mcp: { name: "market_list_stock_tokens", description: "List the current official Stock Token catalog. Membership does not establish a USDG pool or current price.", openWorldHint: true,
+export const marketAssetsInterface = identity({
+  definition: marketAssetsCapability, http: { method: "POST", path: marketControlRoutes.tokens },
+  mcp: { name: "market_list_assets", description: "List market assets on the selected chain. The Ethereum Mainnet catalog is available offline. Robinhood Chain refreshes its official Stock Token listing.", openWorldHint: true,
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true } },
-  cli: { domain: "market", command: "stock-tokens", argumentSyntax: "[--json]" },
-  responseAuthority: stockTokenPriceResponseAuthority,
+  cli: { domain: "market", command: "assets", argumentSyntax: "[--chain <chain-id>] [--json]" },
+  responseAuthority: marketPriceResponseAuthority,
   localReadIdentity: createLocalOperationIdentity({
     action: "read",
     maximumResponseBytes: publicReadResponseLimitBytes,
     contract: {
-      errorRegistry: stockTokenPricesErrorRegistry,
-      parseInput: (value: unknown) => parseCapabilityInput(stockTokensCapability, value),
-      normalizeFailure: (value: unknown) => applicationFailureSchemaFor(stockTokenPricesErrorRegistry,
-        getCapabilityDefinitionSnapshot(stockTokensCapability).failureCodes).parse(value),
+      errorRegistry: poolPricesErrorRegistry,
+      parseInput: (value: unknown) => parseCapabilityInput(marketAssetsCapability, value),
+      normalizeFailure: (value: unknown) => applicationFailureSchemaFor(poolPricesErrorRegistry,
+        getCapabilityDefinitionSnapshot(marketAssetsCapability).failureCodes).parse(value),
     },
-    errorMappings: stockTokenPricesInterfaceErrorMappings,
+    errorMappings: poolPricesInterfaceErrorMappings,
     operationId: () => undefined,
     actionRequest: (input) => ({ method: "POST", path: marketControlRoutes.tokens, body: captureCanonicalJson(input) }),
-    parseActionResponse: (input, _operation, value) => parseCapabilitySuccess(stockTokensCapability, input, value),
+    parseActionResponse: (input, _operation, value) => parseCapabilitySuccess(marketAssetsCapability, input, value),
   }),
-  projectSuccessText: (success) => stockTokensHumanSummary(success.data),
+  projectSuccessText: (success) => marketAssetsHumanSummary(success.data),
 });
 
 export const readInterfaceIdentities = Object.freeze([
@@ -385,8 +386,8 @@ export const readInterfaceIdentities = Object.freeze([
   addressInspectInterface,
   chainStatusInterface,
   stockTokenTradeHistoryInterface,
-  stockTokenPricesInterface,
-  stockTokensInterface,
+  poolPricesInterface,
+  marketAssetsInterface,
   tokenInspectInterface,
   transactionInspectInterface,
   uniswapV2QuoteInterface,

@@ -1,6 +1,7 @@
 import { presentationCopy as copy, statusCopy, failureText } from "./presentation-copy.js";
 import type { StockTokenTradeHistoryInput } from "../stock-token-trade-history/period-contract.js";
 import {canonicalJsonStringify, captureCanonicalJson, parseCapabilityInput, parseCapabilitySuccess, type CanonicalJson} from "../core/index.js";
+import {parseEvmChainId, type EvmChainId} from "../evm/identities.js";
 import {parseEvmAddressInput} from "../evm/address-input.js";
 import {
   stockTokenTradeHistoryCapability,
@@ -10,12 +11,12 @@ import {
   createInterfaceFailure,
 } from "./http-client.js";
 import type { LocalOperationClient } from "./operation-client.js";
-import { stockTokenTradeHistoryInterface, stockTokenPricesInterface, stockTokensInterface, type ReadInterfaceIdentity } from "./identities.js";
-import { stockTokenPricesCapability, stockTokensCapability } from "../stock-token-prices/contracts.js";
-import type { StockTokenPricesInput } from "../stock-token-prices/result.js";
+import { stockTokenTradeHistoryInterface, poolPricesInterface, marketAssetsInterface, type ReadInterfaceIdentity } from "./identities.js";
+import { poolPricesCapability, marketAssetsCapability } from "../market-prices/contracts.js";
+import type { PoolPricesInput } from "../market-prices/result.js";
 
 type StockTokenTradeHistoryCliCommand = Readonly<{
-  kind: "stock_token_trade_history";
+  kind: "trade_history";
   json: boolean;
   input: StockTokenTradeHistoryInput;
 }>;
@@ -35,86 +36,57 @@ const parseCount = (value: string | undefined): number => {
   return Number.isSafeInteger(count) ? count : invalidInput();
 };
 
-const parseTradeHistory = (
-  argumentsInput: readonly string[],
-): StockTokenTradeHistoryCliCommand => {
-  const [domain, command, ...tokens] = argumentsInput;
-  if (
-    domain !== stockTokenTradeHistoryInterface.cli.domain ||
-    command !== stockTokenTradeHistoryInterface.cli.command
-  ) return invalidInput();
-  let json = false;
-  let period: string | undefined;
-  let unit: string | undefined;
-  const positionals: string[] = [];
-  for (let index = 0; index < tokens.length; index += 1) {
-    const token = tokens[index];
-    if (token === "--json") {
-      if (json) return invalidInput();
-      json = true;
-      continue;
-    }
-    if (token === "--period" || token === "--unit") {
-      const value = tokens[index + 1];
-      if (value === undefined || value.startsWith("--")) return invalidInput();
-      if (token === "--period") {
-        if (period !== undefined) return invalidInput();
-        period = value;
-      } else {
-        if (unit !== undefined) return invalidInput();
-        unit = value;
-      }
-      index += 1;
-      continue;
-    }
-    if (token === undefined || token.startsWith("--")) return invalidInput();
-    positionals.push(token);
-  }
-  if (positionals.length !== 1 || (period === undefined) !== (unit === undefined)) {
-    return invalidInput();
-  }
-  try {
-    return Object.freeze({
-      kind: "stock_token_trade_history",
-      json,
-      input: parseCapabilityInput(stockTokenTradeHistoryCapability, {
-        symbol: positionals[0],
-        ...(period === undefined ? {} : { period: { count: parseCount(period), unit } }),
-      }),
-    });
-  } catch {
-    return invalidInput();
-  }
-};
-
 export type MarketCliCommand = StockTokenTradeHistoryCliCommand
-  | Readonly<{ kind: "stock_token_prices"; json: boolean; input: StockTokenPricesInput }>
-  | Readonly<{ kind: "stock_tokens"; json: boolean; input: Record<string, never> }>;
+  | Readonly<{ kind: "pool_prices"; json: boolean; input: PoolPricesInput }>
+  | Readonly<{ kind: "market_assets"; json: boolean; input: {chainId?: EvmChainId} }>;
 
 export const parseMarketCliCommand = (args: readonly string[]): MarketCliCommand => {
   if (args[0] !== "market") return invalidInput();
-  if (args[1] === stockTokenTradeHistoryInterface.cli.command) return parseTradeHistory(args);
-  if (args[1] !== stockTokenPricesInterface.cli.command && args[1] !== stockTokensInterface.cli.command) return invalidInput();
-  const tokens = [...args.slice(2)];
-  const flags = tokens.filter((token) => token === "--json");
-  if (flags.length > 1) return invalidInput();
-  const remaining = tokens.filter((token) => token !== "--json");
-  if (args[1] === stockTokensInterface.cli.command) {
-    if (remaining.length !== 0) return invalidInput();
-    return { kind: "stock_tokens", json: flags.length === 1, input: {} };
+  const history = args[1] === stockTokenTradeHistoryInterface.cli.command;
+  if (!history && args[1] !== poolPricesInterface.cli.command && args[1] !== marketAssetsInterface.cli.command) return invalidInput();
+  const remaining: string[] = [];
+  let json = false;
+  let chainId: EvmChainId | undefined;
+  let count: number | undefined;
+  let unit: string | undefined;
+  for (let index = 2; index < args.length; index++) {
+    const value = args[index]!;
+    if (history && value === "--period") {
+      if (count !== undefined) return invalidInput();
+      count = parseCount(args[++index]);
+    } else if (history && value === "--unit") {
+      if (unit !== undefined || !args[index + 1]) return invalidInput();
+      unit = args[++index];
+    } else if (value === "--chain") {
+      if (chainId) return invalidInput();
+      chainId = parseEvmChainId(args[++index]);
+    } else if (value === "--json") {
+      if (json) return invalidInput();
+      json = true;
+    } else remaining.push(value);
   }
-  const request = remaining.length === 2 && remaining[0] === "--token" ? { tokenAddress: parseEvmAddressInput(remaining[1]) }
-    : remaining.length === 1 && !remaining[0]!.startsWith("--") ? { symbol: remaining[0] } : undefined;
-  if (request === undefined) return invalidInput();
-  return { kind: "stock_token_prices", json: flags.length === 1, input: parseCapabilityInput(stockTokenPricesCapability, request) };
+  const chain = chainId ? {chainId} : {};
+  if (args[1] === marketAssetsInterface.cli.command) {
+    if (remaining.length !== 0) return invalidInput();
+    return {kind: "market_assets", json, input: chain};
+  }
+  const selector = remaining.length === 2 && remaining[0] === "--token" ? {tokenAddress: parseEvmAddressInput(remaining[1])}
+    : remaining.length === 1 && remaining[0] === "--native" ? {native: true}
+    : remaining.length === 1 && !remaining[0]!.startsWith("--") ? {symbol: remaining[0]} : invalidInput();
+  if (history) {
+    if ((count === undefined) !== (unit === undefined)) return invalidInput();
+    return {kind: "trade_history", json, input: parseCapabilityInput(stockTokenTradeHistoryCapability,
+      {...chain, ...selector, ...(count === undefined ? {} : {period: {count, unit}})})};
+  }
+  return {kind: "pool_prices", json, input: parseCapabilityInput(poolPricesCapability, {...chain, ...selector})};
 };
 
 export const runMarketCliCommand = async (
   client: LocalOperationClient, command: MarketCliCommand,
   output: MarketCliOutputPort, signal?: AbortSignal,
 ): Promise<number> => {
-  const identity: ReadInterfaceIdentity = command.kind === "stock_token_trade_history" ? stockTokenTradeHistoryInterface
-    : command.kind === "stock_token_prices" ? stockTokenPricesInterface : stockTokensInterface;
+  const identity: ReadInterfaceIdentity = command.kind === "trade_history" ? stockTokenTradeHistoryInterface
+    : command.kind === "pool_prices" ? poolPricesInterface : marketAssetsInterface;
   if (identity.localReadIdentity === undefined) throw new TypeError("Market local read identity is unavailable.");
   const result = await client.invoke(identity.localReadIdentity, command.input, signal);
   if ("status" in result) {

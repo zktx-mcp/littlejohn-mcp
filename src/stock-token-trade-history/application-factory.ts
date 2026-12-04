@@ -83,6 +83,7 @@ export const createStockTokenTradeHistoryApplicationFactory = async (
       officialAssetReads: input.officialAssetReads,
       protocolReads: input.protocolReads,
       source,
+      ...(input.ethereumNetwork && {ethereumNetwork: input.ethereumNetwork}),
       invocationAuthority: input.invocationAuthority,
       invocationPorts: input.invocationPorts,
       officialAssetObservationAuthority: input.officialAssetObservationAuthority,
@@ -93,6 +94,7 @@ export const createStockTokenTradeHistoryApplicationFactory = async (
       routes: input.routes,
       supportManifest: extendStockTokenTradeHistorySupportManifest(input.supportManifest),
       binding: application.binding,
+      ...(application.ethereum && {ethereum: application.ethereum}),
       close: lifecycle.close,
     });
     lifecycle.open();

@@ -133,7 +133,7 @@ const fixture = async (kind: "wallet" | "wallet_selection" | "read" = "wallet", 
       signing: {prepareConfirm: unexpected, start: unexpected, confirm: unexpected, get: () => {throw new Error("Unexpected signing source.");}, cancel: () => {throw new Error("Unexpected signing cancellation.");}},
       exchange: {prepareConfirm: unexpected, start: unexpected, confirm: unexpected, get: () => {throw new Error("Unexpected transaction source.");}, cancel: () => {throw new Error("Unexpected transaction cancellation.");}},
     }});
-  const created = kind === "read" ? await cards.startRead({capabilityId: "market.stock_token_trade_history", input: {symbol: "AAPL", period: {count: 1, unit: "day"}}}, new AbortController().signal)
+  const created = kind === "read" ? await cards.startRead({capabilityId: "market.trade_history", input: {symbol: "AAPL", period: {count: 1, unit: "day"}}}, new AbortController().signal)
     : await cards.startDecision({kind, source: {kind: "new", input: kind === "wallet" ? {kind: review.kind} : {chainId}}}, new AbortController().signal);
   const creating = withCardReference(reply(created, {[presentationCardMetadataKey]: {kind: "card", cardId: created.cardId}}));
   const calls = vi.fn(async (request: {name: string; arguments?: Record<string, unknown>}, config?: {signal?: AbortSignal}): Promise<CallToolResult> => {

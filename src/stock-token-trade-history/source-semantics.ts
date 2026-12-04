@@ -3,10 +3,10 @@ import { z } from "zod";
 import { uniswapV4SwapTopic } from "../protocols/uniswap-v4/client.js";
 
 import {greatestCommonDivisor, deepFreezeValue, hash32Schema, jsonObject, utcTimestampSchema, type UtcTimestamp} from "../core/client.js";
-import {chainAnchorSchema} from "../evm/primitives.js";
+import {chainAnchorSchema, type ChainAnchor} from "../evm/primitives.js";
 import {evmAddressSchema} from "../evm/identities.js";
 import {maximumTokenDecimals, uint256DecimalSchema} from "../evm/amounts.js";
-import { productChainId, productUsdgAsset } from "../registry/client.js";
+import { ethereumMainnetId, ethereumUsdcDecimals, productChainId, productUsdgAsset } from "../registry/client.js";
 
 
 export const stockTokenTradeHistorySourceIdentity = deepFreezeValue({
@@ -218,16 +218,16 @@ export const deriveStockTokenTradeHistoryRequestIntervals = (input: Readonly<{
   });
 };
 
-export const stockTokenTradeHistorySourceInputSchema = jsonObject({
-  baseCurrencyAddress: evmAddressSchema,
+const historyWindowShape = {
   baseCurrencyDecimals: stockTokenTradeHistoryBaseDecimalsSchema,
   requestedStart: wholeSecondTimestamp,
   requestedEnd: wholeSecondTimestamp,
   canonicalBlock: chainAnchorSchema,
   resolution: z.enum(stockTokenTradeHistorySourceResolutionLabels),
-}).strict().superRefine((value, context) => {
+};
+const historyWindowInput = jsonObject(historyWindowShape).strict();
+const checkWindow = (value: z.infer<typeof historyWindowInput>, context: z.RefinementCtx): void => {
   if (
-    value.canonicalBlock.chainId !== productChainId ||
     value.canonicalBlock.blockTimestamp !== value.requestedEnd ||
     Date.parse(value.requestedStart) >= Date.parse(value.requestedEnd)
   ) {
@@ -247,7 +247,11 @@ export const stockTokenTradeHistorySourceInputSchema = jsonObject({
   if (value.resolution !== canonicalResolution) {
     context.addIssue({ code: "custom", message: "Trade-history source resolution is not canonical." });
   }
-});
+};
+const checkedHistoryWindow = historyWindowInput.superRefine(checkWindow);
+export const stockTokenTradeHistorySourceInputSchema = jsonObject({
+  ...historyWindowShape, baseCurrencyAddress: evmAddressSchema,
+}).strict().superRefine(checkWindow).refine(value => value.canonicalBlock.chainId === productChainId, "Robinhood archive chain mismatch.");
 export type StockTokenTradeHistorySourceInput = z.infer<
   typeof stockTokenTradeHistorySourceInputSchema
 >;
@@ -262,7 +266,7 @@ const maximumDerivedVolume = maximumDerivedTradeCount * maximumInt128Magnitude;
 const maximumPriceNumerator = maximumInt128Magnitude *
   10n ** BigInt(maximumTokenDecimals);
 const maximumPriceDenominator = maximumInt128Magnitude *
-  10n ** BigInt(stockTokenTradeHistorySourceIdentity.usdgDecimals);
+  10n ** BigInt(Math.max(stockTokenTradeHistorySourceIdentity.usdgDecimals, ethereumUsdcDecimals));
 
 const digits = (maximum: number, positive = false) => z.string()
   .regex(/^(?:0|[1-9][0-9]*)$/u, "Expected a canonical unsigned decimal string.")
@@ -273,6 +277,7 @@ const stockTokenTradeHistoryRationalSchema = jsonObject({
   numerator: digits(maximumPriceNumerator.toString().length, true),
   denominator: digits(maximumPriceDenominator.toString().length, true),
 }).strict().superRefine((value, context) => {
+  if (context.issues.length > 0) return;
   if (greatestCommonDivisor(BigInt(value.numerator), BigInt(value.denominator)) !== 1n) {
     context.addIssue({ code: "custom", message: "Source rational is not reduced." });
   }
@@ -342,6 +347,7 @@ export const stockTokenTradeHistoryCoverageSegmentSchema = jsonObject({
   untilBlock: uint256DecimalSchema,
   untilTimestamp: minuteTimestamp,
 }).strict().superRefine((value, context) => {
+  if (context.issues.length > 0) return;
   if (
     BigInt(value.fromBlock) > BigInt(value.untilBlock) ||
     value.fromTimestamp >= value.untilTimestamp
@@ -350,6 +356,102 @@ export const stockTokenTradeHistoryCoverageSegmentSchema = jsonObject({
 export type StockTokenTradeHistoryCoverageSegment = z.infer<
   typeof stockTokenTradeHistoryCoverageSegmentSchema
 >;
+
+export class HistorySourceDataError extends TypeError {}
+
+// Each UTC cutoff identifies the first block at or after that time. Keep
+// original cutoffs until all source roles have been checked, before coalescing.
+export class HistoryCollectionBoundaries {
+  readonly #numbers = new Map<string, bigint>();
+  #orderedTimes: string[] = [];
+  readonly #headers: readonly ChainAnchor[];
+  readonly #until: StockTokenTradeHistoryCollectionBoundary;
+
+  constructor(request: ChainAnchor, until: StockTokenTradeHistoryCollectionBoundary, finalized?: ChainAnchor) {
+    this.#headers = finalized ? [request, finalized] : [request];
+    this.#until = until;
+    if (finalized) {
+      const height = BigInt(finalized.blockNumber) - BigInt(request.blockNumber);
+      const sameHash = finalized.blockHash === request.blockHash;
+      if (request.chainId !== finalized.chainId || (height === 0n) !== sameHash ||
+          (height === 0n && finalized.blockTimestamp !== request.blockTimestamp) ||
+          (height > 0n && finalized.blockTimestamp <= request.blockTimestamp) ||
+          (height < 0n && finalized.blockTimestamp >= request.blockTimestamp) ||
+          BigInt(until.blockNumber) > BigInt(finalized.blockNumber) || until.timestamp > finalized.blockTimestamp) {
+        throw new HistorySourceDataError("Archive finalized header contradicts its chain or collection cutoff.");
+      }
+    }
+    this.#admit(until.timestamp, until.blockNumber);
+    this.#orderedTimes = [until.timestamp];
+  }
+
+  #admit(time: string, block: string): void {
+    const number = BigInt(block);
+    const known = this.#numbers.get(time);
+    if ((known !== undefined && known !== number) || time > this.#until.timestamp ||
+        number > BigInt(this.#until.blockNumber)) throw new HistorySourceDataError("Conflicting collection cutoff.");
+    for (const header of this.#headers) {
+      const height = BigInt(header.blockNumber);
+      if (height < number ? header.blockTimestamp >= time :
+          header.blockTimestamp < time || (height > number && header.chainId === ethereumMainnetId && header.blockTimestamp === time)) {
+        throw new HistorySourceDataError("Collection cutoff contradicts the chain header.");
+      }
+    }
+    this.#numbers.set(time, number);
+  }
+
+  admitSegments(segments: readonly StockTokenTradeHistoryCoverageSegment[]): void {
+    for (const segment of segments) {
+      this.#admit(segment.fromTimestamp, segment.fromBlock);
+      this.#admit(segment.untilTimestamp, segment.untilBlock);
+    }
+    let previous = -1n;
+    this.#orderedTimes = [...this.#numbers.keys()].sort();
+    for (const time of this.#orderedTimes) {
+      const height = this.#numbers.get(time)!;
+      if (height < previous) throw new HistorySourceDataError("Collection cutoff heights decrease.");
+      previous = height;
+    }
+  }
+
+  admitCandles(candles: readonly StockTokenTradeHistoryStoredCandle[]): void {
+    for (const candle of candles) {
+      this.#admitTrade(candle.firstSource, Date.parse(candle.observedStart));
+      this.#admitTrade(candle.lastSource, Date.parse(candle.observedEnd) - 60_000);
+    }
+  }
+
+  #admitTrade(position: StockTokenTradeHistorySwapPosition, minute: number): void {
+    const height = BigInt(position.blockNumber);
+    // Raw cutoffs are UTC-minute aligned. Only the nearest cutoff on
+    // either side can tighten the allowed height for this trade minute.
+    if (!Number.isFinite(minute)) throw new HistorySourceDataError("Invalid observed trade minute.");
+    const time = new Date(minute).toISOString();
+    let left = 0;
+    let right = this.#orderedTimes.length;
+    while (left < right) {
+      const mid = Math.floor((left + right) / 2);
+      if (this.#orderedTimes[mid]! <= time) left = mid + 1;
+      else right = mid;
+    }
+    const lower = this.#orderedTimes[left - 1];
+    const upper = this.#orderedTimes[left];
+    if ((lower !== undefined && height < this.#numbers.get(lower)!) ||
+        (upper !== undefined && height >= this.#numbers.get(upper)!)) {
+      throw new HistorySourceDataError("Trade minute contradicts the original collection cutoff.");
+    }
+    for (const header of this.#headers) {
+      const headerHeight = BigInt(header.blockNumber);
+      const timestamp = Date.parse(header.blockTimestamp);
+      // Selected trades precede the request block and the exclusive
+      // publication cutoff (which itself cannot exceed the finalized block).
+      if (height >= headerHeight || position.blockHash === header.blockHash ||
+          minute > timestamp || (minute === timestamp && header.chainId === ethereumMainnetId)) {
+        throw new HistorySourceDataError("Trade minute or block identity contradicts the chain header.");
+      }
+    }
+  }
+}
 
 const sourceTimestamp = stockTokenTradeHistorySourceSemanticSchemas.wholeSecondTimestamp;
 
@@ -479,31 +581,86 @@ const compareSwapPositions = (
 };
 
 
-const priceHasAdmittedSwapAmounts = (
-  price: Readonly<{ readonly numerator: string; readonly denominator: string }>,
-  baseDecimals: number,
-): boolean => {
-  const quoteScaled = BigInt(price.numerator) *
-    10n ** BigInt(stockTokenTradeHistorySourceIdentity.usdgDecimals);
-  const baseScaled = BigInt(price.denominator) * 10n ** BigInt(baseDecimals);
-  const divisor = greatestCommonDivisor(quoteScaled, baseScaled);
-  return quoteScaled / divisor <= maximumInt128Magnitude &&
-    baseScaled / divisor <= maximumInt128Magnitude;
+// Absolute amounts come from two oppositely signed int128 deltas. Only
+// the negative delta can have magnitude 2^127.
+const admitsSwapAmounts = (base: bigint, quote: bigint): boolean =>
+  base > 0n && quote > 0n && base <= maximumInt128Magnitude &&
+  quote <= maximumInt128Magnitude && (base < maximumInt128Magnitude || quote < maximumInt128Magnitude);
+
+const assertCandleAmounts = (
+  candle: StockTokenTradeHistoryStoredCandle, baseDecimals: number, quoteDecimals: number,
+): void => {
+  const base = BigInt(candle.baseVolumeRaw);
+  const quote = BigInt(candle.quoteVolumeRaw);
+  const count = BigInt(candle.tradeCount);
+  const baseScale = 10n ** BigInt(baseDecimals);
+  const quoteScale = 10n ** BigInt(quoteDecimals);
+  const ratio = (price: typeof candle.open) => {
+    const numerator = BigInt(price.numerator) * quoteScale;
+    const denominator = BigInt(price.denominator) * baseScale;
+    const divisor = greatestCommonDivisor(numerator, denominator);
+    const b = denominator / divisor;
+    const q = numerator / divisor;
+    if (!admitsSwapAmounts(b, q)) throw new HistorySourceDataError("Price has no admissible Swap amounts.");
+    return {b, q};
+  };
+  const [open, close, low, high] = [ratio(candle.open), ratio(candle.close), ratio(candle.low), ratio(candle.high)] as const;
+  if (low.q === high.q && low.b === high.b) {
+    if (base * low.q !== quote * low.b || base < count * low.b) {
+      throw new HistorySourceDataError("Flat candle volumes cannot realize its trade count.");
+    }
+    let maxMultiple = maximumInt128Magnitude / (low.b > low.q ? low.b : low.q);
+    if (!admitsSwapAmounts(maxMultiple * low.b, maxMultiple * low.q)) maxMultiple--;
+    if (base > count * maxMultiple * low.b) throw new HistorySourceDataError("Flat candle exceeds per-trade amounts.");
+    return;
+  }
+  if (quote * low.b <= base * low.q || quote * high.b >= base * high.q) {
+    throw new HistorySourceDataError("Candle volume-weighted price must be inside its extremes.");
+  }
+  // The opening and closing trades occupy separate places even when
+  // their prices match. Each extreme absent from both takes another trade.
+  const mandatory = [open, close];
+  for (const extreme of [low, high]) {
+    if ((extreme.b !== open.b || extreme.q !== open.q) &&
+        (extreme.b !== close.b || extreme.q !== close.q)) mandatory.push(extreme);
+  }
+  const otherTrades = count - BigInt(mandatory.length);
+  if (otherTrades < 0n) throw new HistorySourceDataError("Trade count cannot realize the candle prices.");
+  if (count > 2n) {
+    const minimumBase = mandatory.reduce((sum, pair) => sum + pair.b, otherTrades);
+    const minimumQuote = mandatory.reduce((sum, pair) => sum + pair.q, otherTrades);
+    if (base < minimumBase || quote < minimumQuote) {
+      throw new HistorySourceDataError("Raw volumes cannot supply the required execution prices.");
+    }
+    return;
+  }
+  const numerator = (quote * close.b - close.q * base) * open.b;
+  const denominator = open.q * close.b - close.q * open.b;
+  if (denominator === 0n || numerator % denominator !== 0n) throw new HistorySourceDataError("Nonintegral Swap base amount.");
+  const firstBase = numerator / denominator;
+  const lastBase = base - firstBase;
+  if (firstBase % open.b !== 0n || lastBase % close.b !== 0n ||
+      !admitsSwapAmounts(firstBase, firstBase / open.b * open.q) ||
+      !admitsSwapAmounts(lastBase, lastBase / close.b * close.q)) {
+    throw new HistorySourceDataError("Candle totals cannot be split into its two Swaps.");
+  }
 };
 
 const assertStockTokenTradeHistoryStoredCandle = (input: Readonly<{
   candle: StockTokenTradeHistoryStoredCandle;
   baseDecimals: number;
+  quoteDecimals: number;
   resolution: StockTokenTradeHistorySourceResolutionLabel;
   ownerMonth?: string;
 }>): void => {
-  const candle = stockTokenTradeHistoryStoredCandleSchema.parse(input.candle);
+  const candle = input.candle;
   if (
     !Number.isInteger(input.baseDecimals) ||
     input.baseDecimals < 0 ||
-    input.baseDecimals > maximumTokenDecimals
+    input.baseDecimals > maximumTokenDecimals || !Number.isInteger(input.quoteDecimals) ||
+    input.quoteDecimals < 0 || input.quoteDecimals > maximumTokenDecimals
   ) {
-    throw new TypeError("Stored candle base decimals are invalid.");
+    throw new TypeError("Stored candle currency decimals are invalid.");
   }
   if (input.ownerMonth !== undefined) utcMonth.parse(input.ownerMonth);
   const definition = stockTokenTradeHistorySourceResolution(input.resolution);
@@ -515,7 +672,6 @@ const assertStockTokenTradeHistoryStoredCandle = (input: Readonly<{
   const tradeCount = BigInt(candle.tradeCount);
   const tradeCountMaximum = BigInt(candle.sourceCandleCount) * maximumMinuteTradeCount;
   const volumeMaximum = tradeCount * maximumInt128Magnitude;
-  const prices = [candle.open, candle.high, candle.low, candle.close];
   if (
     end - start !== definition.intervalSeconds * 1_000 ||
     start % (definition.intervalSeconds * 1_000) !== 0 ||
@@ -528,17 +684,20 @@ const assertStockTokenTradeHistoryStoredCandle = (input: Readonly<{
     compareRationals(candle.high, candle.low) < 0 ||
     candle.sourceCandleCount > definition.intervalSeconds / 60 ||
     candle.sourceCandleCount > (observedEnd - observedStart) / 60_000 ||
+    (candle.sourceCandleCount === 1 && observedEnd - observedStart !== 60_000) ||
+    (candle.firstSource.blockNumber === candle.lastSource.blockNumber && candle.sourceCandleCount !== 1) ||
     tradeCount < BigInt(candle.sourceCandleCount) || tradeCount > tradeCountMaximum ||
     BigInt(candle.baseVolumeRaw) < tradeCount || BigInt(candle.quoteVolumeRaw) < tradeCount ||
     BigInt(candle.baseVolumeRaw) > volumeMaximum || BigInt(candle.quoteVolumeRaw) > volumeMaximum ||
-    prices.some((price) => !priceHasAdmittedSwapAmounts(price, input.baseDecimals)) ||
     spanOrder > 0 || (tradeCount === 1n) !== (spanOrder === 0)
-  ) throw new TypeError("Stored candle semantics are invalid.");
+  ) throw new HistorySourceDataError("Stored candle semantics are invalid.");
+  assertCandleAmounts(candle, input.baseDecimals, input.quoteDecimals);
 };
 
 export const assertStockTokenTradeHistoryStoredCandleSequence = (input: Readonly<{
   candles: readonly StockTokenTradeHistoryStoredCandle[];
   baseDecimals: number;
+  quoteDecimals: number;
   resolution: StockTokenTradeHistorySourceResolutionLabel;
   ownerMonth?: string;
 }>): void => {
@@ -556,7 +715,7 @@ export const assertStockTokenTradeHistoryStoredCandleSequence = (input: Readonly
       knownNumber !== undefined && knownNumber !== position.blockNumber ||
       knownTransaction !== undefined && knownTransaction !== position.transactionHash ||
       knownCoordinate !== undefined && knownCoordinate !== coordinate
-    ) throw new TypeError("Stored candle source identity conflicts.");
+    ) throw new HistorySourceDataError("Stored candle source identity conflicts.");
     blockIdentities.set(position.blockNumber, position.blockHash);
     blockIdentities.set(position.blockHash, position.blockNumber);
     transactionIdentities.set(coordinate, position.transactionHash);
@@ -566,6 +725,7 @@ export const assertStockTokenTradeHistoryStoredCandleSequence = (input: Readonly
     assertStockTokenTradeHistoryStoredCandle({
       candle,
       baseDecimals: input.baseDecimals,
+      quoteDecimals: input.quoteDecimals,
       resolution: input.resolution,
       ...(input.ownerMonth === undefined ? {} : { ownerMonth: input.ownerMonth }),
     });
@@ -575,7 +735,7 @@ export const assertStockTokenTradeHistoryStoredCandleSequence = (input: Readonly
       candle.intervalStart <= previous.intervalStart ||
       compareSwapPositions(previous.lastSource, candle.firstSource) >= 0 ||
       BigInt(previous.lastSource.blockNumber) >= BigInt(candle.firstSource.blockNumber)
-    )) throw new TypeError("Stored candle sequence is invalid.");
+    )) throw new HistorySourceDataError("Stored candle sequence is invalid.");
     previous = candle;
   }
 };
@@ -697,20 +857,26 @@ const sameCoverage = (
     segment.untilTimestamp === candidate.untilTimestamp;
 });
 
-export const coalesceStockTokenTradeHistoryCoverage = (
+export const coalesceHistoryCoverage = (
   coverageInput: readonly StockTokenTradeHistoryCoverageSegment[],
+  chainId: ChainAnchor["chainId"],
 ): readonly StockTokenTradeHistoryCoverageSegment[] => {
-  const coverage = z.array(stockTokenTradeHistoryCoverageSegmentSchema)
-    .min(1).max(stockTokenTradeHistorySourceShapeLimits.statePoolPeriods)
-    .parse(coverageInput);
+  // The file readers have bounded each raw list. Several months can
+  // contribute fragments of the same pool period.
+  if (coverageInput.length === 0 && chainId !== ethereumMainnetId) {
+    throw new HistorySourceDataError("Robinhood archive coverage must not be empty.");
+  }
   const output: StockTokenTradeHistoryCoverageSegment[] = [];
-  for (const segment of coverage) {
+  for (const segment of coverageInput) {
     const previous = output.at(-1);
-    if (previous !== undefined && (
-      previous.untilTimestamp !== segment.fromTimestamp ||
-      previous.untilBlock !== segment.fromBlock
-    )) throw new TypeError("Trade-history source coverage is not continuous.");
-    if (previous !== undefined && previous.poolId === segment.poolId) {
+    const adjacent = previous?.untilTimestamp === segment.fromTimestamp;
+    if (previous && (previous.untilTimestamp > segment.fromTimestamp ||
+        BigInt(previous.untilBlock) > BigInt(segment.fromBlock) ||
+        (adjacent && previous.untilBlock !== segment.fromBlock) ||
+        (!adjacent && chainId !== ethereumMainnetId))) {
+      throw new HistorySourceDataError("Trade-history coverage violates its ordering or continuity.");
+    }
+    if (adjacent && previous.poolId === segment.poolId) {
       output[output.length - 1] = deepFreezeValue({
         ...previous,
         untilBlock: segment.untilBlock,
@@ -721,36 +887,42 @@ export const coalesceStockTokenTradeHistoryCoverage = (
   return deepFreezeValue(output);
 };
 
-export interface StockTokenTradeHistoryEligiblePosition
+export interface EligibleHistoryPosition
   extends StockTokenTradeHistoryNaturalPositionBounds {
+  readonly fromBlock: string;
+  readonly untilBlock: string;
   readonly ownerMonth: string;
   readonly poolId: string;
 }
 
-export interface StockTokenTradeHistorySourceRequirements {
+export interface MarketHistoryCoverageSelection {
   readonly request: StockTokenTradeHistoryRequestIntervals;
   readonly coverage: readonly StockTokenTradeHistoryCoverageSegment[];
   readonly requestedCoverageAvailable: boolean;
   readonly coverageOwnerMonths: readonly string[];
   readonly resolutionOwnerMonths: readonly string[];
-  readonly eligiblePositions: readonly StockTokenTradeHistoryEligiblePosition[];
+  readonly eligiblePositions: readonly EligibleHistoryPosition[];
 }
 
-export const deriveStockTokenTradeHistorySourceRequirements = (
-  inputValue: StockTokenTradeHistorySourceInput,
+export const selectMarketHistoryCoverage = (
+  inputValue: z.infer<typeof historyWindowInput> & {baseCurrencyAddress?: string},
   coverageInput: readonly StockTokenTradeHistoryCoverageSegment[],
-): StockTokenTradeHistorySourceRequirements => {
-  const input = stockTokenTradeHistorySourceInputSchema.parse(inputValue);
+): MarketHistoryCoverageSelection => {
+  const input = "baseCurrencyAddress" in inputValue
+    ? stockTokenTradeHistorySourceInputSchema.parse(inputValue) : checkedHistoryWindow.parse(inputValue);
   const request = deriveStockTokenTradeHistoryRequestIntervals({
     requestedStart: input.requestedStart as UtcTimestamp,
     requestedEnd: input.requestedEnd as UtcTimestamp,
   });
-  const allCoverage = coalesceStockTokenTradeHistoryCoverage(coverageInput);
+  const allCoverage = coalesceHistoryCoverage(coverageInput, input.canonicalBlock.chainId);
   const canonicalBlock = BigInt(input.canonicalBlock.blockNumber);
   const coverage = allCoverage.filter((segment) =>
     segment.untilTimestamp > request.naturalWindow.fromTimestamp &&
     segment.fromTimestamp < request.naturalWindow.untilTimestamp &&
     BigInt(segment.fromBlock) < canonicalBlock);
+  if (coverage.length > stockTokenTradeHistorySourceShapeLimits.statePoolPeriods) {
+    throw new HistorySourceDataError("Selected history coverage exceeds the canonical period limit.");
+  }
   const requestedCoverageAvailable = coverage.some((segment) =>
     segment.untilTimestamp > input.requestedStart &&
     segment.fromTimestamp < input.requestedEnd);
@@ -766,7 +938,7 @@ export const deriveStockTokenTradeHistorySourceRequirements = (
       if (coverageOwnerMonths.at(-1) !== ownerMonth) coverageOwnerMonths.push(ownerMonth);
     }
   }
-  const eligiblePositions: StockTokenTradeHistoryEligiblePosition[] = [];
+  const eligiblePositions: EligibleHistoryPosition[] = [];
   const resolutionOwnerMonths: string[] = [];
   for (const position of request.positions) {
     const matches = coverage.filter((segment) =>
@@ -778,6 +950,7 @@ export const deriveStockTokenTradeHistorySourceRequirements = (
       ...position,
       ownerMonth,
       poolId: matches[0]!.poolId,
+      fromBlock: matches[0]!.fromBlock, untilBlock: matches[0]!.untilBlock,
     }));
     if (resolutionOwnerMonths.at(-1) !== ownerMonth) resolutionOwnerMonths.push(ownerMonth);
   }
@@ -810,8 +983,8 @@ const stockTokenTradeHistoryPublicCoverageSchema = z.array(
   .superRefine((value, context) => {
     for (let index = 1; index < value.length; index += 1) {
       if (
-        value[index - 1]!.untilTimestamp !== value[index]!.fromTimestamp ||
-        value[index - 1]!.poolId === value[index]!.poolId
+        value[index - 1]!.untilTimestamp > value[index]!.fromTimestamp ||
+        (value[index - 1]!.untilTimestamp === value[index]!.fromTimestamp && value[index - 1]!.poolId === value[index]!.poolId)
       ) {
         context.addIssue({
           code: "custom",
@@ -859,20 +1032,16 @@ export type StockTokenTradeHistoryPosition = z.infer<
 const stockTokenTradeHistoryCoverageLimitations = Object.freeze([
   "before_published_coverage",
   "after_published_coverage",
+  "internal_coverage_gap",
 ] as const);
 
 export const stockTokenTradeHistoryCoverageSummarySchema = jsonObject({
   status: z.enum(["complete", "partial"]),
-  limitations: z.array(z.enum(stockTokenTradeHistoryCoverageLimitations)).max(2),
+  limitations: z.array(z.enum(stockTokenTradeHistoryCoverageLimitations)).max(stockTokenTradeHistoryCoverageLimitations.length),
 }).strict().superRefine((value, context) => {
-  const sequence = value.limitations.join("\0");
+  const ordered = stockTokenTradeHistoryCoverageLimitations.filter(reason => value.limitations.includes(reason));
   if (
-    ![
-      "",
-      "before_published_coverage",
-      "after_published_coverage",
-      "before_published_coverage\0after_published_coverage",
-    ].includes(sequence) ||
+    ordered.join(" ") !== value.limitations.join(" ") ||
     (value.status === "complete") !== (value.limitations.length === 0)
   ) context.addIssue({ code: "custom", message: "Trade-history coverage summary is invalid." });
 });
@@ -880,14 +1049,13 @@ export type StockTokenTradeHistoryCoverageSummary = z.infer<
   typeof stockTokenTradeHistoryCoverageSummarySchema
 >;
 
-export interface StockTokenTradeHistoryPublicDerivation {
-  readonly request: StockTokenTradeHistoryRequestIntervals;
-  readonly coverage: readonly StockTokenTradeHistoryPublicCoverageSegment[];
-  readonly requestedCoverage: readonly StockTokenTradeHistoryPublicCoverageSegment[];
-  readonly coverageOwnerMonths: readonly string[];
-  readonly resolutionOwnerMonths: readonly string[];
-  readonly coverageSummary: StockTokenTradeHistoryCoverageSummary;
-  readonly positions: readonly StockTokenTradeHistoryPosition[];
+interface MarketHistoryChart {
+  readonly coverage: StockTokenTradeHistoryCoverageSummary & {
+    fromTimestamp: UtcTimestamp;
+    untilTimestamp: UtcTimestamp;
+    gaps?: {fromTimestamp: UtcTimestamp; untilTimestamp: UtcTimestamp}[];
+  };
+  readonly positions: StockTokenTradeHistoryPosition[];
 }
 
 const projectCoverage = (input: Readonly<{
@@ -927,74 +1095,54 @@ const projectStockTokenTradeHistoryRequestedCoverage = (input: Readonly<{
   untilTimestamp: input.requestedEnd,
 });
 
-const publicCoverageOwnerMonths = (input: Readonly<{
-  coverage: readonly StockTokenTradeHistoryPublicCoverageSegment[];
-}>): readonly string[] => {
-  const months: string[] = [];
-  for (const segment of input.coverage) {
-    for (const ownerMonth of stockTokenTradeHistoryOwnerMonths(
-      segment.fromTimestamp,
-      segment.untilTimestamp,
-    )) {
-      if (months.at(-1) !== ownerMonth) months.push(ownerMonth);
-    }
+export const assertEligibleHistoryCandle = (
+  candle: StockTokenTradeHistoryStoredCandle,
+  position: EligibleHistoryPosition | undefined,
+  block: ChainAnchor,
+): EligibleHistoryPosition => {
+  if (!position || candle.intervalEnd !== position.naturalEnd ||
+      BigInt(candle.firstSource.blockNumber) < BigInt(position.fromBlock) ||
+      BigInt(candle.lastSource.blockNumber) >= BigInt(position.untilBlock) ||
+      BigInt(candle.lastSource.blockNumber) >= BigInt(block.blockNumber)) {
+    throw new HistorySourceDataError("Trade-history candle has no eligible natural position.");
   }
-  return deepFreezeValue(months);
+  return position;
 };
 
-export const deriveStockTokenTradeHistoryPublicData = (inputValue: Readonly<{
-  readonly sourceInput: StockTokenTradeHistorySourceInput;
-  readonly coverage: readonly Readonly<{
-    readonly fromTimestamp: string;
-    readonly poolId: string;
-    readonly untilTimestamp: string;
-  }>[];
+export const projectMarketHistory = (inputValue: Readonly<{
+  readonly sourceInput: z.infer<typeof historyWindowInput> & {baseCurrencyAddress?: string};
+  readonly coverage: readonly StockTokenTradeHistoryCoverageSegment[];
   readonly resolutionOwnerMonths: readonly string[];
+  readonly quoteDecimals: number;
   readonly candles: readonly StockTokenTradeHistoryStoredCandle[];
-}>): StockTokenTradeHistoryPublicDerivation => {
-  const sourceInput = stockTokenTradeHistorySourceInputSchema.parse(inputValue.sourceInput);
-  const request = deriveStockTokenTradeHistoryRequestIntervals({
-    requestedStart: sourceInput.requestedStart as UtcTimestamp,
-    requestedEnd: sourceInput.requestedEnd as UtcTimestamp,
-  });
-  const coverage = projectCoverage({
-    coverage: inputValue.coverage,
-    fromTimestamp: request.naturalWindow.fromTimestamp,
-    untilTimestamp: request.naturalWindow.untilTimestamp,
-  });
-  const requestedCoverage = projectStockTokenTradeHistoryRequestedCoverage({
-    requestedStart: sourceInput.requestedStart as UtcTimestamp,
-    requestedEnd: sourceInput.requestedEnd as UtcTimestamp,
-    coverage,
-  });
-  const expectedResolutionOwnerMonths: string[] = [];
-  const containingByStart = new Map<string, StockTokenTradeHistoryPublicCoverageSegment>();
-  for (const position of request.positions) {
-    const containing = coverage.filter((segment) =>
-      segment.fromTimestamp <= position.naturalStart &&
-      segment.untilTimestamp >= position.naturalEnd);
-    if (containing.length !== 1) continue;
-    containingByStart.set(position.naturalStart, containing[0]!);
-    const ownerMonth = position.naturalStart.slice(0, 7);
-    if (expectedResolutionOwnerMonths.at(-1) !== ownerMonth) {
-      expectedResolutionOwnerMonths.push(ownerMonth);
-    }
+}>): MarketHistoryChart | undefined => {
+  const sourceInput = inputValue.sourceInput;
+  const selection = selectMarketHistoryCoverage(sourceInput, inputValue.coverage);
+  const {request, eligiblePositions, resolutionOwnerMonths} = selection;
+  if (inputValue.resolutionOwnerMonths.length !== resolutionOwnerMonths.length ||
+      inputValue.resolutionOwnerMonths.some((month, index) => month !== resolutionOwnerMonths[index])) {
+    throw new HistorySourceDataError("Trade-history public resolution owners are inconsistent.");
   }
-  if (
-    inputValue.resolutionOwnerMonths.length !== expectedResolutionOwnerMonths.length ||
-    inputValue.resolutionOwnerMonths.some((ownerMonth, index) =>
-      ownerMonth !== expectedResolutionOwnerMonths[index])
-  ) throw new TypeError("Trade-history public resolution owners are inconsistent.");
-
+  if (!selection.requestedCoverageAvailable) {
+    if (inputValue.candles.length > 0) throw new HistorySourceDataError("Unexpected candles outside the requested coverage.");
+    return undefined;
+  }
+  const coverage = projectCoverage({coverage: selection.coverage,
+    fromTimestamp: request.naturalWindow.fromTimestamp, untilTimestamp: request.naturalWindow.untilTimestamp});
+  const requestedCoverage = projectStockTokenTradeHistoryRequestedCoverage({
+    requestedStart: sourceInput.requestedStart, requestedEnd: sourceInput.requestedEnd, coverage,
+  });
+  const containingByStart = new Map(eligiblePositions.map(position => [position.naturalStart, position]));
   assertStockTokenTradeHistoryStoredCandleSequence({
     candles: inputValue.candles,
     baseDecimals: sourceInput.baseCurrencyDecimals,
+    quoteDecimals: inputValue.quoteDecimals,
     resolution: sourceInput.resolution,
   });
   const candles = new Map<string, StockTokenTradeHistoryStoredCandle>();
   for (const candle of inputValue.candles) {
     if (candles.has(candle.intervalStart)) {
-      throw new TypeError("Trade-history source contains duplicate position candles.");
+      throw new HistorySourceDataError("Trade-history source contains duplicate position candles.");
     }
     candles.set(candle.intervalStart, candle);
   }
@@ -1007,16 +1155,12 @@ export const deriveStockTokenTradeHistoryPublicData = (inputValue: Readonly<{
       position.representedEnd !== position.naturalEnd;
     const candle = candles.get(position.naturalStart) ?? null;
     if (candle !== null) {
-      if (
-        containing === undefined ||
-        candle.intervalEnd !== position.naturalEnd ||
-        BigInt(candle.lastSource.blockNumber) >= BigInt(sourceInput.canonicalBlock.blockNumber)
-      ) throw new TypeError("Trade-history candle has no eligible natural position.");
+      const eligible = assertEligibleHistoryCandle(candle, containing, sourceInput.canonicalBlock);
       candles.delete(position.naturalStart);
       return stockTokenTradeHistoryPositionSchema.parse({
         ...position,
         coverage: requestCut ? "partial" : "complete",
-        poolId: containing.poolId,
+        poolId: eligible.poolId,
         candle,
       });
     }
@@ -1044,8 +1188,12 @@ export const deriveStockTokenTradeHistoryPublicData = (inputValue: Readonly<{
     });
   });
   if (candles.size !== 0) {
-    throw new TypeError("Trade-history source candle has no request position.");
+    throw new HistorySourceDataError("Trade-history source candle has no request position.");
   }
+  const gaps = requestedCoverage.slice(1).flatMap((segment, i) => {
+    const fromTimestamp = requestedCoverage[i]!.untilTimestamp;
+    return fromTimestamp < segment.fromTimestamp ? [{fromTimestamp, untilTimestamp: segment.fromTimestamp}] : [];
+  });
   const limitations = [
     ...(requestedCoverage[0]?.fromTimestamp !== sourceInput.requestedStart
       ? ["before_published_coverage" as const]
@@ -1053,17 +1201,17 @@ export const deriveStockTokenTradeHistoryPublicData = (inputValue: Readonly<{
     ...(requestedCoverage.at(-1)?.untilTimestamp !== sourceInput.requestedEnd
       ? ["after_published_coverage" as const]
       : []),
+    ...(gaps.length ? ["internal_coverage_gap" as const] : []),
   ];
   return deepFreezeValue({
-    request,
-    coverage,
-    requestedCoverage,
-    coverageOwnerMonths: publicCoverageOwnerMonths({ coverage }),
-    resolutionOwnerMonths: expectedResolutionOwnerMonths,
-    coverageSummary: stockTokenTradeHistoryCoverageSummarySchema.parse({
-      status: limitations.length === 0 ? "complete" : "partial",
-      limitations,
-    }),
+    coverage: {
+      ...stockTokenTradeHistoryCoverageSummarySchema.parse({
+        status: limitations.length === 0 ? "complete" : "partial", limitations,
+      }),
+      fromTimestamp: requestedCoverage[0]!.fromTimestamp,
+      untilTimestamp: requestedCoverage.at(-1)!.untilTimestamp,
+      ...(gaps.length ? {gaps} : {}),
+    },
     positions,
   });
 };
@@ -1155,7 +1303,7 @@ export const admitStockTokenTradeHistorySourceResult = (
     baseCurrencyAddress: input.baseCurrencyAddress,
     baseCurrencyDecimals: input.baseCurrencyDecimals,
   });
-  const requirements = deriveStockTokenTradeHistorySourceRequirements(input, result.coverage);
+  const requirements = selectMarketHistoryCoverage(input, result.coverage);
   const firstCoverage = result.coverage[0];
   const lastCoverage = result.coverage.at(-1);
   if (
@@ -1198,28 +1346,13 @@ export const admitStockTokenTradeHistorySourceResult = (
   assertStockTokenTradeHistoryStoredCandleSequence({
     candles: result.candles,
     baseDecimals: input.baseCurrencyDecimals,
+    quoteDecimals: stockTokenTradeHistorySourceIdentity.usdgDecimals,
     resolution: input.resolution,
   });
   const eligibleByStart = new Map(requirements.eligiblePositions.map((position) =>
     [position.naturalStart, position] as const));
-  const admittedResolutionOwners = new Set(
-    result.resolutionMembers.map((entry) => entry.ownerMonth),
-  );
   for (const candle of result.candles) {
-    const position = eligibleByStart.get(candle.intervalStart);
-    const matches = result.coverage.filter((segment) =>
-      segment.poolId === position?.poolId &&
-      segment.fromTimestamp <= candle.intervalStart &&
-      segment.untilTimestamp >= candle.intervalEnd &&
-      BigInt(segment.fromBlock) <= BigInt(candle.firstSource.blockNumber) &&
-      BigInt(segment.untilBlock) > BigInt(candle.lastSource.blockNumber));
-    if (
-      position === undefined ||
-      candle.intervalEnd !== position.naturalEnd ||
-      !admittedResolutionOwners.has(position.ownerMonth) ||
-      BigInt(candle.lastSource.blockNumber) >= BigInt(input.canonicalBlock.blockNumber) ||
-      matches.length !== 1
-    ) throw new TypeError("Trade-history source candle is outside admitted coverage.");
+    assertEligibleHistoryCandle(candle, eligibleByStart.get(candle.intervalStart), input.canonicalBlock);
   }
   return deepFreezeValue(result);
 };

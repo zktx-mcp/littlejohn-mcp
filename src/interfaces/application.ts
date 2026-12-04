@@ -17,7 +17,7 @@ import type { uniswapV4PoolsCapability } from "../protocols/uniswap-v4/pools.js"
 import type { AccountAssetApplicationPort } from "../account-assets/index.js";
 import type { CapabilityBinding } from "../core/index.js";
 import type { StockTokenTradeHistoryReadCapabilityPort } from "../stock-token-trade-history/index.js";
-import type { StockTokenPriceReadPort } from "../stock-token-prices/ports.js";
+import type { MarketPriceReadPort } from "../market-prices/ports.js";
 import type { uniswapV2QuoteCapability } from "../protocols/uniswap-v2/index.js";
 import type {
   ChainReadCapabilityPort,
@@ -47,6 +47,7 @@ export interface InterfaceOwnerApplicationContext
   readonly activity: ReceiptActivityPort;
   readonly reviewPresentations: ReviewPresentationSource;
   readonly admitReviewDiscard: AdmitReviewDiscard;
+  readonly ethereumPools?: CapabilityBinding<typeof uniswapV4PoolsCapability>;
   readonly uniswapV4Pools: CapabilityBinding<typeof uniswapV4PoolsCapability>;
   readonly walletConnection: WalletConnectionReadCapabilityPort;
   readonly walletOperations: WalletManagementPort;
@@ -55,7 +56,7 @@ export interface InterfaceOwnerApplicationContext
   readonly tokenInspection: TokenCatalogInspectionPort;
   readonly accountAssets: AccountAssetApplicationPort;
   readonly tradeHistory: StockTokenTradeHistoryReadCapabilityPort;
-  readonly prices: StockTokenPriceReadPort;
+  readonly prices: MarketPriceReadPort;
 }
 
 export interface InterfaceOwnerApplication extends HttpOwnerApplication {
@@ -74,6 +75,7 @@ export const createInterfaceOwnerApplicationFactory = (): InterfaceOwnerApplicat
       walletConnection: context.walletConnection,
       tokenInspection: context.tokenInspection,
       uniswapV2Quote: context.uniswapV2Quote,
+      ...(context.ethereumPools && {ethereumPools: context.ethereumPools}),
       uniswapV4Pools: context.uniswapV4Pools,
       tradeHistory: context.tradeHistory,
       prices: context.prices,

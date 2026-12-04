@@ -24,7 +24,7 @@ export const readUniswapV2PoolPrice = async (input: Readonly<{
   const reserves = decodePoolPriceResponse(() => uniswapV2Evm.decodeReserves(reserveBytes));
   if (reserves.reserve0 === 0n || reserves.reserve1 === 0n) throw new PoolPriceReadError("pool_uninitialized");
   return poolPriceStateSchema.parse({
-    protocol: "uniswap_v2", poolId: pool, token0, token1,
+    chainId: input.session.chainId, protocol: "uniswap_v2", poolId: pool, token0, token1,
     deploymentAddress: factory, deploymentCode,
     reserve0: reserves.reserve0.toString(10), reserve1: reserves.reserve1.toString(10), swapFeeMillionths: "3000",
   });

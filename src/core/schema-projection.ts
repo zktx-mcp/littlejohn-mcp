@@ -20,7 +20,7 @@ const createCapabilityProjectionSchemaSet = () => {
   const evidence = createEvidenceSchemaSet();
   const schemaDigest = createSha256HexSchema();
   const schemaId = z.string().regex(new RegExp(
-    "^urn:littlejohn:capability:" + capabilityIdPatternSource + ":(?:input|data|success):v1$",
+    "^urn:littlejohn:capability:" + capabilityIdPatternSource + ":(?:input|data|success):v[12]$",
   ));
   const projectedSchema = jsonObject({
       schemaId,
@@ -30,7 +30,7 @@ const createCapabilityProjectionSchemaSet = () => {
     .strict();
   const capabilitySchemaProjection = jsonObject({
       capabilityId: createCapabilityIdSchema(),
-      contractVersion: z.literal("1"),
+      contractVersion: z.enum(["1", "2"]),
       maximumSuccessUtf8Bytes: z.number().int().positive().safe().max(maximumSuccessUtf8Bytes),
       input: projectedSchema,
       data: projectedSchema,

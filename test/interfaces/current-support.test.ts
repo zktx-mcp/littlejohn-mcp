@@ -39,9 +39,9 @@ describe("interface Current Support projection", () => {
     "account.balance",
     "address.inspect",
     "chain.status",
-    "market.stock_token_prices",
-    "market.stock_token_trade_history",
-    "market.stock_tokens",
+    "market.assets",
+    "market.pool_prices",
+    "market.trade_history",
     "token.inspect",
     "transaction.inspect",
     "uniswap_v2.quote_exact_input",
@@ -101,7 +101,7 @@ describe("interface Current Support projection", () => {
     const document = await readFile("docs/PRODUCT_POLICY.md", "utf8");
     const manifest = finalManifest();
     expect(renderCurrentSupportSection(manifest)).toContain(
-      "Implemented protocol support: `uniswap_v2` (L0 discovered).",
+      "Implemented protocol support: `uniswap_v2` (L0 discovered) on `eip155:4663`.",
     );
     expect(renderCurrentSupportSection(manifest)).toContain(
       "Official identity source: [Uniswap]" +

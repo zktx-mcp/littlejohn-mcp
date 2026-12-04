@@ -83,9 +83,9 @@ import {
 } from
   "./stock-token-trade-history-fixture.js";
 import { createTokenOperation } from "../token-catalog/harness.js";
-import { createPriceFixture, oversizedCandidateResponse } from "../stock-token-prices/fixture.js";
-import { stockTokenPricesCapability } from "../../src/stock-token-prices/contracts.js";
-import { stockTokenPricesInterfaceErrorMappings } from "../../src/stock-token-prices/errors.js";
+import { createPriceFixture, oversizedCandidateResponse } from "../market-prices/fixture.js";
+import { poolPricesCapability } from "../../src/market-prices/contracts.js";
+import { poolPricesInterfaceErrorMappings } from "../../src/market-prices/errors.js";
 import { admitPresentationToolResult } from "../../src/interfaces/mcp-app/view/lifecycle.js";
 import { createReceiptFixture } from "../receipt-activity/fixture.js";
 import { createReadyExchangeReview } from "../../src/review/contracts.js";
@@ -96,9 +96,9 @@ import { exchangeResources } from "../../src/interfaces/exchange-bindings.js";
 // every admitted branch. They do not derive annotations from runtime metadata.
 const expectedToolAnnotations: Readonly<Record<string, readonly [boolean, boolean, boolean, boolean]>> = Object.freeze({
   account_list_assets: [false, true, false, true],
-  market_get_stock_token_prices: [false, true, false, true],
-  market_get_stock_token_trade_history: [false, true, false, true],
-  market_list_stock_tokens: [false, true, false, true],
+  market_get_pool_prices: [false, true, false, true],
+  market_get_trade_history: [false, true, false, true],
+  market_list_assets: [false, true, false, true],
   read_get_account_balance: [false, true, false, true],
   read_get_chain_status: [false, false, false, true],
   read_inspect_address: [false, true, false, true],
@@ -448,7 +448,7 @@ describe("MCP binding projection", { timeout: DEFAULT_REQUEST_TIMEOUT_MSEC }, ()
     const tools = (await client.listTools()).tools;
     expect(tools.find((tool) => tool.name === "presentation_start_read")?._meta?.["ui"]).toEqual({visibility: ["model"]});
     expect(tools.find((tool) => tool.name === "presentation_start_decision")?._meta?.["ui"]).toEqual({visibility: ["model"]});
-    const argumentsValue = {capabilityId: "market.stock_tokens", input: {}};
+    const argumentsValue = {capabilityId: "market.assets", input: {}};
     const created = CallToolResultSchema.parse(await client.callTool({name: "presentation_start_read", arguments: argumentsValue, _meta: turnMetadata()}));
     const extraMetadata = {"x-codex-turn-metadata": {thread_id: "thread-one", turn_id: "turn-one",
       session_id: "not-authority", providerExtra: "x".repeat(4096)}};
@@ -485,7 +485,7 @@ describe("MCP binding projection", { timeout: DEFAULT_REQUEST_TIMEOUT_MSEC }, ()
       return result;
     });
     const result = await invokeRegisteredTool(connection.server, "presentation_start_read",
-      {capabilityId: "market.stock_tokens", input: {}}, caller.signal, turnMetadata());
+      {capabilityId: "market.assets", input: {}}, caller.signal, turnMetadata());
     expect(caller.signal.aborted).toBe(true);
     expect(result.isError).not.toBe(true);
     expect(result.structuredContent).toEqual({kind: "card", cardId, disposition});
@@ -500,7 +500,7 @@ describe("MCP binding projection", { timeout: DEFAULT_REQUEST_TIMEOUT_MSEC }, ()
     const caller = new AbortController();
     caller.abort();
     const result = await invokeRegisteredTool(connection.server, "presentation_start_read",
-      {capabilityId: "market.stock_tokens", input: {}}, caller.signal, turnMetadata());
+      {capabilityId: "market.assets", input: {}}, caller.signal, turnMetadata());
     expect(result.isError).toBe(true);
     expect(result.structuredContent).toMatchObject({error: {code: "request_aborted"}});
     expect(result._meta?.["ui"]).toBeUndefined();
@@ -513,12 +513,12 @@ describe("MCP binding projection", { timeout: DEFAULT_REQUEST_TIMEOUT_MSEC }, ()
     const {client} = await connectCodex(runtime);
     for (const _meta of [undefined, {}, {"x-codex-turn-metadata": "{\"thread_id\":\"thread-one\",\"turn_id\":\"turn-one\"}"},
       {"x-codex-turn-metadata": {thread_id: "thread-one"}}]) {
-      const response = await client.callTool({name: "presentation_start_read", arguments: {capabilityId: "market.stock_tokens", input: {}}, ...(_meta === undefined ? {} : {_meta})});
+      const response = await client.callTool({name: "presentation_start_read", arguments: {capabilityId: "market.assets", input: {}}, ...(_meta === undefined ? {} : {_meta})});
       expect(response).toMatchObject({isError: true, structuredContent: {error: {code: "invalid_input"}}});
       expect(response._meta?.["ui"]).toBeUndefined();
     }
     expect(runtime.requests).toHaveLength(0);
-    const data = CallToolResultSchema.parse(await client.callTool({name: "market_get_stock_token_trade_history", arguments: {symbol: "AAPL"}}));
+    const data = CallToolResultSchema.parse(await client.callTool({name: "market_get_trade_history", arguments: {symbol: "AAPL"}}));
     expect(data.isError).not.toBe(true);
     expect(data._meta?.["ui"]).toBeUndefined();
     expect(data.content.some((item) => item.type === "resource_link")).toBe(false);
@@ -551,7 +551,7 @@ describe("MCP binding projection", { timeout: DEFAULT_REQUEST_TIMEOUT_MSEC }, ()
 
   it("publishes separate chart resources from the same packaged HTML and rechecks each exact chart card", async () => {
     let charts = 0;
-    let contractId = "market.stock_token_trade_history";
+    let contractId = "market.trade_history";
     const runtime = new FakeRuntime((request) => {
       if (request.path === cardControlResources.startRead) {
         expect((request.body as Record<string, unknown>)["publicationKey"]).toBeNull();
@@ -566,8 +566,8 @@ describe("MCP binding projection", { timeout: DEFAULT_REQUEST_TIMEOUT_MSEC }, ()
         display: {kind: "summary"}, actions: []}})};
     });
     const {client} = await connectCodex(runtime);
-    const first = CallToolResultSchema.parse(await client.callTool({name: "presentation_start_read", arguments: {capabilityId: "market.stock_token_trade_history", input: {symbol: "AAPL"}}}));
-    const second = CallToolResultSchema.parse(await client.callTool({name: "presentation_start_read", arguments: {capabilityId: "market.stock_token_trade_history", input: {symbol: "AAPL"}}}));
+    const first = CallToolResultSchema.parse(await client.callTool({name: "presentation_start_read", arguments: {capabilityId: "market.trade_history", input: {symbol: "AAPL"}}}));
+    const second = CallToolResultSchema.parse(await client.callTool({name: "presentation_start_read", arguments: {capabilityId: "market.trade_history", input: {symbol: "AAPL"}}}));
     const uri = (result: CallToolResult) => {
       const metadata = captureCanonicalJson(result._meta?.["ui"]);
       if (typeof metadata !== "object" || metadata === null || Array.isArray(metadata) || typeof metadata["resourceUri"] !== "string") throw new Error("A created chart requires resource association.");
@@ -617,20 +617,41 @@ describe("MCP binding projection", { timeout: DEFAULT_REQUEST_TIMEOUT_MSEC }, ()
     expect(runtime.requests).toHaveLength(1);
   });
 
+  it("delivers the Robinhood candidate source and block price basis in the ordinary MCP summary", async () => {
+    const fixture = createPriceFixture();
+    try {
+      const runtime = new FakeRuntime(async request => {
+        expect(request.path).toBe(immutableReadResultIdentity.path);
+        const read = await fixture.bindings.invoke(poolPricesCapability, (request.body as Record<string, unknown>)["input"],
+          {signal: request.signal ?? new AbortController().signal});
+        if (!read.ok) throw new Error(JSON.stringify(read));
+        return {status: 200, body: captureCanonicalJson(read)};
+      });
+      const {client} = await connectOrdinary(runtime);
+      const result = CallToolResultSchema.parse(await client.callTool({name: "market_get_pool_prices", arguments: {symbol: "AAPL"}}));
+      expect(result.isError).not.toBe(true);
+      const text = result.content.flatMap(item => item.type === "text" ? [item.text] : []).join("\n");
+      expect(text).toContain("Candidate source: DEX Screener");
+      expect(text).toContain("Price basis: Uniswap pool state on Robinhood Chain at block 100");
+      expect(text).toContain("separate trade quote");
+      expect(text).toContain("USD conversions are outside");
+    } finally { await fixture.close(); }
+  });
+
   it("preserves a candidate source failure in the MCP result and the shared App error admission", async () => {
     const fixture = createPriceFixture({ fetch: async () => oversizedCandidateResponse() });
     try {
       const runtime = new FakeRuntime(async (request) => {
         expect(request.requestClass).toBe("local_control");
         expect(request.path).toBe(immutableReadResultIdentity.path);
-        const failure = await fixture.bindings.invoke(stockTokenPricesCapability, (request.body as Record<string, unknown>)["input"],
+        const failure = await fixture.bindings.invoke(poolPricesCapability, (request.body as Record<string, unknown>)["input"],
           { signal: request.signal ?? new AbortController().signal });
         if (failure.ok) throw new Error("Expected source failure.");
-        const problem = toProblemDetails(failure, stockTokenPricesInterfaceErrorMappings);
+        const problem = toProblemDetails(failure, poolPricesInterfaceErrorMappings);
         return { status: problem.status, body: captureCanonicalJson(problem) };
       });
       const connection = await connectApp(runtime);
-      const result = CallToolResultSchema.parse(await connection.client.callTool({ name: "market_get_stock_token_prices", arguments: { symbol: "AAPL" } }));
+      const result = CallToolResultSchema.parse(await connection.client.callTool({ name: "market_get_pool_prices", arguments: { symbol: "AAPL" } }));
       const failure = { ok: false, error: { code: "pool_candidate_response_too_large", category: "domain",
         message: "The pool candidate response exceeds the supported size.", retryable: false, issues: [] } };
       expect(result).toEqual({ isError: true, structuredContent: failure,
@@ -726,6 +747,10 @@ describe("MCP binding projection", { timeout: DEFAULT_REQUEST_TIMEOUT_MSEC }, ()
     const instructions = connection.client.getInstructions();
     expect(instructions).toContain("Use Robinhood Chain unless the user explicitly names a network.");
     expect(instructions).toContain("without substituting another network or asset");
+    expect(instructions).toMatch(/Ethereum Mainnet catalog is available offline/);
+    expect(instructions).toMatch(/configured Ethereum RPC for native ETH\/USDC/);
+    expect(instructions).toContain("Trade-history charts and exchange reviews are available on Robinhood Chain only.");
+    expect(instructions).not.toMatch(/native ETH prices[^.]*unavailable/i);
     expect(instructions).toContain("scoped official-asset membership and deployment identity");
     expect(instructions).toContain("when established by their evidence");
     expect(instructions).toContain("does not establish token safety");
@@ -982,7 +1007,7 @@ describe("MCP binding projection", { timeout: DEFAULT_REQUEST_TIMEOUT_MSEC }, ()
     expect(result.structuredContent).toEqual(catalog);
     expect(result.content).toEqual([{ type: "text", text: [
       "Read capabilities:", "account.balance: internal", "address.inspect: internal", "chain.status: internal",
-      "market.stock_token_prices: internal", "market.stock_token_trade_history: internal", "market.stock_tokens: internal",
+      "market.assets: internal", "market.pool_prices: internal", "market.trade_history: internal",
       "token.inspect: internal", "transaction.inspect: internal", "uniswap_v2.quote_exact_input: internal",
       "uniswap_v4.list_pools: internal", "wallet.connection: internal",
     ].join("\n") }]);
@@ -1040,7 +1065,7 @@ describe("MCP binding projection", { timeout: DEFAULT_REQUEST_TIMEOUT_MSEC }, ()
       requestClass: "local_control",
       method: "POST",
       path: immutableReadResultIdentity.path,
-      body: {contractId: "market.stock_token_trade_history", input: { symbol: "AAPL", period: { count: 1, unit: "day" } }},
+      body: {contractId: "market.trade_history", input: { symbol: "AAPL", period: { count: 1, unit: "day" } }},
       signal: expect.any(AbortSignal),
     }]);
   });
@@ -1064,7 +1089,7 @@ describe("MCP binding projection", { timeout: DEFAULT_REQUEST_TIMEOUT_MSEC }, ()
       requestClass: "local_control",
       method: "POST",
       path: immutableReadResultIdentity.path,
-      body: {contractId: "market.stock_token_trade_history", input: { symbol: "AAPL", period: { count: 1, unit: "day" } }},
+      body: {contractId: "market.trade_history", input: { symbol: "AAPL", period: { count: 1, unit: "day" } }},
       signal: expect.any(AbortSignal),
     }]);
   });

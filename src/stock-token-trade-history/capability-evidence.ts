@@ -1,8 +1,11 @@
-import { captureCanonicalJson, createEvidenceFactIdentityDeclaration, createEvidenceObservationTargetDeclaration, createExactConclusionIdentityDeclaration, staticScopeExclusionSchema, type CapabilityId, type ConclusionDraft, type EvidenceReplayBinder, type EvidenceReplayDeclaration, type FactRequirement, type ObservationExpectation } from "../core/client.js";
+import {ethereumMainnetId, nativeAssetUnitFor} from "../registry/client.js";
+import {createMarketScopeEvidence, marketScopeConclusion} from "../registry/market-scope-evidence.js";
+import type {EthereumHistoryRead} from "./result.js";
+import { createEvidenceConclusionSetDeclaration, captureCanonicalJson, createEvidenceFactIdentityDeclaration, createEvidenceObservationTargetDeclaration, createExactConclusionIdentityDeclaration, staticScopeExclusionSchema, type CapabilityId, type ConclusionDraft, type EvidenceReplayBinder, type EvidenceReplayDeclaration, type FactRequirement, type ObservationExpectation } from "../core/client.js";
 import { createEvmEvidenceReplayDefinition } from "../evm/evidence-replay.js";
 import {type ChainAnchor} from "../evm/primitives.js";
 import type { StockTokenTradeHistoryInput } from "./period-contract.js";
-import type { StockTokenTradeHistoryData } from "./result.js";
+import type { StockTokenTradeHistoryData, RobinhoodHistoryData } from "./result.js";
 
 const observed = (
   fact: FactRequirement["fact"],
@@ -40,7 +43,7 @@ const draft = (
 });
 
 const createStockTokenTradeHistoryOfficialObservationClaim = (
-  data: StockTokenTradeHistoryData,
+  data: RobinhoodHistoryData,
 ) => captureCanonicalJson("officialAsset" in data
   ? { snapshot: data.officialAsset.snapshot, member: data.officialAsset.member }
   : {
@@ -69,7 +72,7 @@ const createStockTokenTradeHistoryDecimalsObservationClaim = (
 });
 
 const createStockTokenTradeHistoryArchiveObservationClaim = (
-  data: Extract<StockTokenTradeHistoryData, { readonly archive: unknown }>,
+  data: Extract<RobinhoodHistoryData, { readonly archive: unknown }>,
 ) => captureCanonicalJson(data.status === "available"
   ? {
       archive: data.archive,
@@ -88,7 +91,7 @@ type EvidenceStage = Readonly<{
 }>;
 
 export const projectStockTokenTradeHistoryEvidenceStages = (
-  data: StockTokenTradeHistoryData,
+  data: RobinhoodHistoryData,
 ): Readonly<{
   readonly official: EvidenceStage;
   readonly stockFactory: EvidenceStage;
@@ -169,6 +172,24 @@ export const projectStockTokenTradeHistoryEvidenceStages = (
   return Object.freeze({ official, stockFactory, decimals, archive });
 };
 
+export const historyArchiveClaim = (data: EthereumHistoryRead) => captureCanonicalJson({
+  root: data.archive.root,
+  resolutionMembers: data.archive.resolutionMembers,
+  observation: {observedAt: data.archive.observedAt},
+  // The archive supplies candles and their pool IDs. Position coverage and
+  // absence are Little John's conclusions about those members.
+  ...(data.status === "available" ? {
+    candles: data.positions.flatMap(position => position.candle ? [{poolId: position.poolId, candle: position.candle}] : []),
+    derived: {coverage: data.coverage, positions: data.positions.map(({candle: _candle, ...position}) => position),
+      freshness: data.freshness},
+  } : {derived: {reason: data.reason, freshness: data.freshness}}),
+});
+export const historyQuoteUnitClaim = (data: EthereumHistoryRead) => captureCanonicalJson({
+  chainId: data.chainId, address: data.market.quoteAsset.address, decimals: data.quoteDecimals,
+});
+export const historyNativeUnitClaim = (data: EthereumHistoryRead) =>
+  captureCanonicalJson(nativeAssetUnitFor(data.chainId));
+
 export const createStockTokenTradeHistoryEvidence = (
   capabilityId: CapabilityId,
 ) => {
@@ -178,10 +199,29 @@ export const createStockTokenTradeHistoryEvidence = (
     decimals: createExactConclusionIdentityDeclaration("token_decimals_observed"),
     archive: createExactConclusionIdentityDeclaration("trade_history_archive_observed"),
   });
+  const requested = marketScopeConclusion();
+  const units = createExactConclusionIdentityDeclaration("quote_token_decimals_observed");
+  const archive = createExactConclusionIdentityDeclaration("selected_market_history_observed");
+  const officialSet = createEvidenceConclusionSetDeclaration(Object.values(conclusions));
+  const localSet = createEvidenceConclusionSetDeclaration([requested]);
+  const archiveSet = createEvidenceConclusionSetDeclaration([units, archive]);
   const definition = createEvmEvidenceReplayDefinition({
     capabilityId,
-    conclusions: Object.values(conclusions),
+    conclusions: [], conclusionSets: [officialSet, localSet, archiveSet],
     warningCodes: [],
+  });
+  const scope = createMarketScopeEvidence(definition, requested);
+  const unitFact = createEvidenceFactIdentityDeclaration(definition, "quote_token_decimals");
+  const nativeFact = createEvidenceFactIdentityDeclaration(definition, "native_units");
+  const nativeTarget = createEvidenceObservationTargetDeclaration(definition, {
+    slotId: "native_units", fact: nativeFact, kind: "source", purpose: "native_units", sourceClass: "official_document", roles: {value: "native_units"},
+  });
+  const archiveFact = createEvidenceFactIdentityDeclaration(definition, "market_history");
+  const unitTarget = createEvidenceObservationTargetDeclaration(definition, {
+    slotId: "quote_token_decimals", fact: unitFact, kind: "source", purpose: "quote_token_decimals", sourceClass: "chain_rpc", roles: {value: "quote_token_decimals"},
+  });
+  const archiveTarget = createEvidenceObservationTargetDeclaration(definition, {
+    slotId: "market_history", fact: archiveFact, kind: "source", purpose: "market_history", sourceClass: "public_dataset", roles: {value: "market_history"},
   });
   const facts = Object.freeze({
     official: createEvidenceFactIdentityDeclaration(definition, "official_asset_snapshot"),
@@ -228,6 +268,26 @@ export const createStockTokenTradeHistoryEvidence = (
     data: StockTokenTradeHistoryData,
     binder: EvidenceReplayBinder,
   ): EvidenceReplayDeclaration => {
+    if ("chainId" in data) {
+      if (!("archive" in data)) return {...scope.declaration(_input, binder), conclusionSet: localSet};
+      const request = scope.declaration(_input, binder);
+      const nativeSlot = binder.bind(nativeTarget);
+      const unitSlot = binder.bind(unitTarget);
+      const archiveSlot = binder.bind(archiveTarget);
+      return {
+        conclusionSet: archiveSet,
+        observationExpectations: [...request.observationExpectations,
+          {slot: nativeSlot.slot, claims: [{role: nativeSlot.roles.value, value: historyNativeUnitClaim(data)}]},
+          {slot: unitSlot.slot, claims: [{role: unitSlot.roles.value, value: historyQuoteUnitClaim(data), chainAnchor: data.block}]},
+          {slot: archiveSlot.slot, claims: [{role: archiveSlot.roles.value, value: historyArchiveClaim(data)}]},
+        ],
+        observationReferences: [],
+        factRequirements: [...request.factRequirements, observed(nativeFact, nativeSlot.slot, "observed"), observed(unitFact, unitSlot.slot, "observed"), observed(archiveFact, archiveSlot.slot, "observed")],
+        conclusionDrafts: [draft(units, unitFact, unitFact, "chain_anchor_exact"),
+          draft(archive, archiveFact, archiveFact, data.freshness === "current" ? "trade_history_archive_current" : "trade_history_archive_stale")],
+        warningRequirements: [],
+      };
+    }
     const bound = Object.freeze({
       official: binder.bind(targets.official),
       stockFactory: binder.bind(targets.stockFactory),
@@ -275,6 +335,7 @@ export const createStockTokenTradeHistoryEvidence = (
     const decimalsSupport = stages.decimals.reached ? facts.decimals : stockSupport;
     const archiveSupport = stages.archive.reached ? facts.archive : decimalsSupport;
     return Object.freeze({
+      conclusionSet: officialSet,
       observationExpectations: Object.freeze(observationExpectations),
       observationReferences: [],
       factRequirements: Object.freeze([
@@ -339,7 +400,10 @@ export const createStockTokenTradeHistoryEvidence = (
   return Object.freeze({
     definition,
     targets,
-    observationTargets: () => Object.values(targets),
+    nativeTarget, unitTarget, archiveTarget,
+    observationTargets: (input: StockTokenTradeHistoryInput) => input.chainId === ethereumMainnetId
+      ? [scope.target, nativeTarget, unitTarget, archiveTarget]
+      : "native" in input || ("symbol" in input && input.symbol === "ETH") ? [scope.target] : Object.values(targets),
     declaration,
     staticScopeExclusions,
   });

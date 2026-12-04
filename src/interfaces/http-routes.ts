@@ -1,6 +1,6 @@
 import { uniswapV4PoolsCapability } from "../protocols/uniswap-v4/pools.js";
 import { officialAssetInterfaceErrorMappings } from "../registry/errors.js";
-import { stockTokenPricesInterfaceErrorMappings } from "../stock-token-prices/errors.js";
+import { poolPricesInterfaceErrorMappings } from "../market-prices/errors.js";
 import type { CapabilityBinding } from "../core/index.js";
 import { uniswapV2InterfaceErrorMappings } from "../protocols/uniswap-v2/errors.js";
 import {
@@ -11,7 +11,7 @@ import {
   type ApplicationFailure,
   type CanonicalJson,
 } from "../core/index.js";
-import {productChainId} from "../registry/client.js";
+import {ethereumMainnetId, productChainId} from "../registry/client.js";
 import {chainErrorRegistry} from "../chain/errors.js";
 import { chainInterfaceErrorMappings } from "../chain/error-mappings.js";
 import {
@@ -33,7 +33,7 @@ import {
   type StockTokenTradeHistoryReadCapabilityPort,
 } from "../stock-token-trade-history/ports.js";
 import type { RuntimeSupportManifest } from "../runtime/support-manifest.js";
-import type { StockTokenPriceReadPort } from "../stock-token-prices/ports.js";
+import type { MarketPriceReadPort } from "../market-prices/ports.js";
 import type {
   RouteContext,
   RouteResult,
@@ -46,7 +46,7 @@ import {
   chainStatusInterface,
   interfaceReadCapabilityRegistry,
   stockTokenTradeHistoryInterface,
-  stockTokenPricesInterface, stockTokensInterface,
+  poolPricesInterface, marketAssetsInterface,
   tokenInspectInterface,
   transactionInspectInterface,
   type ReadInterfaceIdentity,
@@ -99,9 +99,10 @@ export const createPublicReadBindings = (input: {
   readonly walletConnection: WalletConnectionReadCapabilityPort;
   readonly tokenInspection: TokenCatalogInspectionPort;
   readonly uniswapV2Quote: CapabilityBinding<typeof uniswapV2QuoteCapability>;
+  readonly ethereumPools?: CapabilityBinding<typeof uniswapV4PoolsCapability>;
   readonly uniswapV4Pools: CapabilityBinding<typeof uniswapV4PoolsCapability>;
   readonly tradeHistory: StockTokenTradeHistoryReadCapabilityPort;
-  readonly prices: StockTokenPriceReadPort;
+  readonly prices: MarketPriceReadPort;
 }): Pick<CapabilityBindingRegistry, "invoke"> => {
   const primary = new CapabilityBindingRegistry(interfaceReadCapabilityRegistry, [
     input.chainReads.accountBalance,
@@ -117,27 +118,37 @@ export const createPublicReadBindings = (input: {
     input.walletConnection.connection,
   ]);
   const networks = new Map<string, CapabilityBindingRegistry>();
-  for (const [chainId, reads] of input.chainReads.additionalReads ?? []) {
-    networks.set(chainId, new CapabilityBindingRegistry(interfaceReadCapabilityRegistry,
-      [reads.accountBalance, reads.addressInspect, reads.chainStatus, reads.transactionInspect, reads.tokenInspection]));
+  const networkIds = new Set(input.chainReads.additionalReads?.keys());
+  if (input.prices.ethereum || input.ethereumPools || input.tradeHistory.ethereum) networkIds.add(ethereumMainnetId);
+  for (const chainId of networkIds) {
+    const reads = input.chainReads.additionalReads?.get(chainId);
+    const market = chainId === ethereumMainnetId ? input.prices.ethereum : undefined;
+    networks.set(chainId, new CapabilityBindingRegistry(interfaceReadCapabilityRegistry, [
+      ...(reads ? [reads.accountBalance, reads.addressInspect, reads.chainStatus, reads.transactionInspect, reads.tokenInspection] : []),
+      ...(chainId === ethereumMainnetId && input.tradeHistory.ethereum ? [input.tradeHistory.ethereum] : []),
+      ...(market ? [market.prices, market.tokens] : []),
+      ...(chainId === ethereumMainnetId && input.ethereumPools ? [input.ethereumPools] : []),
+    ]));
   }
   const networkReads = new Set<AnyReadCapabilityDefinition>([
+    stockTokenTradeHistoryInterface.definition, marketAssetsInterface.definition, poolPricesInterface.definition, uniswapV4PoolsCapability,
     accountBalanceInterface.definition, addressInspectInterface.definition,
     chainStatusInterface.definition, transactionInspectInterface.definition, tokenInspectInterface.definition,
   ]);
   return {
     invoke(definition, value, call) {
       if (networkReads.has(definition)) {
-        let input;
-        try { input = safeParseCapabilityInput(definition, captureCanonicalJson(value)); }
+        let parsed;
+        try { parsed = safeParseCapabilityInput(definition, captureCanonicalJson(value)); }
         catch { return Promise.resolve(createApplicationFailure(chainErrorRegistry, "invalid_input")); }
-        if (input.success && typeof input.data === "object" && input.data !== null) {
-          const scoped = "asset" in input.data ? input.data.asset : input.data;
+        if (parsed.success && typeof parsed.data === "object" && parsed.data !== null) {
+          const scoped = "asset" in parsed.data ? parsed.data.asset : parsed.data;
           const chainId = scoped && typeof scoped === "object" && "chainId" in scoped ? scoped.chainId : undefined;
           if (typeof chainId === "string" && chainId !== productChainId) {
             const registry = networks.get(chainId);
-            if (!registry) return Promise.resolve(createApplicationFailure(chainErrorRegistry, "chain_response_unavailable"));
-            return registry.invoke(definition, input.data, call);
+            const isMarket = definition === stockTokenTradeHistoryInterface.definition || definition === marketAssetsInterface.definition || definition === poolPricesInterface.definition || definition === uniswapV4PoolsCapability;
+            if (!registry || (!isMarket && !input.chainReads.additionalReads?.has(chainId))) return Promise.resolve(createApplicationFailure(chainErrorRegistry, "chain_response_unavailable"));
+            return registry.invoke(definition, parsed.data, call);
           }
         }
       }
@@ -186,7 +197,7 @@ export const extendPublicInterfaceRoutes = (input: {
   const nativeRoutes = protocolRoutes.extend([{ method: "POST", mutation: "declared_control", pathPattern: uniswapV4PoolsInterface.http.path,
     successStatus: 200, handler: (context) => invoke(bindings, uniswapV4PoolsCapability, context) }], officialAssetInterfaceErrorMappings);
   return nativeRoutes.extend(
-    [stockTokenTradeHistoryInterface, stockTokensInterface].map((identity) => ({
+    [stockTokenTradeHistoryInterface, marketAssetsInterface].map((identity) => ({
       method: "POST" as const,
       mutation: "declared_control" as const,
       pathPattern: identity.http.path,
@@ -197,10 +208,10 @@ export const extendPublicInterfaceRoutes = (input: {
     stockTokenTradeHistoryInterfaceErrorMappings,
   ).extend(
     [{
-      method: "POST", mutation: "declared_control", pathPattern: stockTokenPricesInterface.http.path,
+      method: "POST", mutation: "declared_control", pathPattern: poolPricesInterface.http.path,
       successStatus: 200, maximumResponseBytes: publicReadResponseLimitBytes,
-      handler: (context) => invoke(bindings, stockTokenPricesInterface.definition, context),
+      handler: (context) => invoke(bindings, poolPricesInterface.definition, context),
     }],
-    stockTokenPricesInterfaceErrorMappings,
+    poolPricesInterfaceErrorMappings,
   );
 };

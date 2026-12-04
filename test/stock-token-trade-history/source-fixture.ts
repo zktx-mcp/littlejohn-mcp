@@ -8,6 +8,11 @@ import {stockTokenTradeHistorySourceIdentity} from "../../src/stock-token-trade-
 import sourceArtifacts from "./source-artifacts.json" with { type: "json" };
 import semanticSourceArtifacts from "./source-semantic-artifacts.json" with { type: "json" };
 
+import monthLimits from "./synthetic-month-limit-cases.json" with { type: "json" };
+import augustResolution from "./synthetic-august-resolution.json" with { type: "json" };
+import coverageCases from "./synthetic-coverage-cases.json" with { type: "json" };
+import derived from "./synthetic-source-artifacts.json" with { type: "json" };
+
 const bytes = (base64: string): Uint8Array => Buffer.from(base64, "base64");
 
 export interface StockTokenTradeHistorySourceFixture {
@@ -74,7 +79,7 @@ const sourceFixture = (
 export const createStockTokenTradeHistorySourceFixture =
   (): StockTokenTradeHistorySourceFixture => sourceFixture(
     sourceArtifacts.producerRevision,
-    sourceArtifacts.artifacts.healthy,
+    derived.artifacts.healthy,
   );
 
 export const createStockTokenTradeHistoryCoverageConflictFixture =
@@ -92,13 +97,13 @@ export const createStockTokenTradeHistoryDeclaredTooLargeFixture =
 export const createStockTokenTradeHistoryMultiMonthSourceFixture =
   (): StockTokenTradeHistorySourceFixture => sourceFixture(
     sourceArtifacts.producerRevision,
-    sourceArtifacts.artifacts.multiMonth,
+    derived.artifacts.multiMonth,
   );
 
 export const createStockTokenTradeHistoryPositivePreviousOwnerFixture =
   (): StockTokenTradeHistorySourceFixture => sourceFixture(
     semanticSourceArtifacts.producerRevision,
-    semanticSourceArtifacts.artifacts.positivePreviousOwner,
+    derived.artifacts.positivePreviousOwner,
   );
 
 export const createStockTokenTradeHistoryIncompleteWithSwapFixture =
@@ -112,3 +117,13 @@ export const createStockTokenTradeHistoryCrossPoolFixture =
     semanticSourceArtifacts.producerRevision,
     semanticSourceArtifacts.artifacts.crossPool,
   );
+
+export const retainedHistorySourceFixture = () => sourceFixture(sourceArtifacts.producerRevision, sourceArtifacts.artifacts.healthy);
+
+export const emptyPreviousOwnerFixture = () => sourceFixture(coverageCases.producerRevision, coverageCases.artifacts.emptyPreviousOwner);
+export const tradeBeforeMonthCutoffFixture = () => sourceFixture(coverageCases.producerRevision, coverageCases.artifacts.tradeBeforeMonthCutoff);
+
+export const monthFragmentFixture = (augustCount: 511 | 512 | 513) =>
+  sourceFixture(monthLimits.producerRevision, monthLimits.artifacts[augustCount]);
+
+export const augustResolutionFixture = () => sourceFixture(augustResolution.producerRevision, augustResolution.archive);

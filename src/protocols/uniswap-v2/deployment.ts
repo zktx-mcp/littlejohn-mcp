@@ -182,7 +182,7 @@ export const uniswapV2PackageDescriptor = admitProtocolPackageDescriptor({
   versionDisplayName: "V2",
   packageContractVersion: uniswapV2PackageContractVersion,
   supportLevel: "L0_discovered",
-  identityEvidence: {
+  identityEvidence: [{chainId: productChainId, evidence: {
     sourceOwner: uniswapV2DeploymentSource.sourceOwner,
     sourceClass: uniswapV2DeploymentSource.sourceClass,
     reference: {
@@ -195,7 +195,7 @@ export const uniswapV2PackageDescriptor = admitProtocolPackageDescriptor({
     exclusions: uniswapV2DeploymentSource.exclusions,
     supportedConclusions: uniswapV2DeploymentSource.supportedConclusions,
     unsupportedConclusions: uniswapV2DeploymentSource.unsupportedConclusions,
-  },
+  }}],
   sdkDependencies: [
     uniswapV2SdkDependencies.sdkCore,
     uniswapV2SdkDependencies.v2Sdk,

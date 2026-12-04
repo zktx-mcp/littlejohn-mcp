@@ -487,7 +487,7 @@ describe("MCP stdio lifecycle ownership", () => {
     await dispatchStarted;
     expect(request).toMatchObject({requestClass: "local_control", method: "POST",
       path: "/api/v1/internal/control/presentation/results",
-      body: {contractId: "market.stock_token_trade_history", input: {symbol: "AAPL", period: {count: 1, unit: "day"}}}});
+      body: {contractId: "market.trade_history", input: {symbol: "AAPL", period: {count: 1, unit: "day"}}}});
     input.end();
     await owner.closed;
     expect(request.signal?.aborted).toBe(true);

@@ -3,16 +3,16 @@ import { createApplicationLifecycle } from "../runtime/application-lifecycle.js"
 import type { OwnedResourceRegistry } from "../runtime/resource-ownership.js";
 import type { RuntimeRouteRegistry } from "../runtime/http-routing.js";
 import { type RuntimeSupportManifest } from "../runtime/support-manifest.js";
-import { createStockTokenPriceApplication } from "./application.js";
+import { createMarketPriceApplication } from "./application.js";
 import { createDexScreenerPoolCandidateSource } from "./dexscreener-source.js";
-import { extendStockTokenPriceSupportManifest } from "./support.js";
-import type { StockTokenPriceApplicationPort, StockTokenPriceDependencies, PoolCandidateSourcePort } from "./ports.js";
+import { extendMarketPriceSupportManifest } from "./support.js";
+import type { MarketPriceApplicationPort, MarketPriceDependencies, PoolCandidateSourcePort } from "./ports.js";
 
-export interface StockTokenPriceOwnerApplication extends StockTokenPriceApplicationPort {
+export interface MarketPriceOwnerApplication extends MarketPriceApplicationPort {
   readonly routes: RuntimeRouteRegistry;
   readonly supportManifest: RuntimeSupportManifest;
 }
-export interface StockTokenPriceFactoryInput extends Omit<StockTokenPriceDependencies, "admission" | "source"> {
+export interface MarketPriceFactoryInput extends Omit<MarketPriceDependencies, "admission" | "source"> {
   readonly clock: CanonicalClock;
   readonly routes: RuntimeRouteRegistry;
   readonly supportManifest: RuntimeSupportManifest;
@@ -20,9 +20,9 @@ export interface StockTokenPriceFactoryInput extends Omit<StockTokenPriceDepende
   readonly source?: PoolCandidateSourcePort;
 }
 
-export const createStockTokenPriceApplicationFactory = async (
-  input: StockTokenPriceFactoryInput,
-): Promise<StockTokenPriceOwnerApplication> => {
+export const createMarketPriceApplicationFactory = async (
+  input: MarketPriceFactoryInput,
+): Promise<MarketPriceOwnerApplication> => {
   const lifecycle = createApplicationLifecycle();
   const ownership = input.startupResources.register(lifecycle);
   try {
@@ -32,7 +32,8 @@ export const createStockTokenPriceApplicationFactory = async (
       input.invocationPorts.observations.get("chain_rpc"), input.officialAssetObservationAuthority,
       source.observationAuthorityRegistration,
     ]) });
-    const application = createStockTokenPriceApplication({
+    const application = createMarketPriceApplication({
+      ...(input.ethereumNetwork && {ethereumNetwork: input.ethereumNetwork}),
       admission: lifecycle.admission, ownerSignal: input.ownerSignal,
       chainInvocations: input.chainInvocations, currentBlockReads: input.currentBlockReads,
       officialAssets: input.officialAssets, officialAssetReads: input.officialAssetReads,
@@ -41,7 +42,7 @@ export const createStockTokenPriceApplicationFactory = async (
       invocationAuthority: input.invocationAuthority, invocationPorts,
     });
     lifecycle.resources.register(application);
-    const supportManifest = extendStockTokenPriceSupportManifest(input.supportManifest);
+    const supportManifest = extendMarketPriceSupportManifest(input.supportManifest);
     lifecycle.open();
     ownership.transfer();
     return Object.freeze({ ...application, routes: input.routes, supportManifest, close: lifecycle.close });

@@ -1,28 +1,32 @@
-import { uniswapV4PoolIdSchema, uniswapV4PoolKeySchema } from "../protocols/uniswap-v4/client.js";
+import { ethereumEthUsdcPool, uniswapV4PoolIdSchema, uniswapV4PoolKeySchema } from "../protocols/uniswap-v4/client.js";
 import { z } from "zod";
 
 import {canonicalJsonStringify, isStrictlyOrderedUnique, deepFreezeValue, jsonObject, utcTimestampSchema, type CanonicalJson, type UtcTimestamp} from "../core/client.js";
 import {chainAnchorSchema, type ChainAnchor} from "../evm/primitives.js";
+import {evmAddressSchema} from "../evm/identities.js";
 import {maximumTokenDecimals} from "../evm/amounts.js";
-import { productChainId, officialAssetSnapshotEvidenceSchema, officialAssetSourceDefinition, officialAssetSourceMemberSchema, stockFactoryVerificationSchema, unavailableStockFactoryResultSchema } from "../registry/client.js";
+import { ethereumMainnetId, ethereumMarketAssets, ethereumUsdcDecimals, nativeAssetUnitFor, productChainId, officialAssetSnapshotEvidenceSchema, officialAssetSourceDefinition, officialAssetSourceLabelSchema, officialAssetSourceMemberSchema, stockFactoryVerificationSchema, unavailableStockFactoryResultSchema } from "../registry/client.js";
 
 import {
-  stockTokenTradeHistoryCanonicalSymbolSchema,
   stockTokenTradeHistoryInputSchema,
   stockTokenTradeHistoryPeriodSchema,
   stockTokenTradeHistoryRequestedStart,
   type StockTokenTradeHistoryInput,
 } from "./period-contract.js";
 import {
+  HistoryCollectionBoundaries, HistorySourceDataError,
+  stockTokenTradeHistoryCoverageSegmentSchema, stockTokenTradeHistoryStoredCandleSchema,
   assertStockTokenTradeHistoryCoveragePoolKeys,
   assertStockTokenTradeHistoryMemberIdentities,
   assertStockTokenTradeHistorySelectedBaseIdentity,
   assertStockTokenTradeHistoryStoredCandleSequence,
   deriveStockTokenTradeHistoryRequestIntervals,
+  stockTokenTradeHistoryOwnerMonths,
   stockTokenTradeHistoryCoverageSummarySchema,
   stockTokenTradeHistoryPositionLimit,
   stockTokenTradeHistoryPositionSchema,
   stockTokenTradeHistorySelectedBaseSchema,
+  stockTokenTradeHistoryCollectionBoundarySchema,
   stockTokenTradeHistorySelectedMemberSchema,
   stockTokenTradeHistorySelectedRootSchema,
   stockTokenTradeHistorySourceResolution,
@@ -59,7 +63,7 @@ const unavailableDecimalsSchema = jsonObject({
 }).strict();
 
 const requestShape = {
-  symbol: stockTokenTradeHistoryCanonicalSymbolSchema,
+  symbol: officialAssetSourceLabelSchema,
   period: stockTokenTradeHistoryPeriodSchema,
 } as const;
 const officialShape = {
@@ -93,7 +97,7 @@ const officialAssetNotActiveSchema = jsonObject({
   snapshot: officialAssetSnapshotEvidenceSchema,
   member: officialAssetSourceMemberSchema,
 }).strict().superRefine((value, context) => {
-  if (value.member.status === "active" || value.member.sourceSymbol !== value.symbol) {
+  if (value.member.status === "active" || (value.member.sourceSymbol ?? value.member.contractAddress) !== value.symbol) {
     context.addIssue({ code: "custom", message: "Inactive market result differs from its selected member." });
   }
 });
@@ -165,6 +169,10 @@ const archiveUnavailableSchema = jsonObject({
 const requestedCoverageSchema = jsonObject({
   status: stockTokenTradeHistoryCoverageSummarySchema.shape.status,
   limitations: stockTokenTradeHistoryCoverageSummarySchema.shape.limitations,
+  gaps: z.array(jsonObject({
+    fromTimestamp: stockTokenTradeHistorySourceSemanticSchemas.wholeSecondTimestamp,
+    untilTimestamp: stockTokenTradeHistorySourceSemanticSchemas.wholeSecondTimestamp,
+  }).strict()).min(1).max(stockTokenTradeHistorySourceShapeLimits.statePoolPeriods).optional(),
   fromTimestamp: stockTokenTradeHistorySourceSemanticSchemas.wholeSecondTimestamp,
   untilTimestamp: stockTokenTradeHistorySourceSemanticSchemas.wholeSecondTimestamp,
 }).strict().superRefine((value, context) => {
@@ -206,6 +214,60 @@ const tradeHistoryAvailableSchema = jsonObject({
     .min(1).max(stockTokenTradeHistoryPositionLimit),
 }).strict();
 
+export const ethereumHistoryMarket = deepFreezeValue({
+  ...ethereumEthUsdcPool,
+  poolId: uniswapV4PoolIdSchema.parse(ethereumEthUsdcPool.poolId),
+  baseAsset: ethereumMarketAssets[0].asset,
+  quoteAsset: ethereumMarketAssets[1].asset,
+});
+export const selectedHistoryMarketSchema = jsonObject({
+  chainId: z.literal(ethereumMainnetId),
+  protocol: z.literal("uniswap_v4"),
+  poolManager: evmAddressSchema, poolId: uniswapV4PoolIdSchema, poolKey: uniswapV4PoolKeySchema,
+  baseAsset: jsonObject({kind: z.literal("native"), chainId: z.literal(ethereumMainnetId)}).strict(),
+  quoteAsset: jsonObject({kind: z.literal("erc20"), chainId: z.literal(ethereumMainnetId), address: evmAddressSchema}).strict(),
+}).strict().refine(value => sameJson(value, ethereumHistoryMarket), "Unknown history market identity.");
+
+const selectionUnavailable = jsonObject({
+  ...requestShape, chainId: z.enum([productChainId, ethereumMainnetId]), status: z.literal("unavailable"),
+  reason: z.literal("no_registered_market"),
+}).strict();
+const disconnected = jsonObject({
+  ...requestShape, symbol: z.literal("ETH"), chainId: z.literal(ethereumMainnetId),
+  status: z.literal("unavailable"), reason: z.literal("history_source_not_configured"), market: selectedHistoryMarketSchema,
+}).strict();
+
+// These are admitted publication facts, independent of the transport and file layout.
+export const ethereumHistoryPublicationSchema = jsonObject({
+  root: jsonObject({jsonSha256: stockTokenTradeHistorySourceSemanticSchemas.hexSha256,
+    poolManager: z.literal(ethereumEthUsdcPool.poolManager), currentUntil: stockTokenTradeHistoryCollectionBoundarySchema,
+    finalizedBlock: chainAnchorSchema}).strict(),
+  resolutionMembers: z.array(stockTokenTradeHistorySelectedMemberSchema.extend({
+    role: z.literal("resolution"),
+    resolution: z.enum(stockTokenTradeHistorySourceResolutionLabels),
+  })).max(stockTokenTradeHistorySourceShapeLimits.stateMonths),
+}).strict();
+export const ethereumHistorySourceSchema = jsonObject({
+  archive: ethereumHistoryPublicationSchema,
+  coverage: z.array(stockTokenTradeHistoryCoverageSegmentSchema).readonly(),
+  candles: z.array(stockTokenTradeHistoryStoredCandleSchema).readonly(),
+}).strict();
+export type EthereumHistorySource = Readonly<z.infer<typeof ethereumHistorySourceSchema>>;
+const ethereumHistoryArchiveSchema = ethereumHistoryPublicationSchema.extend({ observedAt: utcTimestampSchema });
+const ethereumAvailableSchema = jsonObject({
+  ...requestShape, status: z.literal("available"), symbol: z.literal("ETH"), chainId: z.literal(ethereumMainnetId),
+  market: selectedHistoryMarketSchema, block: chainAnchorSchema, baseDecimals: tokenDecimalsSchema, quoteDecimals: z.literal(ethereumUsdcDecimals),
+  requestedStart: utcTimestampSchema, requestedEnd: utcTimestampSchema, resolution: stockTokenTradeHistoryResolutionSchema,
+  freshness: z.enum(["current", "stale"]), archive: ethereumHistoryArchiveSchema,
+  coverage: requestedCoverageSchema, positions: tradeHistoryAvailableSchema.shape.positions,
+}).strict();
+const ethereumOutsideSchema = ethereumAvailableSchema.omit({positions: true, coverage: true, status: true}).extend({
+  status: z.literal("unavailable"), reason: z.literal("outside_published_coverage"),
+}).strict();
+export type EthereumHistoryRead = EthereumHistoryAvailable | z.infer<typeof ethereumOutsideSchema>;
+export type EthereumHistoryAvailable = z.infer<typeof ethereumAvailableSchema>;
+export type LocalHistorySelection = z.infer<typeof disconnected> | z.infer<typeof selectionUnavailable>;
+
 export const stockTokenTradeHistoryDataSchema = z.union([
   officialAssetNotFoundSchema,
   officialAssetNotActiveSchema,
@@ -213,9 +275,10 @@ export const stockTokenTradeHistoryDataSchema = z.union([
   stockFactoryUnavailableSchema,
   tokenDecimalsUnavailableSchema,
   archiveUnavailableSchema,
-  tradeHistoryAvailableSchema,
+  tradeHistoryAvailableSchema, ethereumAvailableSchema, ethereumOutsideSchema, selectionUnavailable, disconnected,
 ]);
 export type StockTokenTradeHistoryData = z.infer<typeof stockTokenTradeHistoryDataSchema>;
+export type RobinhoodHistoryData = Exclude<StockTokenTradeHistoryData, {chainId: string}>;
 export type StockTokenTradeHistoryAvailableData = Extract<
   StockTokenTradeHistoryData,
   { readonly status: "available" }
@@ -232,25 +295,70 @@ const orderedMemberMonths = (
 ): readonly string[] => {
   const months = members.map((member) => member.ownerMonth);
   if (!isStrictlyOrderedUnique(months)) {
-    throw new TypeError("Trade-history member owner months are not ordered and unique.");
+    throw new HistorySourceDataError("Trade-history member owner months are not ordered and unique.");
   }
   return months;
 };
 
-const expectedResolutionOwnerMonths = (
-  positions: readonly Readonly<{
-    readonly naturalStart: string;
-    readonly poolId: string | null;
-  }>[],
-): readonly string[] => {
-  const months: string[] = [];
-  for (const position of positions) {
-    if (position.poolId === null) continue;
-    const month = position.naturalStart.slice(0, 7);
-    if (months.at(-1) !== month) months.push(month);
+const admitCoverageMembers = (
+  data: Extract<RobinhoodHistoryData, {status: "available"}>,
+): ReadonlySet<string> => {
+  const months = orderedMemberMonths(data.archive.monthMembers);
+  const supplied = new Set(months);
+  const {fromTimestamp, untilTimestamp} = data.coverage;
+  const earliest = fromTimestamp === data.requestedStart ? data.positions[0]!.naturalStart : fromTimestamp;
+  const latest = untilTimestamp === data.requestedEnd ? data.positions.at(-1)!.naturalEnd : untilTimestamp;
+  const cutoff = data.archive.root.currentUntil.timestamp;
+  const possible = stockTokenTradeHistoryOwnerMonths(earliest, latest < cutoff ? latest : cutoff);
+  if (months.some(month => !possible.includes(month)) ||
+      stockTokenTradeHistoryOwnerMonths(fromTimestamp, untilTimestamp).some(month => !supplied.has(month))) {
+    throw new TypeError("Trade-history month files disagree with the retained coverage.");
   }
-  return months;
+  assertStockTokenTradeHistoryMemberIdentities({
+    members: data.archive.monthMembers, expectedOwnerMonths: months,
+    baseCurrencyAddress: data.officialAsset.member.contractAddress, kind: "month", resolution: data.resolution.label,
+  });
+  return supplied;
 };
+
+const assertChartMembers = (data: StockTokenTradeHistoryAvailableData): void => {
+  const coverageMonths = "officialAsset" in data ? admitCoverageMembers(data) : undefined;
+  const months = orderedMemberMonths(data.archive.resolutionMembers);
+  const supported = new Set<string>();
+  for (const position of data.positions) {
+    const confirmed = position.poolId !== null;
+    const requestCut = position.representedStart !== position.naturalStart || position.representedEnd !== position.naturalEnd;
+    if (!confirmed && !(position.coverage === "partial" && requestCut && admitsRepresentedCandle(data, position))) continue;
+
+    // A resolution file belongs to the start month. A single natural
+    // interval can require coverage files from both sides of a month boundary.
+    const owner = position.naturalStart.slice(0, 7);
+    const hasCoverageFiles = coverageMonths === undefined || stockTokenTradeHistoryOwnerMonths(
+      position.naturalStart, position.naturalEnd,
+    ).every(month => coverageMonths.has(month));
+    if (confirmed && (!hasCoverageFiles || !months.includes(owner))) {
+      throw new TypeError("Trade-history confirmed position lacks its source files.");
+    }
+    if (hasCoverageFiles) supported.add(owner);
+  }
+  if (months.some(month => !supported.has(month))) {
+    throw new TypeError("Trade-history resolution owner differs from the represented positions.");
+  }
+  if ("officialAsset" in data) {
+    assertStockTokenTradeHistoryMemberIdentities({
+      members: data.archive.resolutionMembers, expectedOwnerMonths: months,
+      baseCurrencyAddress: data.officialAsset.member.contractAddress, kind: "resolution", resolution: data.resolution.label,
+    });
+  }
+};
+
+const admitsRepresentedCandle = (
+  data: StockTokenTradeHistoryAvailableData, position: StockTokenTradeHistoryAvailableData["positions"][number],
+): boolean =>
+  data.coverage.fromTimestamp <= position.representedStart &&
+  data.coverage.untilTimestamp >= position.representedEnd &&
+  data.archive.root.currentUntil.timestamp >= position.naturalEnd &&
+  !(data.coverage.gaps ?? []).some(gap => gap.fromTimestamp < position.naturalEnd && gap.untilTimestamp > position.naturalStart);
 
 export const stockTokenTradeHistoryRequestAtBlock = (
   input: StockTokenTradeHistoryInput,
@@ -269,12 +377,43 @@ export const stockTokenTradeHistoryRequestAtBlock = (
   });
 };
 
+export const admitEthereumHistoryPublication = (
+  block: ChainAnchor, resolution: EthereumHistoryRead["resolution"]["label"], archive: EthereumHistoryRead["archive"],
+): HistoryCollectionBoundaries => {
+  if (block.chainId !== ethereumMainnetId || archive.root.finalizedBlock.blockTimestamp > archive.observedAt) {
+    throw new HistorySourceDataError("Finalized Ethereum header contradicts the archive observation.");
+  }
+  if (archive.resolutionMembers.some(member => member.resolution !== resolution)) {
+    throw new HistorySourceDataError("Archive member does not supply the requested resolution.");
+  }
+  orderedMemberMonths(archive.resolutionMembers);
+  return new HistoryCollectionBoundaries(block, archive.root.currentUntil, archive.root.finalizedBlock);
+};
+
 export const assertStockTokenTradeHistoryIntrinsicData = (
   data: StockTokenTradeHistoryData,
 ): void => {
+  if ("chainId" in data) {
+    if (!("archive" in data)) return;
+    const published = data.archive.root.currentUntil;
+    const boundaries = admitEthereumHistoryPublication(data.block, data.resolution.label, data.archive);
+    if (data.baseDecimals !== Number(nativeAssetUnitFor(ethereumMainnetId)!.decimals) ||
+        (data.status !== "available" && data.freshness !== deriveStockTokenTradeHistoryArchiveFreshness({requestedEnd: data.requestedEnd, currentUntil: published.timestamp})) ||
+        (data.status === "available" && data.positions.some(p => p.poolId !== null && p.poolId !== data.market.poolId))) {
+      throw new TypeError("Ethereum archive market or block mismatch.");
+    }
+    if (data.status !== "available") {
+      if (data.archive.resolutionMembers.length !== 0) {
+        throw new TypeError("Trade-history outside published coverage cannot reference resolution files.");
+      }
+      return;
+    }
+    assertAvailableHistory(data, boundaries);
+    return;
+  }
   if (!("officialAsset" in data)) return;
   const member = data.officialAsset.member;
-  if (member.status !== "active" || data.symbol !== member.sourceSymbol || data.block.chainId !== productChainId) {
+  if (member.status !== "active" || data.symbol !== (member.sourceSymbol ?? member.contractAddress) || data.block.chainId !== productChainId) {
     throw new TypeError("Trade-history official identity is inconsistent.");
   }
   if ("reason" in data && data.reason === "stock_factory_unavailable") {
@@ -297,6 +436,7 @@ export const assertStockTokenTradeHistoryIntrinsicData = (
   if (!("archive" in data)) throw new TypeError("Trade-history archive stage is missing.");
 
   if ("status" in data.archive && data.archive.status === "unavailable") {
+    if ("root" in data.archive) new HistoryCollectionBoundaries(data.block, data.archive.root.currentUntil);
     if ("base" in data.archive) {
       assertStockTokenTradeHistorySelectedBaseIdentity({
         base: data.archive.base,
@@ -324,6 +464,18 @@ export const assertStockTokenTradeHistoryIntrinsicData = (
     baseCurrencyAddress: member.contractAddress,
     baseCurrencyDecimals: data.tokenDecimals.value,
   });
+  assertStockTokenTradeHistoryCoveragePoolKeys({
+    coverage: data.positions.flatMap((position) => position.poolId === null
+      ? []
+      : [{ poolId: position.poolId }]),
+    pools: data.archive.pools,
+    baseCurrencyAddress: member.contractAddress,
+  });
+  if (data.coverage.gaps) throw new TypeError("Robinhood archive coverage must be continuous.");
+  assertAvailableHistory(data, new HistoryCollectionBoundaries(data.block, data.archive.root.currentUntil));
+};
+
+const assertAvailableHistory = (data: StockTokenTradeHistoryAvailableData, boundaries: HistoryCollectionBoundaries): void => {
   const request = deriveStockTokenTradeHistoryRequestIntervals({
     requestedStart: data.requestedStart,
     requestedEnd: data.requestedEnd,
@@ -338,6 +490,14 @@ export const assertStockTokenTradeHistoryIntrinsicData = (
     data.coverage.untilTimestamp > data.requestedEnd ||
     data.coverage.untilTimestamp > data.archive.root.currentUntil.timestamp
   ) throw new TypeError("Trade-history requested coverage exceeds its admitted bounds.");
+  const gaps = data.coverage.gaps ?? [];
+  let previousEnd = data.coverage.fromTimestamp;
+  for (const gap of gaps) {
+    if (gap.fromTimestamp <= previousEnd || gap.untilTimestamp <= gap.fromTimestamp || gap.untilTimestamp >= data.coverage.untilTimestamp) {
+      throw new TypeError("Invalid internal history gap.");
+    }
+    previousEnd = gap.untilTimestamp;
+  }
   const expectedLimitations = [
     ...(data.coverage.fromTimestamp === data.requestedStart
       ? []
@@ -345,6 +505,7 @@ export const assertStockTokenTradeHistoryIntrinsicData = (
     ...(data.coverage.untilTimestamp === data.requestedEnd
       ? []
       : ["after_published_coverage" as const]),
+    ...(gaps.length ? ["internal_coverage_gap" as const] : []),
   ];
   if (
     !sameJson(data.coverage.limitations, expectedLimitations) ||
@@ -353,9 +514,11 @@ export const assertStockTokenTradeHistoryIntrinsicData = (
 
   const candles = data.positions.flatMap((position) =>
     position.candle === null ? [] : [position.candle]);
+  boundaries.admitCandles(candles);
   assertStockTokenTradeHistoryStoredCandleSequence({
     candles,
-    baseDecimals: data.tokenDecimals.value,
+    baseDecimals: "market" in data ? data.baseDecimals : data.tokenDecimals.value,
+    quoteDecimals: "market" in data ? data.quoteDecimals : data.archive.root.usdgDecimals,
     resolution: data.resolution.label,
   });
   for (let index = 0; index < data.positions.length; index += 1) {
@@ -370,10 +533,15 @@ export const assertStockTokenTradeHistoryIntrinsicData = (
     const requestCut = position.representedStart !== position.naturalStart ||
       position.representedEnd !== position.naturalEnd;
     const overlapsCoverage = data.coverage.untilTimestamp > position.representedStart &&
-      data.coverage.fromTimestamp < position.representedEnd;
+      data.coverage.fromTimestamp < position.representedEnd &&
+      !gaps.some(gap => gap.fromTimestamp <= position.representedStart && gap.untilTimestamp >= position.representedEnd);
+    const fullCoverage = data.coverage.fromTimestamp <= position.naturalStart && data.coverage.untilTimestamp >= position.naturalEnd;
+    const intersectsGap = gaps.some(gap => gap.fromTimestamp < position.naturalEnd && gap.untilTimestamp > position.naturalStart);
     if (
       (position.coverage === "unavailable") !== !overlapsCoverage ||
+      ("market" in data && !requestCut && fullCoverage && !intersectsGap && position.coverage !== "complete") ||
       (position.coverage === "complete" && requestCut) ||
+      (intersectsGap && (position.coverage === "complete" || position.candle !== null)) ||
       (position.coverage === "complete" && (
         data.coverage.fromTimestamp > position.naturalStart ||
         data.coverage.untilTimestamp < position.naturalEnd
@@ -381,39 +549,15 @@ export const assertStockTokenTradeHistoryIntrinsicData = (
       (position.coverage === "partial" && position.candle !== null && !requestCut)
     ) throw new TypeError("Trade-history public position coverage is inconsistent.");
     if (position.candle !== null && (
+      !admitsRepresentedCandle(data, position) ||
       position.candle.intervalStart !== position.naturalStart ||
       position.candle.intervalEnd !== position.naturalEnd ||
+      BigInt(position.candle.lastSource.blockNumber) >= BigInt(data.archive.root.currentUntil.blockNumber) ||
       BigInt(position.candle.lastSource.blockNumber) >= BigInt(data.block.blockNumber)
     )) throw new TypeError("Trade-history public candle position is inconsistent.");
   }
 
-  assertStockTokenTradeHistoryCoveragePoolKeys({
-    coverage: data.positions.flatMap((position) => position.poolId === null
-      ? []
-      : [{ poolId: position.poolId }]),
-    pools: data.archive.pools,
-    baseCurrencyAddress: member.contractAddress,
-  });
-  const monthOwnerMonths = orderedMemberMonths(data.archive.monthMembers);
-  const resolutionOwnerMonths = expectedResolutionOwnerMonths(data.positions);
-  if (resolutionOwnerMonths.some((ownerMonth) => !monthOwnerMonths.includes(ownerMonth))) {
-    throw new TypeError("Trade-history resolution owner lacks its coverage member.");
-  }
-  assertStockTokenTradeHistoryMemberIdentities({
-    members: data.archive.monthMembers,
-    expectedOwnerMonths: monthOwnerMonths,
-    baseCurrencyAddress: member.contractAddress,
-    kind: "month",
-    resolution: data.resolution.label,
-  });
-  assertStockTokenTradeHistoryMemberIdentities({
-    members: data.archive.resolutionMembers,
-    expectedOwnerMonths: resolutionOwnerMonths,
-    baseCurrencyAddress: member.contractAddress,
-    kind: "resolution",
-    resolution: data.resolution.label,
-  });
-
+  assertChartMembers(data);
   const expectedFreshness = deriveStockTokenTradeHistoryArchiveFreshness({
     requestedEnd: data.requestedEnd,
     currentUntil: data.archive.root.currentUntil.timestamp,
@@ -428,10 +572,22 @@ export const assertStockTokenTradeHistoryRequest = (
   data: StockTokenTradeHistoryData,
 ): void => {
   const input = stockTokenTradeHistoryInputSchema.parse(inputValue);
-  if (
-    data.symbol !== input.symbol ||
-    !sameJson(data.period, input.period)
-  ) throw new TypeError("Trade-history data request identity is inconsistent.");
+  const chainId = input.chainId ?? productChainId;
+  const native = "native" in input || ("symbol" in input && input.symbol === "ETH");
+  const identity = "symbol" in input ? input.symbol : "native" in input ? "ETH" : input.tokenAddress;
+  const actualChain = "chainId" in data ? data.chainId : productChainId;
+  if (chainId !== actualChain || !sameJson(data.period, input.period)) throw new TypeError("History request scope mismatch.");
+  if ("chainId" in data) {
+    const registered = chainId === ethereumMainnetId && native;
+    if (("market" in data) !== registered || data.symbol !== identity ||
+        (chainId === productChainId && !native)) throw new TypeError("History market selection mismatch.");
+  } else {
+    const member = "officialAsset" in data ? data.officialAsset.member : "member" in data ? data.member : undefined;
+    if (native || ("tokenAddress" in input && (
+        (member?.contractAddress ?? data.symbol) !== input.tokenAddress ||
+        ("reason" in data && data.reason === "official_asset_symbol_ambiguous"))) ||
+        ("symbol" in input && data.symbol !== input.symbol)) throw new TypeError("History official selection mismatch.");
+  }
   if (!("archive" in data)) return;
   const expected = stockTokenTradeHistoryRequestAtBlock(input, data.block);
   if (
@@ -455,9 +611,9 @@ export const assertStockTokenTradeHistoryDataAt = (
   data: StockTokenTradeHistoryData,
   evaluatedAt: UtcTimestamp,
 ): void => {
-  const snapshot = "officialAsset" in data ? data.officialAsset.snapshot : data.snapshot;
+  const snapshot = "officialAsset" in data ? data.officialAsset.snapshot : "snapshot" in data ? data.snapshot : undefined;
   if (
-    snapshot.sourceObservedAt > evaluatedAt ||
+    (snapshot !== undefined && snapshot.sourceObservedAt > evaluatedAt) ||
     ("archive" in data && data.archive.observedAt > evaluatedAt)
   ) {
     throw new TypeError("Trade-history observation exceeds evaluation time.");

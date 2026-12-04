@@ -1,4 +1,4 @@
-export const stockTokenPricesErrorDefinitions = Object.freeze([
+export const poolPricesErrorDefinitions = Object.freeze([
   {
     code: "pool_candidate_response_too_large",
     category: "domain",
@@ -7,7 +7,7 @@ export const stockTokenPricesErrorDefinitions = Object.freeze([
   },
 ] as const);
 
-export const stockTokenPricesInterfaceErrorMappingDefinitions = Object.freeze([
+export const poolPricesInterfaceErrorMappingDefinitions = Object.freeze([
   {
     code: "pool_candidate_response_too_large",
     httpStatus: 502,

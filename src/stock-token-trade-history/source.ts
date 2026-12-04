@@ -42,9 +42,10 @@ import {
 } from "./source-files.js";
 import {
   admitStockTokenTradeHistorySourceResult,
-  assertStockTokenTradeHistoryStoredCandleSequence,
-  coalesceStockTokenTradeHistoryCoverage,
-  deriveStockTokenTradeHistorySourceRequirements,
+  assertStockTokenTradeHistoryStoredCandleSequence, stockTokenTradeHistorySourceIdentity,
+  coalesceHistoryCoverage,
+  HistoryCollectionBoundaries, HistorySourceDataError,
+  assertEligibleHistoryCandle, selectMarketHistoryCoverage,
   stockTokenTradeHistoryLogicalId,
   stockTokenTradeHistoryOwnerMonths,
   stockTokenTradeHistoryAvailableSourceSchema,
@@ -54,7 +55,7 @@ import {
   type StockTokenTradeHistorySelectedBase,
   type StockTokenTradeHistorySelectedMember,
   type StockTokenTradeHistorySelectedRoot,
-  type StockTokenTradeHistorySourceRequirements,
+  type MarketHistoryCoverageSelection,
   type StockTokenTradeHistorySourceReason,
   type StockTokenTradeHistorySourceResult,
   type StockTokenTradeHistorySourceScope,
@@ -308,7 +309,7 @@ const classifyAdmissionError = (
   if (error instanceof StockTokenTradeHistorySourceCapacityError) {
     return terminalResult("trade_history_too_large", scope, state, now);
   }
-  if (error instanceof StockTokenTradeHistorySourceIntegrityError) {
+  if (error instanceof StockTokenTradeHistorySourceIntegrityError || error instanceof HistorySourceDataError) {
     return terminalResult("trade_history_inconsistent", scope, state, now);
   }
   throw error;
@@ -512,8 +513,8 @@ const orderedSubset = (subset: readonly string[], superset: readonly string[]): 
 };
 
 const sameEligiblePositions = (
-  left: StockTokenTradeHistorySourceRequirements["eligiblePositions"],
-  right: StockTokenTradeHistorySourceRequirements["eligiblePositions"],
+  left: MarketHistoryCoverageSelection["eligiblePositions"],
+  right: MarketHistoryCoverageSelection["eligiblePositions"],
 ): boolean => left.length === right.length && left.every((position, index) => {
   const candidate = right[index];
   return candidate !== undefined &&
@@ -526,8 +527,8 @@ const sameEligiblePositions = (
 });
 
 const assertSameRequirements = (
-  expected: StockTokenTradeHistorySourceRequirements,
-  actual: StockTokenTradeHistorySourceRequirements,
+  expected: MarketHistoryCoverageSelection,
+  actual: MarketHistoryCoverageSelection,
 ): void => {
   const expectedByStart = new Map(expected.eligiblePositions.map((position) =>
     [position.naturalStart, position] as const));
@@ -544,9 +545,9 @@ const assertSameRequirements = (
 const sourceRequirements = (
   input: StockTokenTradeHistorySourceInput,
   coverage: readonly StockTokenTradeHistoryCoverageSegment[],
-): StockTokenTradeHistorySourceRequirements => {
+): MarketHistoryCoverageSelection => {
   try {
-    return deriveStockTokenTradeHistorySourceRequirements(input, coverage);
+    return selectMarketHistoryCoverage(input, coverage);
   } catch {
     throw new StockTokenTradeHistorySourceIntegrityError();
   }
@@ -563,7 +564,7 @@ interface SelectedMonthRead extends ReadMemberResult<BaseMonthFile> {
 const selectResolutionCandles = (input: Readonly<{
   sourceInput: StockTokenTradeHistorySourceInput;
   stateCoverage: readonly StockTokenTradeHistoryCoverageSegment[];
-  requirements: StockTokenTradeHistorySourceRequirements;
+  requirements: MarketHistoryCoverageSelection;
   months: readonly SelectedMonthRead[];
   resolutions: readonly SelectedResolutionRead[];
 }>): readonly StockTokenTradeHistoryStoredCandle[] => {
@@ -584,8 +585,8 @@ const selectResolutionCandles = (input: Readonly<{
     let monthCoverage: readonly StockTokenTradeHistoryCoverageSegment[];
     let resolutionCoverage: readonly StockTokenTradeHistoryCoverageSegment[];
     try {
-      monthCoverage = coalesceStockTokenTradeHistoryCoverage(month.value.coverage);
-      resolutionCoverage = coalesceStockTokenTradeHistoryCoverage(resolution.value.coverage);
+      monthCoverage = coalesceHistoryCoverage(month.value.coverage, input.sourceInput.canonicalBlock.chainId);
+      resolutionCoverage = coalesceHistoryCoverage(resolution.value.coverage, input.sourceInput.canonicalBlock.chainId);
     } catch {
       throw new StockTokenTradeHistorySourceIntegrityError();
     }
@@ -618,25 +619,18 @@ const selectResolutionCandles = (input: Readonly<{
       const requestPosition = requestByStart.get(candle.intervalStart);
       if (requestPosition === undefined) continue;
       const eligiblePosition = eligibleByStart.get(candle.intervalStart);
-      const matches = input.requirements.coverage.filter((segment) =>
-        segment.poolId === eligiblePosition?.poolId &&
-        segment.fromTimestamp <= candle.intervalStart &&
-        segment.untilTimestamp >= candle.intervalEnd &&
-        BigInt(segment.fromBlock) <= BigInt(candle.firstSource.blockNumber) &&
-        BigInt(segment.untilBlock) > BigInt(candle.lastSource.blockNumber));
-      if (
-        eligiblePosition === undefined ||
-        eligiblePosition.ownerMonth !== resolution.ownerMonth ||
-        candle.intervalEnd !== requestPosition.naturalEnd ||
-        BigInt(candle.lastSource.blockNumber) >=
-          BigInt(input.sourceInput.canonicalBlock.blockNumber) ||
-        matches.length !== 1
-      ) throw new StockTokenTradeHistorySourceIntegrityError();
+      if (eligiblePosition?.ownerMonth !== resolution.ownerMonth) throw new StockTokenTradeHistorySourceIntegrityError();
+      try {
+        assertEligibleHistoryCandle(candle, eligiblePosition, input.sourceInput.canonicalBlock);
+      } catch {
+        throw new StockTokenTradeHistorySourceIntegrityError();
+      }
       selected.push(candle);
     }
   }
   selected.sort((left, right) => left.intervalStart.localeCompare(right.intervalStart));
   assertStockTokenTradeHistoryStoredCandleSequence({
+    quoteDecimals: stockTokenTradeHistorySourceIdentity.usdgDecimals,
     candles: selected,
     baseDecimals: input.sourceInput.baseCurrencyDecimals,
     resolution: input.sourceInput.resolution,
@@ -1033,6 +1027,8 @@ class StockTokenTradeHistorySource implements StockTokenTradeHistorySourcePort {
         state,
         this.#dependencies.now,
       );
+      const boundaries = admit("catalog_root", () =>
+        new HistoryCollectionBoundaries(input.canonicalBlock, rootAdmission.root.currentUntil));
       state.root = rootAdmission.root;
 
       const stateReference = rootAdmission.stateReference;
@@ -1071,6 +1067,7 @@ class StockTokenTradeHistorySource implements StockTokenTradeHistorySourcePort {
         decimals: stateRead.value.decimals,
         state: stateRead.identity,
       });
+      admit("selected_period", () => boundaries.admitSegments(stateRead.value.poolPeriods));
       const stateRequirements = admit("selected_period", () =>
         sourceRequirements(input, stateRead.value.poolPeriods));
       if (
@@ -1132,6 +1129,7 @@ class StockTokenTradeHistorySource implements StockTokenTradeHistorySourcePort {
           ...read,
         }),
       );
+      admit("selected_period", () => boundaries.admitSegments(monthReads.flatMap(read => read.value.coverage)));
       const admittedMonthCoverage = admit("selected_period", () => selectedMonthCoverage(
         stateRead.value.poolPeriods,
         stateRequirements.coverageOwnerMonths,
@@ -1219,6 +1217,7 @@ class StockTokenTradeHistorySource implements StockTokenTradeHistorySourcePort {
           return deepFreezeValue({ ownerMonth, ...read });
         },
       );
+      admit("selected_period", () => boundaries.admitSegments(resolutionReads.flatMap(read => read.value.coverage)));
       const selectedCandles = admit("selected_period", () => selectResolutionCandles({
         sourceInput: input,
         stateCoverage: stateRead.value.poolPeriods,
@@ -1226,6 +1225,7 @@ class StockTokenTradeHistorySource implements StockTokenTradeHistorySourcePort {
         months: selectedMonthReads,
         resolutions: resolutionReads,
       }));
+      admit("selected_period", () => boundaries.admitCandles(selectedCandles));
       const resolutionMembers: StockTokenTradeHistorySelectedMember[] =
         resolutionReads.map((read) => deepFreezeValue({
           ownerMonth: read.ownerMonth,

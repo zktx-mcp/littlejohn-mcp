@@ -95,7 +95,7 @@ type _InterfaceContextKeys = Assert<Equal<
   keyof InterfaceOwnerApplicationContext,
   "routes" | "signal" | "startupResources" | "supportManifest" | "walletConnection" | "walletOperations" |
   "chainReads" | "uniswapV2Quote" | "tokenInspection" | "tokenCatalogQueries" | "tokenCatalogManagement" |
-  "accountAssets" | "tradeHistory" | "exchange" | "signing" | "activity" | "reviewPresentations" | "admitReviewDiscard" | "uniswapV4Pools" |
+  "accountAssets" | "tradeHistory" | "exchange" | "signing" | "activity" | "reviewPresentations" | "admitReviewDiscard" | "uniswapV4Pools" | "ethereumPools" |
   "cardStore" | "snapshots" | "clock" | "prices"
 >>;
 type _InterfaceWalletOperations = Assert<Equal<

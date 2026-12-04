@@ -1,26 +1,30 @@
 import { z } from "zod";
-import { captureCanonicalJson, canonicalJsonStringify, createEvidenceFactIdentityDeclaration, createEvidenceObservationTargetDeclaration, createExactConclusionIdentityDeclaration, jsonObject, staticScopeExclusionSchema } from "../../core/client.js";
-import { createEvmEvidenceReplayDefinition } from "../../evm/evidence-replay.js";
+import { captureCanonicalJson, canonicalJsonStringify, type EvidenceReplayBinder, jsonObject, staticScopeExclusionSchema } from "../../core/client.js";
 import {defineEvmReadCapability} from "../../evm/capability.js";
-import {evmAddressSchema} from "../../evm/identities.js";
+import {evmChainIdSchema, evmAddressSchema} from "../../evm/identities.js";
 import { officialAssetStatusSchema, officialAssetSnapshotEvidenceSchema } from "../../registry/official-asset-contract.js";
 import { officialAssetErrorRegistry } from "../../registry/error-registry.js";
+import {ethereumMainnetId, productChainId} from "../../registry/client.js";
+import {createMarketListingEvidence} from "../../registry/market-scope-evidence.js";
+import {ethereumEthUsdcPool, ethereumV4Source} from "./deployment.js";
 import { uniswapV4PoolCatalog } from "./catalog.js";
 import { uniswapV4PoolIdSchema, uniswapV4PoolKeySchema } from "./identity.js";
 
-const conclusion = createExactConclusionIdentityDeclaration("pool_candidates_observed");
-const definition = createEvmEvidenceReplayDefinition({ capabilityId: "uniswap_v4.list_pools", conclusions: [conclusion], warningCodes: [] });
-const fact = createEvidenceFactIdentityDeclaration(definition, "official_membership");
-const target = createEvidenceObservationTargetDeclaration(definition, {
-  slotId: "official_membership", fact, kind: "source", purpose: "official_membership",
-  sourceClass: "web_api", roles: { value: "official_membership" },
+const listing = createMarketListingEvidence({
+  capabilityId: "uniswap_v4.list_pools", officialConclusionId: "pool_candidates_observed", officialFactId: "official_membership",
 });
 const exclusions = [
-  { id: "candidate_catalog", message: "Only the packaged USDG pool candidates are covered; this is not an all-market or best-route result." },
-  { id: "live_execution", message: "Pool existence, deployed code, liquidity, quote, StockFactory identity and execution are checked separately before a transaction decision." },
+  { id: "candidate_catalog", message: "Only packaged candidates for the requested chain and base asset are covered; this is not an all-market or best-route result." },
+  { id: "live_execution", message: "Current pool existence, deployed code and liquidity require on-chain reads. Trading requires a separate quote and transaction review." },
 ].map((value) => staticScopeExclusionSchema.parse(value));
-export const uniswapV4PoolsInputSchema = jsonObject({ stockTokenAddress: evmAddressSchema }).strict();
-export const uniswapV4PoolsDataSchema = jsonObject({
+const chain = {chainId: evmChainIdSchema.optional()};
+export const uniswapV4PoolsInputSchema = z.union([
+  jsonObject({...chain, tokenAddress: evmAddressSchema}).strict(),
+  jsonObject({...chain, native: z.literal(true)}).strict(),
+]);
+
+const officialData = jsonObject({
+  chainId: z.literal(productChainId),
   stockTokenAddress: evmAddressSchema,
   snapshot: officialAssetSnapshotEvidenceSchema,
   assetStatus: officialAssetStatusSchema.nullable(),
@@ -32,29 +36,54 @@ export const uniswapV4PoolsDataSchema = jsonObject({
     context.addIssue({ code: "custom", message: "Pool candidates do not match the exact admitted catalog and selected asset." });
   }
 });
+const registeredPoolSchema = jsonObject({
+  chainId: evmChainIdSchema, protocol: z.literal("uniswap_v4"), poolManager: evmAddressSchema,
+  poolId: uniswapV4PoolIdSchema, poolKey: uniswapV4PoolKeySchema,
+}).strict();
+
+export const ethereumV4PoolListing = (base: "native" | z.infer<typeof evmAddressSchema>) => ({
+  chainId: ethereumMainnetId,
+  coverage: "product_selected" as const,
+  deploymentSource: ethereumV4Source.uri,
+  base,
+  candidates: base === "native" ? [ethereumEthUsdcPool] : [],
+});
+
+const ethereumListingSchema = jsonObject({
+  chainId: z.literal(ethereumMainnetId), coverage: z.literal("product_selected"),
+  deploymentSource: z.literal(ethereumV4Source.uri),
+  base: z.union([z.literal("native"), evmAddressSchema]),
+  candidates: z.array(registeredPoolSchema),
+}).strict().refine(data => canonicalJsonStringify(captureCanonicalJson(data.candidates)) ===
+  canonicalJsonStringify(captureCanonicalJson(ethereumV4PoolListing(data.base).candidates)),
+  "Pool candidates differ from the registered Ethereum market.");
+
+const robinhoodNativeListingSchema = jsonObject({
+  chainId: z.literal(productChainId), coverage: z.literal("product_selected"), base: z.literal("native"),
+  candidates: z.array(registeredPoolSchema).length(0),
+}).strict();
+export const uniswapV4PoolsDataSchema = z.union([officialData, ethereumListingSchema, robinhoodNativeListingSchema]);
+export const v4MembershipClaim = (data: Pick<z.infer<typeof officialData>, "stockTokenAddress" | "snapshot" | "assetStatus">) =>
+  captureCanonicalJson({stockTokenAddress: data.stockTokenAddress, snapshot: data.snapshot, assetStatus: data.assetStatus});
+
 export const uniswapV4PoolsEvidence = Object.freeze({
-  definition, target,
-  observationTargets: () => [target],
-  declaration: (_input: z.infer<typeof uniswapV4PoolsInputSchema>, data: z.infer<typeof uniswapV4PoolsDataSchema>, binder: import("../../core/client.js").EvidenceReplayBinder) => {
-    const bound = binder.bind(target);
-    return {
-      observationExpectations: [{ slot: bound.slot, claims: [{ role: bound.roles.value, value: captureCanonicalJson({
-        stockTokenAddress: data.stockTokenAddress, snapshot: data.snapshot, assetStatus: data.assetStatus,
-      }) }] }], observationReferences: [],
-      factRequirements: [{ fact, outcome: "observed" as const, observationSlots: [bound.slot], requiredObservationSlots: [bound.slot], minimumObservationCount: 1 }],
-      conclusionDrafts: [{ conclusion, outcomeFact: fact, evidenceFacts: [fact], freshnessRuleId: "official_asset_snapshot_current" as const }], warningRequirements: [],
-    };
-  },
+  definition: listing.definition, target: listing.target,
+  observationTargets: (input: z.infer<typeof uniswapV4PoolsInputSchema>) =>
+    listing.targetsFor(input.chainId !== ethereumMainnetId && "tokenAddress" in input),
+  declaration: (input: z.infer<typeof uniswapV4PoolsInputSchema>, data: z.infer<typeof uniswapV4PoolsDataSchema>, binder: EvidenceReplayBinder) =>
+    listing.declare(input, "snapshot" in data ? v4MembershipClaim(data) : undefined, binder),
   staticScopeExclusions: exclusions,
 });
 export const uniswapV4PoolsCapability = defineEvmReadCapability({
-  capabilityId: "uniswap_v4.list_pools", contractVersion: "1", inputSchema: uniswapV4PoolsInputSchema,
+  capabilityId: "uniswap_v4.list_pools", contractVersion: "2", inputSchema: uniswapV4PoolsInputSchema,
   dataSchema: uniswapV4PoolsDataSchema, failureCodes: officialAssetErrorRegistry.values().map((value) => value.code), evidence: uniswapV4PoolsEvidence,
   validateIntrinsicData(data, context) {
     uniswapV4PoolsDataSchema.parse(data);
     for (const exclusion of exclusions) context.assertDeclaredScopeExclusion(exclusion);
   },
+  validateSuccess(data, context) { if (context.chainId !== data.chainId) throw new TypeError("Pool listing scope mismatch."); },
   validateRequest(input, data) {
-    if (input.stockTokenAddress !== data.stockTokenAddress) throw new TypeError("Pool listing changed its selected asset.");
+    const base = "native" in input ? "native" : input.tokenAddress;
+    if ((input.chainId ?? productChainId) !== data.chainId || base !== ("snapshot" in data ? data.stockTokenAddress : data.base)) throw new TypeError("Pool listing changed its selected asset.");
   },
 });

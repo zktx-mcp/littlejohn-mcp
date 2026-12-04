@@ -14,7 +14,7 @@ import { resolve } from "node:path";
 
 import { createChainOwnerApplication } from ${packageModule("chain/application.js")};
 import { createInterfaceOwnerApplication } from ${packageModule("interfaces/application.js")};
-import { stockTokenPricesInterface, stockTokenTradeHistoryInterface, stockTokensInterface } from ${packageModule("interfaces/identities.js")};
+import { poolPricesInterface, stockTokenTradeHistoryInterface, marketAssetsInterface } from ${packageModule("interfaces/identities.js")};
 import { LocalOperationClient } from ${packageModule("interfaces/operation-client.js")};
 import { createSourcifyContractSourceVerification } from ${packageModule("intelligence/sourcify.js")};
 import {
@@ -447,7 +447,7 @@ const handle = async (message) => {
     return;
   }
   if (message.command === "market_read") {
-    const identity = [stockTokenPricesInterface, stockTokenTradeHistoryInterface, stockTokensInterface]
+    const identity = [poolPricesInterface, stockTokenTradeHistoryInterface, marketAssetsInterface]
       .find((candidate) => candidate.mcp.name === message.toolName);
     if (identity?.localReadIdentity === undefined) throw new TypeError("Release Market read identity is invalid.");
     let transport;

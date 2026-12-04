@@ -1,4 +1,4 @@
-import { priceInterfaceManifest } from "../stock-token-prices/interface-fixture.js";
+import { priceInterfaceManifest } from "../market-prices/interface-fixture.js";
 import { uniswapV3PackageRegistration } from "../../src/protocols/uniswap-v3/register.js";
 import { uniswapV4PackageDescriptor, uniswapV4ActionSupport } from "../../src/protocols/uniswap-v4/register.js";
 import { uniswapV4PoolsCapability } from "../../src/protocols/uniswap-v4/pools.js";

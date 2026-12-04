@@ -1,3 +1,4 @@
+import {productChainId} from "../registry/client.js";
 import { uniswapV4PackageRegistration, uniswapV4ActionSupport } from "./uniswap-v4/register.js";
 import { uniswapV3PackageRegistration } from "./uniswap-v3/register.js";
 import { createPoolPriceReadSession } from "./pool-price-reads.js";
@@ -43,11 +44,13 @@ export interface ProtocolOwnerApplication extends HttpOwnerApplication {
   readonly supportExtension: ProtocolSupportExtension;
   readonly uniswapV2Quote: CapabilityBinding<typeof uniswapV2QuoteCapability>;
   readonly uniswapV4Pools: CapabilityBinding<typeof uniswapV4PoolsCapability>;
+  readonly ethereumPools?: CapabilityBinding<typeof uniswapV4PoolsCapability>;
   readonly poolPrices: PoolPriceReadPort;
 }
 
 export interface ProtocolOwnerApplicationInput {
   readonly routes: RuntimeRouteRegistry;
+  readonly ethereumScope?: Pick<ProtocolOwnerApplicationInput,"invocationAuthority" | "invocationPorts">;
   readonly officialAssets: OfficialAssetReadPort;
   readonly officialAssetObservationAuthority: ObservationAuthority;
   readonly invocations: ChainInvocationPort;
@@ -55,6 +58,29 @@ export interface ProtocolOwnerApplicationInput {
   readonly invocationAuthority: CapabilityInvocationAuthority;
   readonly invocationPorts: InvocationBoundaryPorts;
 }
+
+import {PoolPriceReadError} from "./pool-price-contract.js";
+
+export const createPoolPriceReadPort = (reads: PinnedEvmReadPort): PoolPriceReadPort => {
+  const codec = createEvmAbiCodec();
+  return Object.freeze({
+    observationAuthority: reads.observationAuthority,
+    createSession(context: Parameters<PoolPriceReadPort["createSession"]>[0], block: Parameters<PoolPriceReadPort["createSession"]>[1]) {
+      const session = createPoolPriceReadSession({ context, block, reads });
+      return Object.freeze({ async read(request: Parameters<PoolPriceSessionPort["read"]>[0]) {
+        if (request.base.chainId !== block.anchor.chainId || request.quote.chainId !== block.anchor.chainId) {
+          throw new PoolPriceReadError("pool_identity_mismatch");
+        }
+        if (request.protocol === "uniswap_v4") return uniswapV4PackageRegistration.readPoolPrice({
+          session, codec, poolId: request.poolId, base: request.base, quote: request.quote.address,
+        });
+        if (request.base.kind !== "erc20" || block.anchor.chainId !== productChainId) throw new PoolPriceReadError("deployment_identity_mismatch");
+        const pair = {session, codec, poolId: request.poolId, stock: request.base.address, quote: request.quote.address};
+        return request.protocol === "uniswap_v2" ? uniswapV2PackageRegistration.readPoolPrice(pair) : uniswapV3PackageRegistration.readPoolPrice(pair);
+      } });
+    },
+  });
+};
 
 export const createProtocolOwnerApplication = (
   input: ProtocolOwnerApplicationInput,
@@ -71,21 +97,7 @@ export const createProtocolOwnerApplication = (
     invocationPorts: input.invocationPorts,
   });
   const pools = uniswapV4PackageRegistration.createApplication(input);
-  const codec = createEvmAbiCodec();
-  const poolPrices: PoolPriceReadPort = Object.freeze({
-    observationAuthority: input.reads.observationAuthority,
-    createSession(context: Parameters<PoolPriceReadPort["createSession"]>[0], block: Parameters<PoolPriceReadPort["createSession"]>[1]) {
-      const session = createPoolPriceReadSession({ context, block, reads: input.reads });
-      return Object.freeze({ async read(request: Parameters<PoolPriceSessionPort["read"]>[0]) {
-        const args = { ...request, session, codec };
-        switch (request.protocol) {
-          case "uniswap_v2": return registration.readPoolPrice(args);
-          case "uniswap_v3": return uniswapV3PackageRegistration.readPoolPrice(args);
-          case "uniswap_v4": return uniswapV4PackageRegistration.readPoolPrice(args);
-        }
-      } });
-    },
-  });
+  const poolPrices = createPoolPriceReadPort(input.reads);
   new CapabilityBindingRegistry(
     new CapabilityRegistry([registration.capability, uniswapV4PoolsCapability]),
     [quote.binding, pools],
@@ -104,6 +116,7 @@ export const createProtocolOwnerApplication = (
     }),
     uniswapV2Quote: quote.binding,
     uniswapV4Pools: pools,
+    ...(input.ethereumScope && {ethereumPools: uniswapV4PackageRegistration.createApplication({...input, ...input.ethereumScope})}),
     poolPrices,
     close: async (): Promise<void> => undefined,
   });

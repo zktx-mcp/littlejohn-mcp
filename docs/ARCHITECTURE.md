@@ -180,7 +180,7 @@ an import count alone grants no execution permission.
 | `intelligence` | ABI, source, contract, calldata, signature, and transaction analysis |
 | `security` | Deterministic policy, simulation coverage, warnings, blocks, and state deltas |
 | `stock-token-trade-history` | Official Stock Token selection, same-block StockFactory verification, trade-history data admission, and chart-series construction |
-| `stock-token-prices` | Official-token catalog and candidate-scoped pool-price reads, candidate-source admission, execution lifecycle and canonical results |
+| `market-prices` | Chain-scoped market catalogs and pool-price reads, candidate-source admission, execution lifecycle and canonical results |
 | `protocols` | Protocol package contract and protocol-specific capabilities and action adapters |
 | `review` | Transaction and data-signing intent, account binding, commitments, freshness, temporary Review state and direct result admission |
 | `wallet` | WalletConnect sessions and exact reviewed-request handoff |
@@ -297,10 +297,10 @@ The current external integration classification is:
 | Robinhood Uniswap V4 PoolManager events | Binding source authority | `docs/EVIDENCE_POLICY.md` owns trade evidence meaning; the V4 protocol owner supplies the shared deployment, Swap event and pool identity; `src/stock-token-trade-history/source-semantics.ts` owns archive finality, stored resolutions and source revision; `docs/NUMERIC_POLICY.md` owns exact trade-candle meaning | The separate collector owns bounded finalized log collection, exact decoding, cursor, repair, one-minute candle construction, and archive publication; Little John MCP has no log reader or candle builder | Little John MCP consumes only the admitted provider-neutral archive result; changing collection internals preserves its exact contract, while changing the deployment, Pool identity, event, quote asset, revision, or numeric construction changes the binding source contract and does not imply Uniswap transaction support |
 | GitHub Releases Stock Token trade-history data | Replaceable implementation provider | `stock-token-trade-history` owns the provider-neutral `StockTokenTradeHistorySourcePort`, canonical capability, source outcomes, limits, lifecycle, and evidence projection while finalized PoolManager events remain the semantic source | `src/stock-token-trade-history/github-source.ts` owns bounded catalog pagination, uploaded-root filtering, exact Range transport, redirects, response admission, and stream cleanup | The feature application factory constructs one GitHub transport and one archive source, registers the source before the application execution owner, and exposes only the canonical capability binding; another carrier may replace GitHub only by returning the unchanged provider facts to the same source process |
 | Sourcify API v2 | Replaceable implementation provider | `intelligence` owns `ContractSourceVerificationPort`, its normalized results and failures, evidence requirements, and lifecycle | `src/intelligence/sourcify.ts` owns the origin, path, request and response admission, deadline, response-size and concurrency limits, cleanup, and provider identity | Runtime composition constructs one Sourcify adapter and passes only `ContractSourceVerificationPort` to the shared contract-analysis process |
-| DEX Screener token-pairs API | Replaceable implementation provider | `stock-token-prices/ports.ts` owns the candidate-source port; `source-contract.ts` owns the admitted source observation; price and asset facts retain their Chain, protocol and Registry owners | `stock-token-prices/dexscreener-source.ts` owns the build-time endpoint, source-chain name, schema/hint mapping, bounded HTTP read, quota and cleanup | The price application factory selects one adapter; the feature consumes the unchanged candidate contract and its evidence authority. A replacement supplies the same role without changing the price or presentation contracts |
+| DEX Screener token-pairs API | Replaceable implementation provider | `market-prices/ports.ts` owns the candidate-source port; `source-contract.ts` owns the admitted source observation; price and asset facts retain their Chain, protocol and Registry owners | `market-prices/dexscreener-source.ts` owns the build-time endpoint, source-chain name, schema/hint mapping, bounded HTTP read, quota and cleanup | The price application factory selects one adapter; the feature consumes the unchanged candidate contract and its evidence authority. A replacement supplies the same role without changing the price or presentation contracts |
 | Uniswap V2 | Binding protocol identity | `docs/PROTOCOL_ADAPTERS.md` and `src/protocols/uniswap-v2` own the exact V2 package, deployment records, native mapping, and capability registration; `docs/NUMERIC_POLICY.md` owns numeric meaning and `docs/EVIDENCE_POLICY.md` owns evidence meaning | `src/protocols/uniswap-v2/sdk.ts` owns the pinned Uniswap SDK loading and admission boundary; the package owns immutable deployment and route-asset records | Runtime composition constructs the statically registered V2 package once and passes only its canonical quote binding to interfaces |
 | Uniswap V3 | Binding protocol identity | `docs/PROTOCOL_ADAPTERS.md` and `src/protocols/uniswap-v3` own the version, factory admission and native pool-state read | The V3 package owns deployment/source records and ABI; the existing pinned Chain port owns transport | Protocol composition registers the package and supplies its reader through `PoolPriceReadPort`; the market feature owns the public price capability, and no V3 transaction action is registered |
-| Uniswap V4 | Binding protocol identity | `docs/PROTOCOL_ADAPTERS.md` and `src/protocols/uniswap-v4` own the native registration, selected deployment, pool identity and action mapping | V4 owns native ABI/codec and immutable catalog; the existing Chain requester and viem codec supply transport/encoding | Runtime registers its stateful pool read before constructing the shared Review/Receipt application; its source refresh uses authenticated owner controls and interfaces receive only canonical product contracts |
+| Uniswap V4 | Binding protocol identity | `docs/PROTOCOL_ADAPTERS.md` and `src/protocols/uniswap-v4` own the native registration, selected deployment, pool identity and action mapping | V4 owns native ABI/codec and immutable catalog; the existing Chain requester and viem codec supply transport/encoding | Runtime binds the selected network's pinned Chain reader to its V4 deployment for market prices. The Robinhood transaction path uses its admitted exchange catalog and native operations. See [Market Price Read Ownership](#market-price-read-ownership) |
 
 This table contains implemented external integrations only. The implementation
 task that adds or removes an integration updates the table after the runtime
@@ -638,10 +638,13 @@ combined signal and terminal stop result; Core does not adopt the feature's
 source, Chain, deadline or cleanup meanings. Bindings that omit the port retain
 the current execution behavior.
 
-## Stock Token Price Read Ownership
+## Market Price Read Ownership
 
-The price application owns `market.stock_token_prices` and `market.stock_tokens`.
-Registry supplies membership and exact asset verification. Protocol composition
+The market application owns `market.pool_prices` and `market.assets`.
+The request selects its network binding, invocation identity and observation sources
+before any reads. A configured network supplies its own block and protocol ports.
+The Ethereum catalog can bind its product-selected scope without an RPC endpoint.
+Registry supplies Robinhood membership and exact asset verification. Protocol composition
 supplies `PoolPriceReadPort`; native readers and codecs remain inside their
 version packages. One session retains code/call observations only within one
 invocation and one pinned block. It has no cross-request cache or database row.
@@ -1474,12 +1477,17 @@ configured chains can admit new native Wallet accounts or local selections.
 Stored activity get/list reads remain available without the chain endpoint;
 an explicit inspection requires the configured reader.
 
-The stock-token-trade-history application is the sole owner of Stock Token/USDG
-trade-history results. Its period owner fixes one half-open request interval and
+The history application owns the chain-scoped `market.trade_history` result.
+Runtime supplies an invocation scope for each supported chain. The application
+looks up the registered market’s archive before starting a block or catalog read.
+The active Robinhood source is confined to its repository. Ethereum has a
+registered ETH/USDC market and no installed history reader. A connected history
+source supplies admitted publication facts; all markets use the same natural
+positions, coverage meanings, result admission and presentation paths. Its period owner fixes one half-open request interval and
 the finest stored resolution with at most `185` positions from the canonical
 result block. No provider, chart, or interface recalculates them.
 
-One read consumes the registry owner's complete current official-asset
+One Robinhood read consumes the registry owner's complete current official-asset
 observation, resolves one official member, enters one Chain invocation, resolves
 one opaque canonical block, verifies that member through StockFactory, and
 reads ERC-20 decimals at the same block. Only after those identity gates succeed
@@ -1496,7 +1504,21 @@ invocation drains. Runtime acquisition registers the archive source first and
 the application execution owner second. Reverse cleanup therefore drains the
 application before closing the source, with neither owner closing the other.
 
-The archive source accepts a verified base address, exact request bounds,
+The market-specific Ethereum archive port returns normalized publication facts.
+The History application attaches the local receipt time and validates returned
+fields before using them in arithmetic. A rejected source value or relationship
+produces `source_inconsistent`. Unexpected local failures before or after the
+archive returns follow the application's internal error path.
+Both readers retain the original UTC cutoffs while selecting
+members. They check trade block identities and observed minutes against those
+cutoffs and the available headers. One history selection and projection path
+determines eligible natural intervals, resolution owner months and chart
+positions. The producer checks the returned resolution members against that
+selection before publishing either a chart or an outside-coverage result.
+An outside-coverage Ethereum result retains its observed root and receipt time
+with an empty resolution-member list, including on replay.
+
+The Robinhood archive source accepts a verified base address, exact request bounds,
 canonical block and the selected non-`1m` stored resolution. The shared
 interface-safe semantic owner revalidates that resolution as the finest one
 within `185` natural positions. The source pins the greatest catalog root and,
@@ -1507,9 +1529,11 @@ members and eligible selected-resolution members; an unavailable or stale tail
 creates no member requirement.
 
 The server keeps state, month and resolution roles, raw Pool chronology and each
-raw coverage sequence internal. It retains producer boundaries while admitting
-each role, then coalesces adjacent same-Pool segments once only when timestamp
-and block boundaries are equal. It returns one provider-neutral result with the
+raw coverage sequence internal. Each state, month and resolution file has its
+own segment limit. The reader retains their boundaries, then coalesces adjacent
+same-Pool segments only when timestamp and block boundaries are equal. The
+SourcePort segment limit applies to the merged sequence selected for the
+natural-position window. It returns one provider-neutral result with the
 canonical block-bearing coverage segments intersecting the natural-position
 window, exact Pool keys, the coverage-owner month sequence, exact ordered month
 and resolution member identities, and unchanged selected candles. It never
@@ -1521,17 +1545,16 @@ asset or reads a base-day or `1m` member.
 
 The application consumes SourcePort coverage once to derive the exact requested
 coverage range and one position per request-intersecting natural stored-
-resolution interval. It does not aggregate source candles. A request-cut
-position is partial but may retain its complete stored candle and Pool
-provenance. Only an interior full-natural same-Pool position with its exact
-resolution member admitted may use an empty candle as a no-trade claim. Raw
+resolution interval. It preserves stored candles and applies the
+[market history coverage contract](EVIDENCE_POLICY.md#market-trade-history).
+Raw
 coverage segmentation and unused Pool facts terminate at this projection.
 The trade-history application does not collect `Swap` logs, discover PoolKeys,
 run an indexer cursor or repair process, build candles, or maintain a local
 trade-history store. The protocol package's pool catalog and identity admission
 remain separate from this archive-consumption boundary.
 
-The public result is a compact closed stage union. Before archive selection it
+The Robinhood result is a compact closed stage union. Before archive selection it
 retains only completed official, canonical-block, StockFactory and decimals
 stages. Catalog-root unavailability retains no invented source; selected-base
 unavailability additionally retains the selected root; selected-period
@@ -1543,6 +1566,12 @@ natural positions with stored candles unchanged. The public parser revalidates
 only relationships representable from those retained facts: request and
 position bounds, requested coverage, PoolId to PoolKey, candle and source
 ordering, canonical-block bound, member roles and position-state combinations.
+Robinhood replay checks the month files required by the represented coverage
+and by each confirmed natural interval. Each retained resolution file must
+also have at least one qualifying or potentially qualifying position starting
+in its owner month whose entire natural interval the retained month files can
+cover. An empty request-cut position can account for a file across a month
+boundary while remaining partial.
 Physical Range membership, natural-window coverage, unused Pool facts and
 source-position membership in omitted block-bearing coverage remain SourcePort
 admission facts and are never claimed as public replay checks.
@@ -2492,8 +2521,8 @@ admitted state and failure classification on reopening.
   creating normalized input or exact retained snapshot. It has no navigation
   shell, current-value refresh, global dashboard, local HTTP request, domain
   read, or client-storage recovery.
-- A Stock Token trade-history card renders the admitted Stock Token/USDG price
-  candles and USDG volume on one shared time axis. It does not refresh,
+- A market trade-history card renders the admitted pair’s price
+  candles and quote-currency volume on one shared time axis. It does not refresh,
   aggregate, or reconstruct the admitted result. User-relevant identity,
   period, freshness, coverage, exact values, empty-position meaning and source
   details follow `docs/USER_INTERFACE_POLICY.md#charts`. All presentation values
@@ -2613,7 +2642,7 @@ admitted state and failure classification on reopening.
   numeric formatting follows `docs/NUMERIC_POLICY.md`. A read failure never
   relabels or rolls back a
   successful Wallet connection.
-- The Stock Token trade-history command presents its requested period,
+- The market trade-history command presents its requested period,
   material freshness and coverage limitations, latest exact fixed-interval
   chart close, and the observed bounds of its contributing trades. Its JSON
   mode returns the complete admitted result without re-reading or aggregating

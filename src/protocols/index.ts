@@ -8,7 +8,7 @@ export type {
   ProtocolSupportProjectionInput,
 } from "./application.js";
 export {
-  createProtocolOwnerApplication,
+  createProtocolOwnerApplication, createPoolPriceReadPort,
 } from "./runtime.js";
 export type {
   ProtocolOwnerApplication,

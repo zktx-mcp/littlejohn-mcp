@@ -38,7 +38,7 @@ const packageDescriptor = (
   versionDisplayName: protocolId.endsWith("_v2") ? "V2" : "V1",
   packageContractVersion: "1",
   supportLevel: "L0_discovered",
-  identityEvidence: {
+  identityEvidence: [{chainId: "eip155:4663", evidence: {
     sourceOwner: "Example Protocol",
     sourceClass: "official_document",
     reference: {
@@ -51,7 +51,7 @@ const packageDescriptor = (
     exclusions: ["Runtime state."],
     supportedConclusions: ["Deployment identity."],
     unsupportedConclusions: ["Runtime availability.", "Safety."],
-  },
+  }}],
   sdkDependencies: [{
     packageName: `@example/${protocolId.replaceAll("_", "-")}-sdk`,
     version: "1.0.0",
@@ -116,7 +116,7 @@ describe("protocol registration contracts", () => {
       displayName: "Uniswap",
     });
     expect(registry.getPackage("uniswap_v2")).toEqual(uniswapV2PackageDescriptor);
-    expect(uniswapV2PackageDescriptor.identityEvidence).toEqual({
+    expect(uniswapV2PackageDescriptor.identityEvidence).toEqual([{chainId: "eip155:4663", evidence: {
       sourceOwner: uniswapV2DeploymentSource.sourceOwner,
       sourceClass: uniswapV2DeploymentSource.sourceClass,
       reference: {
@@ -129,7 +129,7 @@ describe("protocol registration contracts", () => {
       exclusions: uniswapV2DeploymentSource.exclusions,
       supportedConclusions: uniswapV2DeploymentSource.supportedConclusions,
       unsupportedConclusions: uniswapV2DeploymentSource.unsupportedConclusions,
-    });
+    }}]);
     expect(registry.ownsCapability(
       "uniswap_v2",
       uniswapV2QuoteCapabilityId,
@@ -251,10 +251,7 @@ describe("protocol registration contracts", () => {
     expect(() => protocolPackageDescriptorSchema.parse(withoutIdentityEvidence)).toThrow();
     expect(() => protocolPackageDescriptorSchema.parse({
       ...first,
-      identityEvidence: {
-        ...first.identityEvidence,
-        unsupportedConclusions: [],
-      },
+      identityEvidence: [{...first.identityEvidence[0], evidence: {...first.identityEvidence[0]!.evidence, unsupportedConclusions: []}}],
     })).toThrow();
   });
 
@@ -308,7 +305,7 @@ describe("protocol registration contracts", () => {
     expect(Object.isFrozen(projected)).toBe(true);
     expect(Object.isFrozen(projected.protocols)).toBe(true);
     expect(Object.isFrozen(projected.protocols[0]?.identityEvidence)).toBe(true);
-    expect(Object.isFrozen(projected.protocols[0]?.identityEvidence.reference)).toBe(true);
+    expect(Object.isFrozen(projected.protocols[0]?.identityEvidence[0]?.evidence.reference)).toBe(true);
     expect(Object.isFrozen(projected.registrations[0]?.availability)).toBe(true);
     expect(() => readProtocolSupportExtension({} as never)).toThrow(
       "Protocol support extension provenance is invalid.",

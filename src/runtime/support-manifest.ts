@@ -1,5 +1,6 @@
 import { ethereumMainnetId, productChainId, productChainIds, productDisplayName } from "../registry/client.js";
 import { captureCanonicalJson } from "../core/index.js";
+import {deploymentEvidenceSchema, type DeploymentEvidence} from "../protocols/contracts.js";
 import { z } from "zod";
 
 import {canonicalJsonStringify, capabilityIdSchema, compareCodePointSequences, isStrictlyOrderedUnique, deepFreezeValue, extendCapabilitySchemaProjection, fixedIdentifierSchema, generalSingleLineTextSchema, getCapabilityDefinitionSnapshot, officialIdentityEvidenceSchema, projectCapabilities, supportLevelDefinitions, supportLevelSchema, type CapabilityRegistry, type CapabilitySchemaProjection, type CanonicalJson, type OfficialIdentityEvidence, type SupportLevel} from "../core/index.js";
@@ -93,9 +94,9 @@ const createSupportSchemaSet = () => {
   const protocolSupport = z.object({
     protocolId: fixedIdentifierSchema,
     supportLevel: supportLevelSchema,
-    identityEvidence: officialIdentityEvidenceSchema,
+    identityEvidence: deploymentEvidenceSchema,
   }).strict();
-  const transactionActionSupport = z.object({ actionId: capabilityIdSchema, contractVersion: z.string().regex(/^[1-9][0-9]*$/u),
+  const transactionActionSupport = z.object({chainId: evmChainIdSchema, actionId: capabilityIdSchema, contractVersion: z.string().regex(/^[1-9][0-9]*$/u),
     protocolId: fixedIdentifierSchema, supportLevel: supportLevelSchema }).strict();
   const protocolExtension = z.object({
     transactionActions: z.array(transactionActionSupport).optional(),
@@ -123,7 +124,7 @@ const createSupportSchemaSet = () => {
     presentations: z.array(presentationManifestEntry).max(runtimePresentationSupportEntryLimit),
   }).strict().superRefine((value, context) => {
     if (!isStrictlyOrderedUnique(value.transactionActions.map((entry) => `${entry.protocolId}\0${entry.actionId}`)) ||
-        value.transactionActions.some((entry) => !value.protocols.some((protocol) => protocol.protocolId === entry.protocolId))) {
+        value.transactionActions.some((entry) => !value.protocols.some((protocol) => protocol.protocolId === entry.protocolId && protocol.identityEvidence.some(record => record.chainId === entry.chainId)))) {
       context.addIssue({ code: "custom", message: "Transaction action support must have a unique registered protocol owner." });
     }
     const ids = value.capabilities.map((entry) => entry.capabilityId);
@@ -200,7 +201,7 @@ export interface RuntimeInterfaceSupportManifestExtensionInput
 export interface ProtocolSupportEntryInput {
   readonly protocolId: string;
   readonly supportLevel: SupportLevel;
-  readonly identityEvidence: OfficialIdentityEvidence;
+  readonly identityEvidence: DeploymentEvidence;
 }
 export interface RuntimeProtocolSupportManifestExtensionInput
   extends RuntimeSupportManifestExtensionInput {
@@ -208,7 +209,7 @@ export interface RuntimeProtocolSupportManifestExtensionInput
   readonly transactionActions?: readonly TransactionActionSupportInput[];
 }
 export interface TransactionActionSupportInput {
-  readonly actionId: string; readonly contractVersion: string; readonly protocolId: string; readonly supportLevel: SupportLevel;
+  readonly chainId: string; readonly actionId: string; readonly contractVersion: string; readonly protocolId: string; readonly supportLevel: SupportLevel;
 }
 export const runtimeSupportManifestSchema = guardRuntimeJsonSchema(publicSchemas.manifest);
 export type RuntimeSupportManifestSnapshot = z.infer<typeof runtimeSupportManifestSchema>;
@@ -219,8 +220,8 @@ type ManifestScope =
   | "chain"
   | "token_catalog"
   | "account_assets"
-  | "stock_token_trade_history"
-  | "stock_token_prices"
+  | "trade_history"
+  | "pool_prices"
   | "protocols"
   | "interfaces"
   | "composition";
@@ -425,10 +426,10 @@ export const assertProtocolRuntimeSupportManifestExtension = (
   extension: RuntimeSupportManifest,
 ): void => assertScopedChild(parent, extension, "protocols");
 
-export const assertStockTokenPriceRuntimeSupportManifestExtension = (
+export const assertMarketPriceRuntimeSupportManifestExtension = (
   parent: RuntimeSupportManifest,
   extension: RuntimeSupportManifest,
-): void => assertScopedChild(parent, extension, "stock_token_prices");
+): void => assertScopedChild(parent, extension, "pool_prices");
 
 export const assertInterfaceRuntimeSupportManifestExtension = (
   parent: RuntimeSupportManifest,
@@ -438,7 +439,7 @@ export const assertInterfaceRuntimeSupportManifestExtension = (
 export const assertStockTokenTradeHistoryRuntimeSupportManifestExtension = (
   parent: RuntimeSupportManifest,
   extension: RuntimeSupportManifest,
-): void => assertScopedChild(parent, extension, "stock_token_trade_history");
+): void => assertScopedChild(parent, extension, "trade_history");
 
 export const assertAccountAssetRuntimeSupportManifestExtension = (
   parent: RuntimeSupportManifest,
@@ -526,7 +527,7 @@ export const extendStockTokenTradeHistoryRuntimeSupportManifest = (
   extensionInput: RuntimeSupportManifestExtensionInput,
 ): RuntimeSupportManifest => {
   const parentState = manifestState(parent);
-  const extension = createManifest("stock_token_trade_history", {
+  const extension = createManifest("trade_history", {
     ...parentState.snapshot,
     capabilities: applyCapabilityExtension(parentState.snapshot, extensionInput),
   }, parent) as RuntimeSupportManifest;
@@ -534,15 +535,15 @@ export const extendStockTokenTradeHistoryRuntimeSupportManifest = (
   return extension;
 };
 
-export const extendStockTokenPriceRuntimeSupportManifest = (
+export const extendMarketPriceRuntimeSupportManifest = (
   parent: RuntimeSupportManifest,
   extensionInput: RuntimeSupportManifestExtensionInput,
 ): RuntimeSupportManifest => {
   const parentState = manifestState(parent);
-  const extension = createManifest("stock_token_prices", {
+  const extension = createManifest("pool_prices", {
     ...parentState.snapshot, capabilities: applyCapabilityExtension(parentState.snapshot, extensionInput),
   }, parent) as RuntimeSupportManifest;
-  assertStockTokenPriceRuntimeSupportManifestExtension(parent, extension);
+  assertMarketPriceRuntimeSupportManifestExtension(parent, extension);
   return extension;
 };
 
@@ -634,22 +635,21 @@ export const renderCurrentSupportSection = (manifest: RuntimeSupportManifest): s
     .filter((entry) => entry.availability.overall === availableAvailability)
     .map((entry) => `\`${entry.capabilityId}\` (${exposedBindingLabels(entry.availability).join(", ")})`);
   const displayLevel = (level: string): string => level.replace("_", " ");
-  const protocols = snapshot.protocols.flatMap((entry) => {
-    const evidence = entry.identityEvidence;
+  const protocols = snapshot.protocols.flatMap((entry) => entry.identityEvidence.flatMap(({chainId, evidence}) => {
     const identifiers = (values: readonly string[]): string =>
       values.map((value) => `\`${value}\``).join(", ");
     const revision = evidence.sourceRevision === undefined
       ? ""
       : ` Revision: \`${evidence.sourceRevision}\`.`;
     return [
-      `- Implemented protocol support: \`${entry.protocolId}\` (${displayLevel(entry.supportLevel)}).`,
+      `- Implemented protocol support: \`${entry.protocolId}\` (${displayLevel(entry.supportLevel)}) on \`${chainId}\`.`,
       `  Official identity source: [${evidence.sourceOwner}](${evidence.reference.uri}) (\`${evidence.sourceClass}\`).${revision}`,
       `  Coverage: \`${evidence.coverage}\`.`,
       `  Supported conclusions: ${identifiers(evidence.supportedConclusions)}.`,
       `  Unsupported conclusions: ${identifiers(evidence.unsupportedConclusions)}.`,
       `  Exclusions: ${identifiers(evidence.exclusions)}.`,
     ];
-  });
+  }));
   const presentations = snapshot.presentations.map((entry) =>
     `\`${entry.contractId}@${entry.contractVersion}\``);
   return [
@@ -671,7 +671,7 @@ export const renderCurrentSupportSection = (manifest: RuntimeSupportManifest): s
       ? "- Implemented wallet support: none."
       : `- Implemented wallet support: ${walletSupport.join("; ")}.`,
     snapshot.transactionActions.length === 0 ? "- Implemented transaction actions: none." :
-      `- Implemented transaction actions: ${snapshot.transactionActions.map((entry) => `\`${entry.actionId}@${entry.contractVersion}\` on \`${entry.protocolId}\` (${entry.supportLevel.replace("_", " ")})`).join("; ")}.`,
+      `- Implemented transaction actions: ${snapshot.transactionActions.map((entry) => `\`${entry.actionId}@${entry.contractVersion}\` on \`${entry.protocolId}\` (${entry.supportLevel.replace("_", " ")}, ${entry.chainId})`).join("; ")}.`,
     presentations.length === 0
       ? "- Implemented MCP App presentation contracts: none."
       : `- Implemented MCP App presentation contracts: ${presentations.join(", ")}.`,

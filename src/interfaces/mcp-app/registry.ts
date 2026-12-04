@@ -14,7 +14,7 @@ import {addressInspectCapability} from "../../chain/read-contracts.js";
 import {walletConnectionCapability} from "../../wallet/connection-capability.js";
 import { accountAssetApplicationContracts } from "../../account-assets/client.js";
 import { stockTokenTradeHistoryCapability, stockTokenTradeHistoryErrorRegistry } from "../../stock-token-trade-history/contracts.js";
-import { stockTokenPricesCapability, stockTokensCapability, stockTokenPricesErrorRegistry } from "../../stock-token-prices/contracts.js";
+import { poolPricesCapability, marketAssetsCapability, poolPricesErrorRegistry } from "../../market-prices/contracts.js";
 import {
   tokenCatalogApplicationContracts, tokenCatalogErrorRegistry,
   tokenInspectCapability,
@@ -39,7 +39,7 @@ export interface PresentationContractEntry<Result = unknown> {
   readonly [presentationContractEntryType]?: Result;
   readonly contract: object;
   readonly contractId: string;
-  readonly contractVersion: "1";
+  readonly contractVersion: "1" | "2";
   readonly errorRegistry: ApplicationErrorRegistry;
   readonly failureCodes: readonly string[];
   readonly inputSchema: ZodType;
@@ -134,8 +134,8 @@ const applicationEntry = <Input, Result>(
 };
 
 export const presentationContracts = Object.freeze({
-  stockTokenPrices: capabilityEntry(stockTokenPricesCapability, copy.title.prices, stockTokenPricesErrorRegistry),
-  stockTokens: capabilityEntry(stockTokensCapability, copy.title.stockTokens, stockTokenPricesErrorRegistry),
+  poolPrices: capabilityEntry(poolPricesCapability, copy.title.prices, poolPricesErrorRegistry),
+  marketAssets: capabilityEntry(marketAssetsCapability, copy.title.marketAssets, poolPricesErrorRegistry),
   transactionReview: applicationEntry(exchangeApplicationContracts.start, "transaction_review", copy.title.transaction, "transaction"),
   signingReview: applicationEntry(signingApplicationContracts.start, "signing_review", copy.title.signature, "signing"),
   activityTransaction: applicationEntry(receiptApplicationContracts.get, "immutable_result", copy.title.transactionResult),

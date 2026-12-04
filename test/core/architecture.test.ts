@@ -24,8 +24,8 @@ interface ReadCapabilityConstructionRule {
 }
 
 const readCapabilityConstructionRules = Object.freeze([
-  { ownerFile: resolve("src/stock-token-prices/contracts.ts"), capabilityName: "stockTokenPricesCapability" },
-  { ownerFile: resolve("src/stock-token-prices/contracts.ts"), capabilityName: "stockTokensCapability" },
+  { ownerFile: resolve("src/market-prices/contracts.ts"), capabilityName: "poolPricesCapability" },
+  { ownerFile: resolve("src/market-prices/contracts.ts"), capabilityName: "marketAssetsCapability" },
   { ownerFile: resolve("src/account-assets/balance-capability.ts"), capabilityName: "accountBalanceCapability" },
   { ownerFile: resolve("src/chain/read-contracts.ts"), capabilityName: "chainStatusCapability" },
   { ownerFile: resolve("src/chain/read-contracts.ts"), capabilityName: "addressInspectCapability" },
@@ -55,12 +55,12 @@ interface ApplicationErrorRegistryConstructionRule {
 
 const applicationErrorRegistryConstructionRules = Object.freeze([
   {
-    ownerFile: resolve("src/stock-token-prices/contracts.ts"),
-    registryName: "stockTokenPricesErrorRegistry",
+    ownerFile: resolve("src/market-prices/contracts.ts"),
+    registryName: "poolPricesErrorRegistry",
     parentFile: resolve("src/registry/error-registry.ts"),
     parentName: "officialAssetErrorRegistry",
-    definitionsFile: resolve("src/stock-token-prices/error-definitions.ts"),
-    definitionsName: "stockTokenPricesErrorDefinitions",
+    definitionsFile: resolve("src/market-prices/error-definitions.ts"),
+    definitionsName: "poolPricesErrorDefinitions",
   },
   {
     ownerFile: resolve("src/runtime/error-registry.ts"),
@@ -161,9 +161,10 @@ const semanticEvidenceAuthoringModules = new Set([
   resolve("src/core/client.js"),
 ]);
 const semanticEvidenceAuthoringOwners = new Set([
-  resolve("src/stock-token-prices/capability-evidence.ts"),
+  resolve("src/market-prices/capability-evidence.ts"),
   resolve("src/chain/evidence.ts"),
   resolve("src/chain/evidence-fragments.ts"),
+  resolve("src/registry/market-scope-evidence.ts"),
   resolve("src/registry/validated-input-evidence.ts"),
   resolve("src/account-assets/balance-evidence.ts"),
   resolve("src/wallet/connection-evidence.ts"),
@@ -539,7 +540,7 @@ const readCapabilityConstructionViolations = (program: ts.Program): readonly str
     const callee = unwrapTransparentExpression(call.expression);
     return expressionSymbol(callee) === defineCapabilitySymbol;
   };
-  const hasDirectCurrentVersion = (call: ts.CallExpression): boolean => {
+  const hasDirectCurrentVersion = (call: ts.CallExpression, capabilityName: string | undefined): boolean => {
     if (call.arguments.length !== 1) return false;
     const options = call.arguments[0] === undefined
       ? undefined
@@ -559,7 +560,7 @@ const readCapabilityConstructionViolations = (program: ts.Program): readonly str
       versionProperty !== undefined &&
       ts.isPropertyAssignment(versionProperty) &&
       ts.isStringLiteral(versionProperty.initializer) &&
-      versionProperty.initializer.text === "1";
+      versionProperty.initializer.text === (capabilityName === "uniswapV4PoolsCapability" ? "2" : "1");
   };
   const inspectCall = (file: ts.SourceFile, call: ts.CallExpression): void => {
     const owner = resolve(file.fileName);
@@ -591,10 +592,10 @@ const readCapabilityConstructionViolations = (program: ts.Program): readonly str
         report(file, call, "invalid_capability_export_symbol", capabilityName);
       }
     }
-    if (!hasDirectCurrentVersion(call)) {
+    if (!hasDirectCurrentVersion(call, capabilityName)) {
       report(file, call, "invalid_capability_contract_version", capabilityName ?? "unknown");
     }
-    if (canonicalCallee(call) && exportedConst && rule !== undefined && hasDirectCurrentVersion(call)) {
+    if (canonicalCallee(call) && exportedConst && rule !== undefined && hasDirectCurrentVersion(call, capabilityName)) {
       const key = `${owner}\0${rule.capabilityName}`;
       exactConstructionCounts.set(key, (exactConstructionCounts.get(key) ?? 0) + 1);
     }

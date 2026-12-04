@@ -29,13 +29,13 @@ const position = (blockNumber: string, fill: string, logIndex: number) => ({
 const resolutionValue = () => ({
   baseCurrencyAddress: baseAddress,
   candles: [{
-    baseVolumeRaw: volumeMaximum.toString(),
+    baseVolumeRaw: (tradeCountMaximum * (int128MagnitudeMaximum - 1n)).toString(),
     close: { numerator: priceNumerator.toString(), denominator: priceDenominator.toString() },
     firstSource: position("1", "a", 0),
     high: { numerator: priceNumerator.toString(), denominator: priceDenominator.toString() },
     intervalEnd: "2026-08-03T00:00:00.000Z",
     intervalStart: "2026-08-01T00:00:00.000Z",
-    lastSource: position("2", "b", 0),
+    lastSource: position(maximumResolutionMinutes.toString(), "b", 0),
     low: { numerator: priceNumerator.toString(), denominator: priceDenominator.toString() },
     observedEnd: "2026-08-03T00:00:00.000Z",
     observedStart: "2026-08-01T00:00:00.000Z",
@@ -114,6 +114,42 @@ describe("Stock Token trade-history source numeric admission", () => {
       candle.close = price;
       expect(parse(value, baseDecimals)).toBeDefined();
     }
+  });
+
+  it.each([
+    // Prices are quote units per base. Each raw USDC unit is 10^12 wei at price 1.
+    [2, 1000, 2000, 1000, 2000, "1500000000", "2", true],
+    [2, 1000, 2000, 1000, 2000, "1600000000", "2", false],
+    [2, 1000, 3000, 1000, 3000, "4000000000000000000", "10000000000", true],
+    [1, 20, 20, 20, 20, "1000000000000000000", "2000000000", false],
+    [2, 20, 20, 20, 20, "2000000000000000000", "4000000000", false],
+    [2, 1000, 1000, 1000, 1000, "2000000000", "2", true],
+    [3, 2000, 2000, 1000, 3000, "4000000000", "8", false],
+    [4, 2000, 2000, 1000, 3000, "4000000000", "8", true],
+  ] as const)("admits only jointly realizable one/two trades and required extrema: %s trades %s..%s", (n,o,c,l,h,b,q,valid) => {
+    const file = resolutionValue();
+    const candle = file.candles[0]!;
+    const price = (p:number) => ({numerator:String(p), denominator:"1"});
+    Object.assign(candle, {open:price(o), close:price(c), low:price(l), high:price(h), tradeCount:String(n),
+      sourceCandleCount:1, observedEnd:"2026-08-01T00:01:00.000Z", baseVolumeRaw:b, quoteVolumeRaw:q});
+    if (n === 1) candle.lastSource = candle.firstSource;
+    if (valid) expect(parse(file,18)).toBeDefined();
+    else expect(() => parse(file,18)).toThrow();
+  });
+
+  it.each([
+    ["14000000000000","28001",true],
+    ["12000000000000","24001",false],
+    ["12000000000001","24000",false],
+  ] as const)("reserves both raw minimum amounts for each required price", (base, quote, accepted) => {
+    const file = resolutionValue();
+    const candle = file.candles[0]!;
+    const high = {numerator:"4001",denominator:"2"};
+    const low = {numerator:"19999",denominator:"10"};
+    Object.assign(candle,{open:high,high,low,close:low,baseVolumeRaw:base,quoteVolumeRaw:quote,
+      tradeCount:"3",sourceCandleCount:1,observedEnd:"2026-08-01T00:01:00.000Z"});
+    if (accepted) expect(parse(file,18)).toBeDefined();
+    else expect(() => parse(file,18)).toThrow();
   });
 
   it("rejects each exact maximum plus one and non-minute source coverage", () => {

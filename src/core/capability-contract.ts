@@ -38,7 +38,7 @@ export interface CapabilitySuccess<Data> {
   readonly ok: true;
   readonly meta: {
     readonly capabilityId: CapabilityId;
-    readonly contractVersion: "1";
+    readonly contractVersion: "1" | "2";
     readonly chainId: ChainId;
     readonly evaluatedAt: UtcTimestamp;
   };
@@ -53,7 +53,7 @@ export interface CapabilitySuccess<Data> {
 
 export const createCapabilitySuccessSchema = <Data>(
   capabilityId: CapabilityId,
-  contractVersion: "1",
+  contractVersion: "1" | "2",
   dataSchema: ZodType<Data>,
   nativeChainIdSchema: ZodType<string>,
   nativeEvidence: ReturnType<typeof createEvidenceSchemaSet>,

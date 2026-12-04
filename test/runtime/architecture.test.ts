@@ -49,16 +49,16 @@ const clientCoreConsumers = new Set([
   "evm/evidence-replay.ts", "evm/evidence.ts", "evm/identities.ts", "evm/numeric-display.ts", "evm/primitives.ts",
   "evm/read-evidence.ts", "evm/token-standards.ts", "evm/transaction-request.ts",
   "intelligence/analysis-contract.ts", "intelligence/analysis-evidence.ts",
-  "registry/product-assets.ts", "registry/validated-input-evidence.ts",
+  "registry/product-assets.ts", "registry/market-scope-evidence.ts", "registry/validated-input-evidence.ts",
   "wallet/connection-capability.ts", "wallet/connection-contract.ts", "wallet/connection-evidence.ts",
   "wallet/account-admission.ts", "wallet/account-selection-contract.ts", "wallet/bound-account-contract.ts",
   "wallet/disconnect-target-reader.ts", "wallet/local-revision.ts", "wallet/operation-error.ts", "wallet/authority-recovery.ts",
-  "interfaces/stock-token-price-presentation.ts",
-  "stock-token-prices/contracts.ts",
-  "stock-token-prices/capability-evidence.ts",
-  "stock-token-prices/result.ts",
-  "stock-token-prices/source-contract.ts",
-  "stock-token-prices/numeric.ts",
+  "interfaces/market-price-presentation.ts",
+  "market-prices/contracts.ts",
+  "market-prices/capability-evidence.ts",
+  "market-prices/result.ts",
+  "market-prices/source-contract.ts",
+  "market-prices/numeric.ts",
   "protocols/pool-price-contract.ts",
   "protocols/uniswap-v3/deployment.ts",
   "interfaces/signing-presentation.ts",
@@ -1634,7 +1634,7 @@ const externalIntegrationAuthorityRules: readonly ExternalIntegrationAuthorityRu
       symbol: "officialAssetMemberSetDigest",
       importers: new Set([
         robinhoodOfficialAssetAdapterModule,
-        resolve(sourceRoot, "stock-token-prices/contracts.ts"),
+        resolve(sourceRoot, "market-prices/contracts.ts"),
       ]),
       reexporters: new Set<string>(),
     },
@@ -1643,7 +1643,7 @@ const externalIntegrationAuthorityRules: readonly ExternalIntegrationAuthorityRu
       symbol: "officialAssetCandidateListDigest",
       importers: new Set([
         robinhoodOfficialAssetAdapterModule,
-        resolve(sourceRoot, "stock-token-prices/contracts.ts"),
+        resolve(sourceRoot, "market-prices/contracts.ts"),
       ]),
       reexporters: new Set<string>(),
     },
@@ -1754,7 +1754,7 @@ const externalIntegrationAuthorityRules: readonly ExternalIntegrationAuthorityRu
         resolve(sourceRoot, "review/preparation.ts"),
         resolve(sourceRoot, "account-assets/application.ts"),
         resolve(sourceRoot, "stock-token-trade-history/result-builder.ts"),
-        resolve(sourceRoot, "stock-token-prices/application.ts"),
+        resolve(sourceRoot, "market-prices/application.ts"),
       ]),
       reexporters: new Set<string>(),
     },
@@ -2041,7 +2041,7 @@ const registryServerEntryExports = Object.freeze([
 ] as const);
 
 const registryClientEntryExports = Object.freeze([
-  "productChainId", "productChainNumericId", "productChainIds", "ethereumMainnetId", "productDisplayName", "productIdentifier", "productUsdgAsset",
+  "productChainId", "productChainNumericId", "productChainIds", "ethereumMainnetId", "productDisplayName", "productIdentifier", "productUsdgAsset", "ethereumMarketAssets", "ethereumUsdc", "ethereumUsdcDecimals",
   "ValidatedInputEvidenceFragment", "createValidatedInputEvidenceFragment",
   "nativeAssetUnitDefinition", "nativeAssetUnitFor",
   "CommittedOfficialAssetSnapshot",
@@ -4094,7 +4094,7 @@ void import("./" + "default-stock-tokens.js");
       const name = relative(sourceRoot, file).split(sep).join("/");
       const parsed = await parseSource(file);
       const visit = (node: ts.Node): void => {
-        if (ts.isStringLiteralLike(node) && node.text === "market.stock_token_trade_history") {
+        if (ts.isStringLiteralLike(node) && node.text === "market.trade_history") {
           owners.add(name);
         }
         ts.forEachChild(node, visit);
@@ -4170,7 +4170,7 @@ void import("./" + "default-stock-tokens.js");
       "token-catalog/application-factory.ts", "account-assets/application-factory.ts",
       "stock-token-trade-history/application-factory.ts", "stock-token-trade-history/github-source.ts",
       "stock-token-trade-history/source.ts", "registry/official-assets.ts", "registry/stock-factory.ts",
-      "stock-token-prices/application.ts", "stock-token-prices/application-factory.ts", "stock-token-prices/dexscreener-source.ts",
+      "market-prices/application.ts", "market-prices/application-factory.ts", "market-prices/dexscreener-source.ts",
       "protocols/pool-price-reads.ts", "protocols/uniswap-v3/pool-price.ts", "protocols/uniswap-v4/pool-price.ts",
       "intelligence/sourcify.ts", "protocols/uniswap-v2/application.ts", "protocols/uniswap-v2/sdk.ts",
     ].map((file) => resolve(sourceRoot, file)));

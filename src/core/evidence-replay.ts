@@ -458,9 +458,10 @@ export const createEvidenceReplayDefinition = (input: {
   readonly warningCodes: readonly Warning["code"][];
 }): EvidenceReplayDefinition => {
   const capabilityId = capabilityIdSchema.parse(input.capabilityId);
+  // A definition with result sets can obtain all required conclusions from its selected set.
   const baseConclusions = parseBoundedArray(
     input.conclusions,
-    1,
+    input.conclusionSets === undefined ? 1 : 0,
     evidenceConclusionCountLimit,
     "Evidence replay conclusion declarations are invalid.",
   );

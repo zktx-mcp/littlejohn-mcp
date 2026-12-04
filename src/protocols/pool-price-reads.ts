@@ -24,6 +24,7 @@ export const createPoolPriceReadSession = (input: Readonly<{
     return pending;
   };
   return Object.freeze({
+    chainId: input.block.anchor.chainId,
     async requireCode(address: EvmAddress, expected?: ContractRuntimeCodeIdentity) {
       const observed = await readCode(address);
       if (observed === null || (expected !== undefined &&

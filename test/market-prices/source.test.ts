@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createCanonicalClock } from "../../src/core/index.js";
-import { createDexScreenerPoolCandidateSource } from "../../src/stock-token-prices/dexscreener-source.js";
-import { stockTokenPricesCapability } from "../../src/stock-token-prices/contracts.js";
+import { createDexScreenerPoolCandidateSource } from "../../src/market-prices/dexscreener-source.js";
+import { poolPricesCapability } from "../../src/market-prices/contracts.js";
 import { candidateRow, createPriceFixture, oversizedCandidateResponse, stock, v3Pool } from "./fixture.js";
 
 const clock = () => createCanonicalClock(() => "2026-09-16T08:00:01.000Z");
@@ -36,7 +36,7 @@ describe("replaceable pool candidate source", () => {
     const response = oversizedCandidateResponse(cancel);
     const fixture = createPriceFixture({ fetch: async () => response });
     try {
-      expect(await fixture.bindings.invoke(stockTokenPricesCapability, { symbol: "AAPL" }, { signal: new AbortController().signal }))
+      expect(await fixture.bindings.invoke(poolPricesCapability, { symbol: "AAPL" }, { signal: new AbortController().signal }))
         .toEqual({ ok: false, error: { code: "pool_candidate_response_too_large", category: "domain",
           message: "The pool candidate response exceeds the supported size.", retryable: false, issues: [] } });
       expect(cancel).toHaveBeenCalledTimes(1);
@@ -61,7 +61,7 @@ describe("replaceable pool candidate source", () => {
     }, { highWaterMark: 0 }), { status });
     const fixture = createPriceFixture({ fetch: async () => response });
     try {
-      expect(await fixture.bindings.invoke(stockTokenPricesCapability, { symbol: "AAPL" }, { signal: new AbortController().signal }))
+      expect(await fixture.bindings.invoke(poolPricesCapability, { symbol: "AAPL" }, { signal: new AbortController().signal }))
         .toMatchObject({ ok: false, error: { code } });
       expect(response.body!.locked).toBe(false);
       expect(fixture.calls).toHaveLength(0);
@@ -87,7 +87,7 @@ describe("replaceable pool candidate source", () => {
     } });
     const caller = new AbortController();
     try {
-      const pending = fixture.bindings.invoke(stockTokenPricesCapability, { symbol: "AAPL" }, { signal: caller.signal });
+      const pending = fixture.bindings.invoke(poolPricesCapability, { symbol: "AAPL" }, { signal: caller.signal });
       await started;
       if (stop === "deadline") await vi.advanceTimersByTimeAsync(10_000);
       else (stop === "caller" ? caller : fixture.owner).abort();

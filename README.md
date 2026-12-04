@@ -88,8 +88,11 @@ example, “Show the ETH balance of this address on Ethereum Mainnet.”
 For CLI reads, use `littlejohn-mcp read chain-status --chain eip155:1`.
 With `littlejohn-mcp wallet connect --chain eip155:1`, the balance lookup
 after connection uses Ethereum. The wallet decides which networks to grant.
-Requests without a chain use Robinhood Chain. Stock Token prices, charts and
-exchange reviews currently use Robinhood Chain.
+Use `littlejohn-mcp market assets --chain eip155:1` to list the selected Ethereum
+market assets and `littlejohn-mcp market pool-prices ETH --chain eip155:1` to
+read the price. Retained Ethereum accounts initially show USDC and WETH along
+with native ETH and keep your saved token choices. Charts and exchange reviews
+currently use Robinhood Chain.
 
 ## Backend lifetime and maintenance
 
@@ -137,8 +140,13 @@ not resend an uncertain transaction or signing request.
 
 Little John uses Robinhood Chain unless you name a network. “What is the price
 of ether?” asks about ETH on Robinhood Chain. “On Ethereum Mainnet, show this
-transaction” selects Ethereum for that lookup. The current price and chart
-tools cover Robinhood Stock Tokens priced in USDG; they cannot quote native ETH.
+transaction” selects Ethereum for that lookup. To read native ETH prices, ask
+“On Ethereum Mainnet, show the ETH pool price in USDC.” The result identifies
+the Uniswap v4 pool and the observed block. Ethereum price reads require the
+[configured Ethereum RPC](#ethereum-mainnet).
+
+Pool prices use the pool’s quote currency (USDG on Robinhood, USDC for ETH on
+Ethereum). A spot price does not guarantee the price of a trade.
 
 In an App-capable MCP Host, ask for the desired asset read or transaction decision
 in ordinary language. Select the Stock Token, pool, sent or received quantity,

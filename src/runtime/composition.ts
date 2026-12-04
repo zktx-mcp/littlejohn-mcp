@@ -6,8 +6,8 @@ import {createPresentationPublicationKeyOwner, type PresentationPublicationKeyOw
 import { createRegistryOwnerApplication, type RegistryOwnerApplication } from "../registry/application-factory.js";
 import { mergeRuntimeSupportManifests } from "./support-manifest.js";
 import { createReviewApplication, type ReviewApplication } from "../review/application.js";
-import { createStockTokenPriceApplicationFactory, type StockTokenPriceOwnerApplication, type StockTokenPriceReadPort } from "../stock-token-prices/index.js";
-import { stockTokenPriceCapabilityIds, stockTokenPricesCapability, stockTokensCapability } from "../stock-token-prices/contracts.js";
+import { createMarketPriceApplicationFactory, type MarketPriceOwnerApplication, type MarketPriceReadPort } from "../market-prices/index.js";
+import { marketPriceCapabilityIds, poolPricesCapability, marketAssetsCapability } from "../market-prices/contracts.js";
 import type { ActiveWalletReadPort } from "../wallet/coordinator.js";
 import { createEvmAbiCodec } from "../chain/index.js";
 import { createSigningCodec } from "../chain/evm-standard.js";
@@ -37,7 +37,7 @@ import {
   stockTokenTradeHistoryCapabilityIds,
 } from "../stock-token-trade-history/contracts.js";
 import {
-  createProtocolOwnerApplication,
+  createProtocolOwnerApplication, createPoolPriceReadPort,
   readProtocolSupportExtension,
   type ProtocolOwnerApplication,
   type ProtocolSupportExtension,
@@ -126,7 +126,7 @@ import {
   createWalletSourceAuthority,
   type WalletSessionSource,
 } from "./source-identity.js";
-import { assertChainRuntimeSupportManifestExtension, assertAccountAssetRuntimeSupportManifestExtension, assertInterfaceRuntimeSupportManifestExtension, assertProtocolRuntimeSupportManifestExtension, assertStockTokenTradeHistoryRuntimeSupportManifestExtension, assertStockTokenPriceRuntimeSupportManifestExtension, assertTokenCatalogRuntimeSupportManifestExtension, assertWalletRuntimeSupportManifestExtension, createInitialRuntimeSupportManifest, extendProtocolRuntimeSupportManifest, readRuntimeSupportManifest, type RuntimeSupportManifest } from "./support-manifest.js";
+import { assertChainRuntimeSupportManifestExtension, assertAccountAssetRuntimeSupportManifestExtension, assertInterfaceRuntimeSupportManifestExtension, assertProtocolRuntimeSupportManifestExtension, assertStockTokenTradeHistoryRuntimeSupportManifestExtension, assertMarketPriceRuntimeSupportManifestExtension, assertTokenCatalogRuntimeSupportManifestExtension, assertWalletRuntimeSupportManifestExtension, createInitialRuntimeSupportManifest, extendProtocolRuntimeSupportManifest, readRuntimeSupportManifest, type RuntimeSupportManifest } from "./support-manifest.js";
 import type {
   ChainCapabilityAuthorityPort,
   ChainReadCapabilityPort,
@@ -143,6 +143,8 @@ import type {
 import type { WalletManagementPort } from "../wallet/contracts.js";
 import type { WalletRequestPort } from "../wallet/request-contract.js";
 import type { TransactionChainReadPort } from "../chain/transaction-reads.js";
+
+import {ethereumMainnetId} from "../registry/client.js";
 
 const walletConnectionCapabilityId = getCapabilityDefinitionSnapshot(walletConnectionCapability).capabilityId;
 const chainReadCapabilityIds = Object.freeze(chainReadCapabilities.map((definition) =>
@@ -177,6 +179,7 @@ export interface ProtocolOwnerHandoff {
   readonly supportExtension: ProtocolSupportExtension;
   readonly uniswapV2Quote: ProtocolOwnerApplication["uniswapV2Quote"];
   readonly uniswapV4Pools: ProtocolOwnerApplication["uniswapV4Pools"];
+  readonly ethereumPools?: ProtocolOwnerApplication["uniswapV4Pools"];
   readonly poolPrices: ProtocolOwnerApplication["poolPrices"];
 }
 
@@ -193,9 +196,9 @@ export interface StockTokenTradeHistoryOwnerHandoff {
   readonly supportManifest: RuntimeSupportManifest;
   readonly tradeHistory: StockTokenTradeHistoryReadCapabilityPort;
 }
-export interface StockTokenPriceOwnerHandoff {
+export interface MarketPriceOwnerHandoff {
   readonly supportManifest: RuntimeSupportManifest;
-  readonly prices: StockTokenPriceReadPort;
+  readonly prices: MarketPriceReadPort;
 }
 
 interface LocalRuntimeBaseOptions {
@@ -318,12 +321,12 @@ export type StockTokenTradeHistoryOwnerApplicationStage<ActiveWallet extends obj
   chain: ChainOwnerHandoff,
   registry: RegistryOwnerHandoff,
 ) => Promise<StockTokenTradeHistoryOwnerApplication> | StockTokenTradeHistoryOwnerApplication;
-export type StockTokenPriceOwnerApplicationStage = (
+export type MarketPriceOwnerApplicationStage = (
   context: ApplicationStageContext,
   chain: ChainOwnerHandoff,
   protocols: ProtocolOwnerHandoff,
   registry: RegistryOwnerHandoff,
-) => Promise<StockTokenPriceOwnerApplication> | StockTokenPriceOwnerApplication;
+) => Promise<MarketPriceOwnerApplication> | MarketPriceOwnerApplication;
 export type ReviewOwnerHandoff = Pick<ReviewApplication, "exchange" | "activity" | "signing" | "presentations" | "admitReviewDiscard">;
 export type ReviewOwnerApplication = ReviewApplication & HttpOwnerApplication;
 export type ReviewOwnerApplicationStage<ActiveWallet extends object> = (
@@ -344,7 +347,7 @@ export type InterfaceOwnerApplicationStage<
   tokenCatalog: TokenCatalogOwnerHandoff,
   accountAssets: AccountAssetOwnerHandoff,
   tradeHistory: StockTokenTradeHistoryOwnerHandoff,
-  prices: StockTokenPriceOwnerHandoff,
+  prices: MarketPriceOwnerHandoff,
   supportManifest: RuntimeSupportManifest,
   walletOperations: WalletOperations,
   exchange: ReviewOwnerHandoff,
@@ -360,7 +363,7 @@ export interface OwnerApplicationStages<ActiveWallet extends object, WalletOpera
   readonly tokenCatalog?: TokenCatalogOwnerApplicationStage<ActiveWallet>;
   readonly accountAssets?: AccountAssetOwnerApplicationStage<ActiveWallet>;
   readonly tradeHistory?: StockTokenTradeHistoryOwnerApplicationStage<ActiveWallet>;
-  readonly prices?: StockTokenPriceOwnerApplicationStage;
+  readonly prices?: MarketPriceOwnerApplicationStage;
   readonly review?: ReviewOwnerApplicationStage<ActiveWallet>;
   readonly interfaces?: InterfaceOwnerApplicationStage<ActiveWallet, WalletOperations>;
 }
@@ -396,7 +399,8 @@ const snapshotStockTokenTradeHistory = (
   input: StockTokenTradeHistoryReadCapabilityPort,
 ): StockTokenTradeHistoryReadCapabilityPort => {
   assertBindingProvenance(stockTokenTradeHistoryCapability, input.binding);
-  return Object.freeze({ binding: input.binding });
+  if (input.ethereum) assertBindingProvenance(stockTokenTradeHistoryCapability, input.ethereum);
+  return Object.freeze({binding: input.binding, ...(input.ethereum && {ethereum: input.ethereum})});
 };
 
 const snapshotTokenInspection = (
@@ -681,6 +685,7 @@ export const composeOwnerApplicationStages = async <ActiveWallet extends object,
                 uniswapV2Quote: protocolApplication.uniswapV2Quote,
                 uniswapV4Pools: protocolApplication.uniswapV4Pools,
                 poolPrices: protocolApplication.poolPrices,
+                ...(protocolApplication.ethereumPools && {ethereumPools: protocolApplication.ethereumPools}),
             });
             currentRoutes = protocolApplication.routes;
             supportParts.push(extendProtocolRuntimeSupportManifest(initialSupportManifest, readProtocolSupportExtension(protocolApplication.supportExtension)));
@@ -719,7 +724,7 @@ export const composeOwnerApplicationStages = async <ActiveWallet extends object,
             currentRoutes = historyApplication.routes;
             supportParts.push(historyApplication.supportManifest);
         }
-        let prices: StockTokenPriceOwnerHandoff | undefined;
+        let prices: MarketPriceOwnerHandoff | undefined;
         if (stages.prices !== undefined) {
             if (chainHandoff === undefined || protocolHandoff === undefined || registryHandoff === undefined)
                 throw new TypeError("Price dependencies are unavailable.");
@@ -727,13 +732,13 @@ export const composeOwnerApplicationStages = async <ActiveWallet extends object,
             const application = await runApplicationStage(dependentApplications, resources => stages.prices!({ routes: before, signal: context.signal, startupResources: resources,
                 supportBase: initialSupportManifest }, chainHandoff!, protocolHandoff!, registryHandoff!), application => {
                 assertRuntimeRouteRegistryDescendant(before, application.routes);
-                assertStockTokenPriceRuntimeSupportManifestExtension(initialSupportManifest, application.supportManifest);
-                assertCapabilityDirectSupport(application.supportManifest, stockTokenPriceCapabilityIds);
-                assertBindingProvenance(stockTokenPricesCapability, application.prices);
-                assertBindingProvenance(stockTokensCapability, application.tokens);
+                assertMarketPriceRuntimeSupportManifestExtension(initialSupportManifest, application.supportManifest);
+                assertCapabilityDirectSupport(application.supportManifest, marketPriceCapabilityIds);
+                assertBindingProvenance(poolPricesCapability, application.prices);
+                assertBindingProvenance(marketAssetsCapability, application.tokens);
                 return application;
             }, context.signal);
-            prices = Object.freeze({ supportManifest: application.supportManifest, prices: Object.freeze({ prices: application.prices, tokens: application.tokens }) });
+            prices = Object.freeze({ supportManifest: application.supportManifest, prices: Object.freeze({ prices: application.prices, tokens: application.tokens, ...(application.ethereum && {ethereum: application.ethereum}) }) });
             currentRoutes = application.routes;
             supportParts.push(application.supportManifest);
         }
@@ -941,6 +946,10 @@ export class LocalRuntime {
       const primary = createNetworkScope(configuration.rpc);
       const { invocationAuthority, chainPorts, nativeUnitAuthority, chainAuthorities } = primary;
       const additional = configuration.ethereumRpc ? [createNetworkScope(configuration.ethereumRpc)] : [];
+      const ethereumMarketScope = {
+        invocationAuthority: additional[0]?.invocationAuthority ?? createCapabilityInvocationAuthority(clock, ethereumMainnetId),
+        invocationPorts: additional[0]?.chainPorts ?? {observations: new ObservationAuthorityRegistry(clock, [])},
+      };
       const walletCapabilityAuthority: WalletCapabilityAuthorityPort = Object.freeze({
         clock,
         invocationAuthority,
@@ -983,6 +992,7 @@ export class LocalRuntime {
         chainStage === undefined
           ? undefined
           : ({ routes }, chain, registry) => createProtocolOwnerApplication({
+            ethereumScope: ethereumMarketScope,
             officialAssets: registry.officialAssets,
             officialAssetObservationAuthority: stockTokenTradeHistorySources.officialAsset,
             routes,
@@ -1028,10 +1038,14 @@ export class LocalRuntime {
       const stockTokenTradeHistoryStage: StockTokenTradeHistoryOwnerApplicationStage<ActiveWallet> | undefined =
         chainStage === undefined
           ? undefined
-          : ({ routes, startupResources }, chain, registry) =>
-            createStockTokenTradeHistoryApplicationFactory({
+          : ({ routes, startupResources }, chain, registry) => {
+            const network = chain.additionalNetworks?.get(ethereumMainnetId);
+            return createStockTokenTradeHistoryApplicationFactory({
               routes,
               supportManifest: initialSupportManifest,
+              ethereumNetwork: {...ethereumMarketScope, ...(network && additional[0] && {
+                reads: {currentBlockReads: network.currentBlockReads, protocolReads: network.protocolReads, nativeUnitAuthority: additional[0].nativeUnitAuthority},
+              })},
               chainInvocations: chain.invocations,
               currentBlockReads: chain.currentBlockReads,
               officialAssetReads: chain.officialAssetReads,
@@ -1044,9 +1058,15 @@ export class LocalRuntime {
               now: () => new Date(now()),
               startupResources,
             });
-      const priceStage: StockTokenPriceOwnerApplicationStage | undefined = chainStage === undefined ? undefined :
-        ({ routes, signal, startupResources }, chain, protocols, registry) =>
-          createStockTokenPriceApplicationFactory({
+          };
+      const priceStage: MarketPriceOwnerApplicationStage | undefined = chainStage === undefined ? undefined :
+        ({ routes, signal, startupResources }, chain, protocols, registry) => {
+          const network = chain.additionalNetworks?.get(ethereumMainnetId);
+          return createMarketPriceApplicationFactory({
+            ethereumNetwork: {...ethereumMarketScope, ...(network && {reads: {
+              currentBlockReads: network.currentBlockReads, protocolReads: network.protocolReads,
+              poolReads: createPoolPriceReadPort(network.protocolReads),
+            }})},
             routes, ownerSignal: signal, startupResources, supportManifest: initialSupportManifest, clock,
             chainInvocations: chain.invocations, currentBlockReads: chain.currentBlockReads,
             officialAssetReads: chain.officialAssetReads, protocolReads: chain.protocolReads,
@@ -1054,6 +1074,7 @@ export class LocalRuntime {
             officialAssetObservationAuthority: stockTokenTradeHistorySources.officialAsset,
             invocationAuthority, invocationPorts: chainPorts,
           });
+        };
       const reviewStage: ReviewOwnerApplicationStage<ActiveWallet> | undefined = chainStage === undefined ? undefined :
         ({ routes, startupResources }, wallet, chain, registry, walletRequests) => {
           if (!("capture" in wallet.activeWallet) || typeof wallet.activeWallet.capture !== "function" ||
@@ -1116,6 +1137,7 @@ export class LocalRuntime {
                 snapshots: database.presentationSnapshotStore(),
                 clock,
                 uniswapV4Pools: protocols.uniswapV4Pools,
+                ...(protocols.ethereumPools && {ethereumPools: protocols.ethereumPools}),
                 chainReads: chain.chainReads,
                 tokenInspection: chain.tokenInspection,
                 accountAssets: accountAssets.accountAssets,

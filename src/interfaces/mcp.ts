@@ -1,4 +1,4 @@
-import {immutableReadContractRegistry, immutableReadMcpBindings, immutableReadLocalIdentity, formatImmutableReadResult} from "./immutable-read-contracts.js";
+import {currentImmutableReadContract, immutableReadMcpBindings, immutableReadLocalIdentity, formatImmutableReadResult} from "./immutable-read-contracts.js";
 import type { PresentationSnapshotReadPort } from "../runtime/presentation-snapshot.js";
 import type { PresentationTurnContext } from "./mcp-app/publication-context.js";
 import {walletAccountBindings} from "./wallet-account-bindings.js";
@@ -14,7 +14,7 @@ import { signingBindings } from "./signing-bindings.js";
 import { signingReviewText } from "./signing-presentation.js";
 import { signingSignatureMetadataKey } from "./signing-result.js";
 import { admitSigningCompletion, createSigningCompletion, signingDirectDecisionSchema, signingResponseContext } from "../review/signing-contracts.js";
-import { uniswapV4PoolsInterface, uniswapV4PoolsLocalIdentity, stockTokenTradeHistoryInterface } from "./identities.js";
+import { marketAssetsInterface, poolPricesInterface, stockTokenTradeHistoryInterface } from "./identities.js";
 import { exchangeReviewSections, transactionSectionsText } from "./exchange-presentation.js";
 import { exchangeReviewSchema } from "../review/contracts.js";
 import { exchangeBindings, activityBindings } from "./exchange-bindings.js";
@@ -454,7 +454,7 @@ const capabilityInputProjections = new Map<string, unknown>(projectCapabilities(
 const immutableReadTool = (
   client: LocalOperationClient, binding: typeof immutableReadMcpBindings[number],
 ): McpToolDefinition => {
-  const entry = immutableReadContractRegistry.requireIdentity(binding.contractId, "1");
+  const entry = currentImmutableReadContract(binding.contractId);
   const canonicalBranch = rebaseSchema(binding.inlineSchema, "canonical");
   const referenceBranch = rebaseSchema(zodSchema(presentationSnapshotResourceSchema, "output"), "reference");
   const successSchema = {type: "object", $defs: {...canonicalBranch.definitions, ...referenceBranch.definitions},
@@ -977,7 +977,9 @@ export const createMcpServer = (
     instructions: [
       "Use Robinhood Chain unless the user explicitly names a network. An ether price question identifies ETH as the asset and uses that same network rule.",
       "Keep prices, charts, transaction lookups and wallet requests on the selected network. If the requested tool or market is unavailable there, report it without substituting another network or asset.",
-      "Ethereum Mainnet reads require a configured endpoint. Current price and chart tools cover Robinhood Stock Tokens priced in USDG. Native ETH prices and Ethereum Mainnet exchange reviews are unavailable.",
+      `${marketAssetsInterface.mcp.name}: ${marketAssetsInterface.mcp.description}`,
+      `${poolPricesInterface.mcp.name}: ${poolPricesInterface.mcp.description}`,
+      "Trade-history charts and exchange reviews are available on Robinhood Chain only. An Ethereum ETH/USDC history request reports that its archive is not connected.",
       "Inspect token contracts, including scoped official-asset membership and deployment identity when established by their evidence. This does not establish token safety. Confirmation-dependent account token selection and wallet connection management changes require a direct App or interactive CLI decision. Models cannot sign or authorize transactions. A direct App or interactive CLI decision is required before requesting a transaction in the external Wallet.",
     ].join(" "),
   });
@@ -1041,7 +1043,7 @@ export const createMcpServer = (
     resourceTemplates: app.connection().status === "ordinary" ? [] : [{
       uriTemplate: chartAppResourceTemplate(presentationService.resource),
       name: `${productDisplayName} chart`, title: `${productDisplayName} chart`,
-      description: "The packaged presentation for one exact saved Stock Token trade-history card.",
+      description: "The packaged presentation for one exact saved market trade-history card.",
       mimeType: "text/html;profile=mcp-app",
     }],
   }));

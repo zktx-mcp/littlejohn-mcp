@@ -3,7 +3,7 @@ import { requestReviewLimits } from "../review/request-limits.js";
 import {canonicalJsonStringify, captureCanonicalJson, createApplicationFailure, parseCapabilityInput, parseCapabilitySuccess} from "../core/index.js";
 import {evmAccountIdentitySchema} from "../evm/identities.js";
 import {parseEvmAddressInput} from "../evm/address-input.js";
-import {productChainId} from "../registry/client.js";
+import {ethereumMarketAssets, productUsdgAsset, productChainId} from "../registry/client.js";
 import { exchangeApplicationContracts } from "../review/application-contracts.js";
 import { exchangeCommandSchema, type ExchangeCommand } from "../review/exchange.js";
 import type { ExchangeReview, ReadyExchangeReview } from "../review/contracts.js";
@@ -12,7 +12,8 @@ import { receiptActivityErrorRegistry } from "../receipt-activity/errors.js";
 import { receiptActivityInterfaceErrorMappings } from "../receipt-activity/error-mappings.js";
 import { exchangeErrorRegistry } from "../review/errors.js";
 import { exchangeInterfaceErrorMappings } from "../review/error-mappings.js";
-import { uniswapV4PoolsCapability, uniswapV4PoolsEvidence } from "../protocols/uniswap-v4/pools.js";
+import {uniswapV4CurrencyAddress} from "../protocols/uniswap-v4/identity.js";
+import { uniswapV4PoolsCapability, uniswapV4PoolsInputSchema, uniswapV4PoolsEvidence } from "../protocols/uniswap-v4/pools.js";
 import { uniswapV4PoolsInterface, uniswapV4PoolsLocalIdentity } from "./identities.js";
 import { exchangeBindings, activityBindings } from "./exchange-bindings.js";
 import { dispatchCanonical, type RuntimeDispatchPort } from "./http-client.js";
@@ -21,11 +22,18 @@ import { readCliDecision, type CliDecisionPort } from "./cli-operation.js";
 import { deliveryUnknownCliExitCode } from "./delivery-exit.js";
 import { exchangeReviewSections, transactionLookupSections, transactionListSections, transactionSectionsText, walletOutcomeText } from "./exchange-presentation.js";
 
+const poolCurrencyText = (chainId: string, currency: string): string => {
+  const registered = ethereumMarketAssets.find(({asset}) => asset.chainId === chainId && uniswapV4CurrencyAddress(asset) === currency);
+  if (registered) return registered.asset.kind === "native" ? `${registered.symbol} (native)` : registered.symbol;
+  if (productUsdgAsset.chainId === chainId && productUsdgAsset.address === currency) return "USDG";
+  return currency;
+};
+
 export type ExchangeCliCommand =
   | { kind: "start"; input: ExchangeCommand; json: false }
   | { kind: "get_review"; operationId: string; json: boolean }
   | { kind: "cancel_review"; operationId: string; json: boolean }
-  | { kind: "pools"; stockTokenAddress: string; json: boolean }
+  | { kind: "pools"; input: ReturnType<typeof uniswapV4PoolsInputSchema.parse>; json: boolean }
   | { kind: "get" | "inspect"; input: ReturnType<typeof receiptApplicationContracts.get.parseInput>; json: boolean }
   | { kind: "list"; input: ReturnType<typeof receiptApplicationContracts.list.parseInput>; json: boolean };
 const invalid = (): never => { throw new TypeError("Exchange command input is invalid."); };
@@ -39,7 +47,7 @@ export const parseExchangeCliCommand = (args: readonly string[]): ExchangeCliCom
     if (value === "--json") { if (json) invalid(); json = true; }
     else if (value.startsWith("--")) {
       if (flags.has(value)) invalid();
-      if (value === "--active") flags.set(value, "true");
+      if (value === "--active" || value === "--native") flags.set(value, "true");
       else { const next = tokens[++i]; if (next === undefined || next.startsWith("--")) invalid(); flags.set(value, next ?? invalid()); }
     } else positionals.push(value);
   }
@@ -47,7 +55,11 @@ export const parseExchangeCliCommand = (args: readonly string[]): ExchangeCliCom
   let result: ExchangeCliCommand;
   if (domain === "uniswap-v4" && command === "list-pools") {
     const address = positionals.shift();
-    result = { kind: "pools", stockTokenAddress: parseEvmAddressInput(address), json };
+    const native = take("--native"), chainId = take("--chain");
+    if ((address === undefined) === (native === undefined)) return invalid();
+    result = {kind: "pools", json, input: parseCapabilityInput(uniswapV4PoolsCapability, {
+      ...(chainId && {chainId}), ...(native ? {native: true} : {tokenAddress: parseEvmAddressInput(address)}),
+    })};
   } else if (domain === "exchange" && (command === "get-review" || command === "cancel-review")) {
     const input = exchangeApplicationContracts.get.parseInput({ operationId: positionals.shift() });
     result = { kind: command === "get-review" ? "get_review" : "cancel_review", ...input, json };
@@ -141,12 +153,23 @@ export const runExchangeCliCommand = async (runtime: RuntimeDispatchPort, client
     return 0;
   }
   if (command.kind === "pools") {
-    const input = parseCapabilityInput(uniswapV4PoolsCapability, { stockTokenAddress: command.stockTokenAddress });
+    const input = command.input;
     const result = await client.invoke(uniswapV4PoolsLocalIdentity, input, output.interruptSignal);
     if ("status" in result) return deliveryUnknownCliExitCode;
     if (!result.ok) return showFailure(result.failure);
     const value = parseCapabilitySuccess(uniswapV4PoolsCapability, input, result.value);
-    print(value, ["Pool candidates (current liquidity and execution not established)", ...value.data.candidates.map((pool) => `${pool.poolId}: fee ${pool.poolKey.fee} millionths; token ${pool.stockTokenAddress}`), ...uniswapV4PoolsEvidence.staticScopeExclusions.map((item) => item.message)].join("\n"));
+    const {data} = value;
+    print(value, [
+      `Pool candidates on ${data.chainId} (current liquidity and execution not established)`,
+      ...("deploymentSource" in data ? [`Deployment source: ${data.deploymentSource}`] : []),
+      ...data.candidates.map(({poolId, poolKey}) => {
+        const currency0 = poolCurrencyText(data.chainId, poolKey.currency0);
+        const currency1 = poolCurrencyText(data.chainId, poolKey.currency1);
+        return `${poolId}: ${currency0} / ${currency1}, fee ${poolKey.fee} millionths`;
+      }),
+      ...("snapshot" in data ? ["The official Robinhood listing supplies membership status. StockFactory deployment identity requires separate verification."] : []),
+      ...uniswapV4PoolsEvidence.staticScopeExclusions.map(item => item.message),
+    ].join("\n"));
     return 0;
   }
   if (command.kind === "inspect") {

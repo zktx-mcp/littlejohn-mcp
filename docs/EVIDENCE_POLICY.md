@@ -112,8 +112,9 @@ An evidence definition owns every possible conclusion for its capability. Its
 base exact conclusions apply to every invocation, and its declared dynamic
 families have only the exact members admitted by that invocation's validated
 input scope. When a canonical result has closed forms with different evidence
-meaning, the definition additionally owns disjoint exact conclusion sets and
-the admitted result selects exactly one. A fact producer supplies observations;
+meaning, the definition owns disjoint nonempty exact conclusion sets and the
+admitted result selects exactly one. These alternatives may supply the entire
+set of required conclusions when there is no common conclusion. A fact producer supplies observations;
 it does not choose, repeat, or broaden the required conclusion set.
 
 An input-derived replay layout declares every observation target that the
@@ -231,9 +232,26 @@ proved absence from the complete current API observation. When the API
 observation is unavailable or stale, or the required per-asset verification
 fails, classification remains unknown.
 
-## Stock Token Prices And Catalog
+## Market Prices And Catalogs
 
-The official-token catalog reports the current Registry membership observation;
+Ethereum market listing reports the product-selected base and quote currencies and
+the official deployment reference. Its local selection has no remote observation
+time. Validated input establishes only the requested scope. An Ethereum price
+requires the selected network's pinned RPC state for the admitted deployment,
+full pool identity and currency units. A missing registered market describes
+product coverage. The packaged Ethereum V4 candidate list cites the same pinned
+deployment reference, including for an empty selection. The price result keeps a
+reverted USDC unit read distinct from a conflicting observed unit. The expected
+decimals come from Registry and only the observed decimals are attributed to the
+RPC at the result block. Reopening a result retains its original source and block.
+
+The two listing contracts select their evidence conclusions by admitted result form.
+For a Robinhood official snapshot, `market.assets` reports `official_asset_catalog_observed`
+and `uniswap_v4.list_pools` reports `pool_candidates_observed` from that membership
+observation, including when it yields no candidates. A static listing reports
+only `market_request_scoped` from validated input.
+
+The Robinhood official-token catalog reports the current Registry membership observation;
 its members do not by themselves establish a USDG pool or an on-chain price.
 A price request resolves one exact active official member and verifies that UID/address
 through StockFactory at the result's pinned block before producing a price.
@@ -260,7 +278,28 @@ other verified row values remain explicit. An unsupported hint is supported by
 the candidate observation and is not fabricated as a chain read. A whole-request
 abort, capacity, storage or local implementation failure is not external evidence.
 
-## Stock Token Trade History
+## Market Trade History
+
+The history capability binds the selected chain and market before reading a source.
+A registered market without a connected history source reports `history_source_not_configured`.
+An unregistered market reports `no_registered_market`. These local results establish
+the request scope from validated input. They carry no RPC or archive observation.
+For a connected Ethereum history reader, the chain definition supplies native
+units. The selected USDC contract supplies its observed decimals at the request
+block. The registry owns the expected units, asset identities and PoolKey.
+The dataset supplies the selected root, finalized header, PoolManager, pool
+identities, resolution members and stored candles. The application derives
+position coverage and trade absence from the admitted members and ranges.
+
+Little John MCP records `archive.observedAt` on its invocation UTC clock when it
+receives that publication for the selected chain and pool. The observation
+binds the root digest and its finalized header. An Ethereum execution payload
+uses its [consensus slot time](https://ethereum.github.io/consensus-specs/specs/bellatrix/beacon-chain/#process_execution_payload).
+The reported finalized header time must be at or before receipt. Core evaluates
+the result at or after receipt. A contradiction prevents admission; the check
+alone cannot verify finality or identify which clock or source was wrong.
+Reopening a saved result preserves its original times. Robinhood retains its
+local archive read time. Its UTC collection cutoff can exceed that read time.
 
 A Stock Token trade-history result first consumes the registry owner's complete
 current official-asset observation. Symbol is only a selector. The selected
@@ -299,15 +338,21 @@ owning resolution member was admitted. A complete position may carry its
 unchanged stored candle or be empty; only the empty complete form establishes
 qualifying-Swap absence and both forms retain the Pool ID.
 
-A request-cut position is always `partial`. It may carry an unchanged stored
+A position with represented coverage overlap is `partial` when the request
+cuts the natural interval. It may carry an unchanged stored
 candle only when the complete natural candle and its source positions belong to
 one admitted Pool segment and precede the canonical block. That candle may
 include activity outside the represented request bounds and retains its Pool ID.
 An empty partial position has no Pool ID and does not establish trade absence.
+The common result retains the exact internal UTC gaps between the first and last
+covered times when its source declares disjoint verified ranges. A declared gap
+is partial coverage of the request. Evidence for a complete position on either
+side never establishes activity or absence inside the gap. The Robinhood source
+continues to reject a discontinuity in its declared continuous range.
 A position with no represented coverage overlap is `unavailable`, has no candle
 or Pool ID, and establishes no absence. A natural interval crossing Pools is
-partial and empty; Little John MCP never joins its Pools. The price, Stock Token
-volume, USDG volume, trade count, observed bounds and source positions remain
+partial and empty; Little John MCP never joins its Pools. The price, raw base and quote
+volumes, trade count, observed bounds and source positions remain
 the unchanged fields of one admitted stored-resolution candle. Little John MCP does
 not reconstruct them from `1m` data or chart output.
 
@@ -347,7 +392,7 @@ unchanged candles are its capability evidence. Every
 interface and immutable replay consumes those same fields and does not create
 another evidence or market-data read.
 
-The capability evidence has exactly four ordered stages: official-asset Web
+The Robinhood result evidence has exactly four ordered stages: official-asset Web
 API, StockFactory, token decimals and trade-history archive. The official stage
 is always completed for a successful canonical data result. A downstream stage
 that was not reached retains its declared observation slot as allowed but not

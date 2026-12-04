@@ -48,7 +48,7 @@ export const createExchangeFixture = (kind: "swap" | "erc20_approval" | "permit2
     members: [member], revision: officialAssetSnapshotRevisionSchema.parse(Buffer.alloc(16, 1).toString("base64url")), updatedAt: parseUtcTimestamp(now),
   });
   const rpc = createObservationAuthority({ clock, sourceClass: "chain_rpc", owner: "Test RPC", reference: sourceReferenceSchema.parse({ kind: "public", sourceId: "rpc", uri: "https://rpc.example/" }) });
-  const api = createObservationAuthority({ clock, sourceClass: "web_api", owner: "Robinhood", reference: sourceReferenceSchema.parse({ kind: "public", sourceId: "official-assets", uri: officialAssetSourceDefinition.sourceUri }) });
+  const api = createObservationAuthority({ clock, sourceClass: "web_api", owner: "Robinhood", reference: sourceReferenceSchema.parse({ kind: "public", sourceId: officialAssetSourceDefinition.sourceId, uri: officialAssetSourceDefinition.sourceUri }) });
   const wallet = createObservationAuthority({ clock, sourceClass: "wallet_session", owner: "WalletConnect session", reference: sourceReferenceSchema.parse({ kind: "wallet_session", sourceId: `wallet-session:${"A".repeat(43)}`, topicDigest: "A".repeat(43) }) });
   const source = createObservationAuthorityIssuer({ clock, sourceClass: "contract_verification_service", owner: "Sourcify", referenceKind: "public", sourceId: "sourcify-v2" });
   const nativeUnitAuthority = createObservationAuthority({ clock, sourceClass: "official_document", owner: "Native asset definition",

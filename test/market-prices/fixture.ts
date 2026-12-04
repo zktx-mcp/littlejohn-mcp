@@ -11,9 +11,9 @@ import {
 } from "../../src/registry/official-asset-contract.js";
 import { createStockTokenTradeHistoryObservationAuthorities } from "../../src/stock-token-trade-history/application-factory.js";
 import { createProtocolOwnerApplication } from "../../src/protocols/runtime.js";
-import { createDexScreenerPoolCandidateSource } from "../../src/stock-token-prices/dexscreener-source.js";
-import { createStockTokenPriceApplication } from "../../src/stock-token-prices/application.js";
-import { stockTokenPricesCapability, stockTokensCapability } from "../../src/stock-token-prices/contracts.js";
+import { createDexScreenerPoolCandidateSource } from "../../src/market-prices/dexscreener-source.js";
+import { createMarketPriceApplication } from "../../src/market-prices/application.js";
+import { poolPricesCapability, marketAssetsCapability } from "../../src/market-prices/contracts.js";
 import type { RuntimeRouteRegistry } from "../../src/runtime/http-routing.js";
 
 const { encodeAbiParameters, toFunctionSelector } = createRequire(import.meta.url)("viem") as {
@@ -69,6 +69,7 @@ const oneAddress = (value: string) => abiBytes(["address"], [value]);
 const noCall = async (): Promise<never> => { throw new Error("Unexpected fixture dependency call."); };
 
 export const createPriceFixture = (options: Readonly<{
+  now?: () => string;
   rows?: unknown[];
   members?: OfficialAssetSourceMember[];
   fetch?: typeof fetch;
@@ -76,7 +77,7 @@ export const createPriceFixture = (options: Readonly<{
   badCode?: boolean;
   dynamic?: boolean;
 }> = {}) => {
-  const clock = createCanonicalClock(() => "2026-09-16T08:00:01.000Z");
+  const clock = createCanonicalClock(options.now ?? (() => "2026-09-16T08:00:01.000Z"));
   const owner = new AbortController();
   const chain = createChainInvocationLifecycle(owner.signal);
   const officialSources = createStockTokenTradeHistoryObservationAuthorities(clock);
@@ -143,13 +144,13 @@ export const createPriceFixture = (options: Readonly<{
     proxyAddress: stockFactoryAdmissionManifest.proxyAddress, proxyCodeHash: stockFactoryAdmissionManifest.proxyCodeHash,
     implementationAddress: stockFactoryAdmissionManifest.implementationAddress, implementationCodeHash: stockFactoryAdmissionManifest.implementationCodeHash,
     tokenCodeHash: `0x${"3".repeat(64)}` });
-  const dependencies: Parameters<typeof createStockTokenPriceApplication>[0] = { admission: { isOpen: true }, ownerSignal: owner.signal,
+  const dependencies: Parameters<typeof createMarketPriceApplication>[0] = { admission: { isOpen: true }, ownerSignal: owner.signal,
     chainInvocations: chain, currentBlockReads: { resolveCurrentBlock: async () => ({ anchor: block }) },
     officialAssetReads: { verifyAtBlock: async () => ({ status: "verified", member, verification }), verifyManyAtBlock: noCall },
     protocolReads: reads, poolReads: protocols.poolPrices, officialAssets, source,
     officialAssetObservationAuthority: officialSources.officialAsset, invocationAuthority, invocationPorts: ports };
-  const application = createStockTokenPriceApplication(dependencies);
-  const bindings = new CapabilityBindingRegistry(new CapabilityRegistry([stockTokenPricesCapability, stockTokensCapability]), [application.prices, application.tokens]);
+  const application = createMarketPriceApplication(dependencies);
+  const bindings = new CapabilityBindingRegistry(new CapabilityRegistry([poolPricesCapability, marketAssetsCapability]), [application.prices, application.tokens]);
   return { application, dependencies, bindings, owner, calls, codeReads, fetcher, source, snapshot, ports, clock, officialAuthority: officialSources.officialAsset,
     async close() { await application.close(); await source.close(); await chain.close(); } };
 };

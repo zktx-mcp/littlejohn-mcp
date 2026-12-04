@@ -4,11 +4,13 @@ import {
   type InvocationBoundaryPorts,
   type ObservationWriter,
 } from "../core/index.js";
+import {ethereumMainnetId, ethereumUsdc, ethereumUsdcDecimals, productChainId} from "../registry/client.js";
+import {HistorySourceDataError} from "./source-semantics.js";
 import { normalizePinnedEvmReadFailure } from "../chain/index.js";
 import type { StockFactoryVerificationResult } from "../registry/index.js";
 import { CapabilityReadExecutionOwner } from "../runtime/read-execution.js";
 import {
-  projectStockTokenTradeHistoryEvidenceStages,
+  projectStockTokenTradeHistoryEvidenceStages, historyQuoteUnitClaim, historyNativeUnitClaim, historyArchiveClaim,
 } from "./capability-evidence.js";
 import {
   stockTokenTradeHistoryCapability,
@@ -19,16 +21,17 @@ import {
 import type { StockTokenTradeHistoryInput } from "./period-contract.js";
 import type {
   StockTokenTradeHistoryApplicationDependencies,
-  StockTokenTradeHistoryApplicationPort,
+  StockTokenTradeHistoryApplicationPort, MarketHistoryArchive,
 } from "./ports.js";
 import {
-  createStockTokenTradeHistoryArchiveResult,
+  createStockTokenTradeHistoryArchiveResult, createEthereumHistoryResult,
   createStockTokenTradeHistoryDecimalsUnavailable,
   createStockTokenTradeHistoryStockFactoryUnavailable,
   resolveStockTokenTradeHistoryOfficialAsset,
 } from "./result-builder.js";
 import {
-  stockTokenTradeHistoryRequestAtBlock,
+  stockTokenTradeHistoryRequestAtBlock, ethereumHistoryMarket, selectedHistoryMarketSchema, assertStockTokenTradeHistoryIntrinsicData,
+  type EthereumHistoryRead, type LocalHistorySelection, type RobinhoodHistoryData,
   type StockTokenTradeHistoryData,
 } from "./result.js";
 import {
@@ -45,7 +48,7 @@ const failure = (code: StockTokenTradeHistoryFailureCode) => Object.freeze({
 
 
 const recordEvidence = (
-  data: StockTokenTradeHistoryData,
+  data: RobinhoodHistoryData,
   observations: ObservationWriter,
   dependencies: StockTokenTradeHistoryApplicationDependencies,
 ): void => {
@@ -94,8 +97,57 @@ const executeRead = async (
   context: HandlerInvocationContext<InvocationBoundaryPorts>,
   observations: ObservationWriter,
   dependencies: StockTokenTradeHistoryApplicationDependencies,
+  ethereumArchives: ReadonlyMap<string, MarketHistoryArchive>,
 ) => {
   try {
+    const chainId = request.chainId ?? productChainId;
+    if (context.chainScope !== chainId) return failure("invalid_input");
+    const symbol = "symbol" in request ? request.symbol : "tokenAddress" in request ? request.tokenAddress : "ETH";
+    const native = "native" in request || ("symbol" in request && request.symbol === "ETH");
+    if (chainId === ethereumMainnetId || native) {
+      if (chainId !== ethereumMainnetId || !native) {
+        const data: LocalHistorySelection = {chainId, symbol, period: request.period, status: "unavailable", reason: "no_registered_market"};
+        return {status: "success" as const, data};
+      }
+      const scope = dependencies.ethereumNetwork;
+      const reader = ethereumArchives.get(ethereumHistoryMarket.poolId);
+      if (!reader) {
+        return {status: "success" as const, data: {chainId, symbol: "ETH", period: request.period,
+          status: "unavailable", reason: "history_source_not_configured", market: ethereumHistoryMarket} as const};
+      }
+      if (!scope?.reads) return failure("chain_response_unavailable");
+      const reads = scope.reads;
+      const data = await dependencies.chainInvocations.run(context.signal, async chainContext => {
+        const block = await reads.currentBlockReads.resolveCurrentBlock(chainContext);
+        const unit = await reads.protocolReads.readTokenDecimals(chainContext, block, ethereumUsdc.address);
+        if (unit.status !== "observed") return failure("source_unavailable");
+        if (BigInt(unit.value) !== BigInt(ethereumUsdcDecimals)) return failure("source_inconsistent");
+        const bounds = stockTokenTradeHistoryRequestAtBlock(request, block.anchor);
+        const publication = await reader.read({block, requestedStart: bounds.requestedStart,
+          requestedEnd: bounds.requestedEnd, resolution: bounds.resolution.label}, chainContext.signal);
+        const observedAt = context.clock.now();
+        let result: EthereumHistoryRead;
+        try {
+          result = createEthereumHistoryResult(request, block.anchor, ethereumUsdcDecimals, publication, observedAt);
+        } catch (error) {
+          if (error instanceof HistorySourceDataError) return failure("source_inconsistent");
+          throw error;
+        }
+        assertStockTokenTradeHistoryIntrinsicData(result);
+        return result;
+      });
+      if (data.status === "failure") return data;
+      const nativeSlot = observations.bind(stockTokenTradeHistoryEvidence.nativeTarget);
+      observations.record(nativeSlot.slot, {source: reads.nativeUnitAuthority,
+        claims: [{role: nativeSlot.roles.value, value: historyNativeUnitClaim(data)}]});
+      const units = observations.bind(stockTokenTradeHistoryEvidence.unitTarget);
+      observations.record(units.slot, {source: reads.protocolReads.observationAuthority,
+        claims: [{role: units.roles.value, value: historyQuoteUnitClaim(data), chainAnchor: data.block}]});
+      const archive = observations.bind(stockTokenTradeHistoryEvidence.archiveTarget);
+      observations.record(archive.slot, {source: reader.observationAuthority,
+        claims: [{role: archive.roles.value, value: historyArchiveClaim(data)}]});
+      return {status: "success" as const, data};
+    }
     const official = await dependencies.officialAssets.synchronize(context.signal);
     if (official.status === "unavailable") return failure(official.reason);
     const selected = resolveStockTokenTradeHistoryOfficialAsset(request, official.snapshot);
@@ -152,6 +204,7 @@ const executeRead = async (
         });
       });
     }
+    if ("chainId" in data) throw new TypeError("Unexpected market scope.");
     recordEvidence(data, observations, dependencies);
     return Object.freeze({ status: "success" as const, data });
   } catch (error) {
@@ -166,15 +219,21 @@ const executeRead = async (
 export const createStockTokenTradeHistoryApplication = (
   dependencies: StockTokenTradeHistoryApplicationDependencies,
 ): StockTokenTradeHistoryApplicationPort => {
+  const ethereumArchives = new Map<string, MarketHistoryArchive>();
+  for (const reader of dependencies.ethereumNetwork?.archives ?? []) {
+    const {poolId} = selectedHistoryMarketSchema.parse(reader.market);
+    if (ethereumArchives.has(poolId)) throw new TypeError("Duplicate archive for the same history market.");
+    ethereumArchives.set(poolId, reader);
+  }
   const owner = new CapabilityReadExecutionOwner(dependencies.admission, stockTokenTradeHistoryErrorRegistry);
-  const binding = bindCapability({
+  const bindNetwork = (scope: Pick<StockTokenTradeHistoryApplicationDependencies, "invocationAuthority" | "invocationPorts">) => bindCapability({
     definition: stockTokenTradeHistoryCapability,
     errorRegistry: stockTokenTradeHistoryErrorRegistry,
-    invocationAuthority: dependencies.invocationAuthority,
+    invocationAuthority: scope.invocationAuthority,
     executionOwner: owner,
-    createInvocationPorts: () => dependencies.invocationPorts,
+    createInvocationPorts: () => scope.invocationPorts,
     handler: (request, context, observations) =>
-      executeRead(request, context, observations, dependencies),
+      executeRead(request, context, observations, dependencies, ethereumArchives),
   });
-  return Object.freeze({ binding, close: () => owner.close() });
+  return Object.freeze({binding: bindNetwork(dependencies), ...(dependencies.ethereumNetwork && {ethereum: bindNetwork(dependencies.ethereumNetwork)}), close: () => owner.close() });
 };

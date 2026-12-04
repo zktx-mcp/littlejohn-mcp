@@ -324,7 +324,7 @@ describe("card native controls", () => {
     let returned: Awaited<ReturnType<typeof connectCardMcp>> | undefined;
     try {
       const creating = CallToolResultSchema.parse(await initial.client.callTool({ name: "presentation_start_read", arguments: {
-        capabilityId: "market.stock_token_trade_history", input: { symbol: "AAPL", period: { count: 1, unit: "day" } },
+        capabilityId: "market.trade_history", input: { symbol: "AAPL", period: { count: 1, unit: "day" } },
       } }));
       const reference = cardReferenceSchema.parse(creating._meta?.[presentationCardMetadataKey]);
       if (reference.kind !== "card") throw new Error("Saved read card required.");

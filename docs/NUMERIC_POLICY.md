@@ -773,10 +773,12 @@ ERC-20 decimals retain their independent deployed-contract source.
 - Wallet net flow is not market volume, P&L, or cost basis.
 - A quote is not a candle, fill, guaranteed price, or execution result.
 
-### Stock Token Pool Prices
+### Market Pool Prices
 
-One price is an exact positive reduced fraction of USDG token units per Stock
-Token. V2 uses observed reserves in their admitted token order. V3/V4 use the
+One pool price is an exact positive reduced fraction of quote-token units per
+base unit. Robinhood Stock Token markets use USDG. Ethereum's native ETH/USDC
+market uses USDC per ETH. Native units come from the chain definition and an
+ERC-20 uses its decimals at the price block. V2 uses observed reserves in their admitted token order. V3/V4 use the
 observed `sqrtPriceX96` squared over `2^192`. Direction and both token decimal
 scales are applied once. Zero operands and uninitialized state produce no price.
 No multiplier, USD peg or dry-run amount participates in this calculation.
@@ -829,7 +831,7 @@ MCP delivery and SQLite limits remain independent and never truncate candidates.
   `number`. This display value is not written back into the canonical quote.
 - SDK comparison never supplies, rounds, or replaces a canonical quote value.
 
-### Stock Token Trade History Values
+### Market Trade History Values
 
 - A trade-history period is `1..365` days, `1..52` weeks, `1..12` UTC calendar
   months, or one UTC calendar year. Days and weeks are exact durations. Months
@@ -838,11 +840,26 @@ MCP delivery and SQLite limits remain independent and never truncate candidates.
   a larger success as `result_too_large` before any interface. This is the
   current initial product admission, not the physical maximum of an interface
   serializer, a provider limit, a profile, or a version.
-- A Stock Token/USDG stored candle contains exact positive reduced rational
-  open, high, low, and close values, raw Stock Token and USDG volumes, trade
+- A market history candle contains exact positive reduced rational
+  open, high, low, and close values, raw base and quote volumes, trade
   count, and first and last contributing finalized `Swap` positions. Its price
-  is Stock Token units quoted in USDG. These values derive together from the
+  is quote-currency units per base unit, using the selected market’s denominations. These values derive together from the
   same admitted source set and are never reconstructed from chart output.
+- Positive raw volumes determine the exact base-volume-weighted mean. For a
+  changing price it lies strictly between low and high. Each extreme distinct
+  from both endpoints requires an additional execution beyond the first and
+  last. Two distinct execution prices and both totals uniquely determine both
+  raw amount pairs; each must be integral and representable by opposite-signed
+  int128 deltas. At a constant price the totals must split into the stated
+  count of admissible positive multiples of the reduced raw ratio. At three
+  or more trades with varying prices, each required execution reserves its
+  reduced raw pair and every other trade reserves at least one raw unit of
+  each currency. Both totals must cover these minima. These aggregate checks
+  establish necessary relationships only.
+- The observed bounds start at the first contributing UTC minute and end just
+  after the last. A single contributing minute spans exactly one minute.
+  Trades in one block share a minute; separate contributing minutes can have
+  empty minutes between them.
 - Every Unix-epoch-aligned interval intersecting the half-open request is
   represented. The finest stored non-`1m` resolution with at most `185` natural
   positions is selected. Stored values are never split, prorated, resampled,

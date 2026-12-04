@@ -426,6 +426,17 @@ describe("public evidence replay", () => {
     })).toThrow("owner");
   });
 
+  it("allows an empty base only when disjoint result alternatives supply the required conclusions", () => {
+    const definitions = {capabilityId: "test.listing_evidence", conclusions: [], warningCodes: []};
+    const official = createEvidenceConclusionSetDeclaration([createExactConclusionIdentityDeclaration("official_listing")]);
+    const scoped = createEvidenceConclusionSetDeclaration([createExactConclusionIdentityDeclaration("request_scoped")]);
+    expect(() => createEvmEvidenceReplayDefinition(definitions)).toThrow("conclusion declarations");
+    expect(() => createEvmEvidenceReplayDefinition({...definitions, conclusionSets: []})).toThrow("sets");
+    expect(() => createEvmEvidenceReplayDefinition({...definitions, conclusionSets: [official]})).toThrow("sets");
+    const definition = createEvmEvidenceReplayDefinition({...definitions, conclusionSets: [official, scoped]});
+    expect(readEvidenceReplayConclusionIds(definition)).toEqual(["official_listing", "request_scoped"]);
+  });
+
   it("rejects malformed result conclusion-set definitions", () => {
     expect(() => createEvidenceConclusionSetDeclaration([])).toThrow("set");
     const base = createExactConclusionIdentityDeclaration("set_base");

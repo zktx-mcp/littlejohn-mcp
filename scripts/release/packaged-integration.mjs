@@ -49,9 +49,9 @@ const expectedCapabilityIds = Object.freeze([
   "account.balance",
   "address.inspect",
   "chain.status",
-  "market.stock_token_prices",
-  "market.stock_token_trade_history",
-  "market.stock_tokens",
+  "market.assets",
+  "market.pool_prices",
+  "market.trade_history",
   "token.inspect",
   "transaction.inspect",
   "uniswap_v2.quote_exact_input",
@@ -59,9 +59,9 @@ const expectedCapabilityIds = Object.freeze([
   "wallet.connection",
 ]);
 const expectedSemanticReadToolNames = Object.freeze([
-  "market_get_stock_token_prices",
-  "market_get_stock_token_trade_history",
-  "market_list_stock_tokens",
+  "market_get_pool_prices",
+  "market_get_trade_history",
+  "market_list_assets",
   "read_get_account_balance",
   "read_get_chain_status",
   "read_inspect_address",
@@ -78,9 +78,9 @@ const expectedToolNames = Object.freeze([
   "signing_get_review", "signing_start_review",
   "activity_get_transaction", "activity_inspect_transaction", "activity_list_transactions", "exchange_get_review", "exchange_start_review",
   "account_list_assets",
-  "market_get_stock_token_prices",
-  "market_get_stock_token_trade_history",
-  "market_list_stock_tokens",
+  "market_get_pool_prices",
+  "market_get_trade_history",
+  "market_list_assets",
   "read_get_account_balance",
   "read_get_chain_status",
   "read_inspect_address",
@@ -117,9 +117,9 @@ const expectedExactPackagedToolSchemaBundleSha256 =
 // digests deliberately exclude annotations and cannot establish these hints.
 const expectedToolEffects = Object.freeze({
   account_list_assets: [false, true, false, true],
-  market_get_stock_token_prices: [false, true, false, true],
-  market_get_stock_token_trade_history: [false, true, false, true],
-  market_list_stock_tokens: [false, true, false, true],
+  market_get_pool_prices: [false, true, false, true],
+  market_get_trade_history: [false, true, false, true],
+  market_list_assets: [false, true, false, true],
   read_get_account_balance: [false, true, false, true],
   read_get_chain_status: [false, false, false, true],
   read_inspect_address: [false, true, false, true],
@@ -926,7 +926,7 @@ const canonicalSemanticToolContent = (toolResult, label, projectText) => {
   return structured;
 };
 
-const stockTokenTradeHistorySummary = (success) => {
+const stockTokenTradeHistorySummary = (success, span) => {
   const result = success?.data;
   if (result?.status !== "available") {
     throw new TypeError("Packaged Stock Token trade-history summary requires available data.");
@@ -936,7 +936,8 @@ const stockTokenTradeHistorySummary = (success) => {
     ? result.symbol
     : `${sourceName} · ${result.symbol}`;
   const lines = [
-    "Stock Token trade history",
+    "Market trade history",
+    "Network: Robinhood Chain",
     `Token: ${label}`,
     `Requested period: ${result.period.count} ${result.period.unit}${result.period.count === 1 ? "" : "s"}`,
     `This data was ${result.freshness === "current" ? "up to date" : "out of date"} when checked at ${success.meta.evaluatedAt}.`,
@@ -971,6 +972,14 @@ const stockTokenTradeHistorySummary = (success) => {
       `Trades observed: ${latest.observedStart} to ${latest.observedEnd}`,
     );
   }
+  // The weekly fixture supplies 24 hourly candles starting on August 23.
+  // The retained daily fixture supplies a single candle in its last 15-minute interval.
+  const first = span === "week" ? "2026-08-17T07:00:00.000Z" : "2026-08-23T07:00:00.000Z";
+  const firstTrade = span === "week" ? "2026-08-23T07:00:00.000Z" : "2026-08-24T06:45:00.000Z";
+  lines.push(
+    `${first} to ${firstTrade}: No qualifying trades occurred in this complete interval.`,
+    `${firstTrade} to 2026-08-24T07:00:00.000Z: Qualifying trades occurred in this complete interval.`,
+  );
   return lines.join("\n");
 };
 
@@ -1490,7 +1499,7 @@ const assertPackagedReadApp = async (client, prepared, fakeRpc) => {
 
   const readInput = { symbol: fakeRpc.stockTokenTradeHistory.symbol, period: { count: 7, unit: "day" } };
   const creatingResult = await client.callTool("presentation_start_read", {
-    capabilityId: "market.stock_token_trade_history", input: readInput,
+    capabilityId: "market.trade_history", input: readInput,
   });
   const savedReference = creatingResult?._meta?.["littlejohn/presentation-card"];
   const cardId = savedReference?.cardId;
@@ -1527,7 +1536,7 @@ const assertPackagedReadApp = async (client, prepared, fakeRpc) => {
     completed.state.record.outcome?.kind !== "snapshot" ||
     completed.state.record.snapshotId !== descriptor?.snapshotId ||
     snapshotResource?.kind !== "presentation_snapshot_resource" ||
-    descriptor?.contractId !== "market.stock_token_trade_history" || descriptor?.contractVersion !== "1" ||
+    descriptor?.contractId !== "market.trade_history" || descriptor?.contractVersion !== "1" ||
     independentCanonicalJson(snapshotResource.normalizedInput) !== independentCanonicalJson(readInput) ||
     descriptor.resultChunkCount !== 1
   ) throw new TypeError("Packaged chart publication did not link its complete canonical snapshot.");
@@ -1835,20 +1844,20 @@ const publicWalletConnection = (worker) => dispatch(worker, {
 });
 
 const packagedMarketCases = Object.freeze([
-  { toolName: "market_get_stock_token_prices", capabilityId: "market.stock_token_prices",
-    path: "/api/v1/internal/control/stock-token-price-queries", input: { symbol: "AAPL" },
-    cli: ["market", "stock-token-prices", "AAPL", "--json"],
-    sourceRoles: [["official", "web_api"], ["candidates", "web_api"], ["asset", "chain_rpc"], ["pools", "chain_rpc"]],
-    conclusionIds: ["official_asset_membership_observed", "pool_candidates_observed", "price_asset_inputs_verified", "pool_price_reads_complete"] },
-  { toolName: "market_get_stock_token_trade_history", capabilityId: "market.stock_token_trade_history",
-    path: "/api/v1/internal/control/stock-token-trade-history-queries",
+  { toolName: "market_get_pool_prices", capabilityId: "market.pool_prices",
+    path: "/api/v1/internal/control/pool-price-queries", input: { symbol: "AAPL" },
+    cli: ["market", "pool-prices", "AAPL", "--json"],
+    sourceRoles: [["market_request", "validated_input"], ["official", "web_api"], ["candidates", "web_api"], ["asset", "chain_rpc"], ["pools", "chain_rpc"]],
+    conclusionIds: ["market_request_scoped", "official_asset_membership_observed", "pool_candidates_observed", "price_asset_inputs_verified", "pool_price_reads_complete"] },
+  { toolName: "market_get_trade_history", capabilityId: "market.trade_history",
+    path: "/api/v1/internal/control/trade-history-queries",
     input: { symbol: "AAPL", period: { count: 7, unit: "day" } },
-    cli: ["market", "stock-token-trade-history", "AAPL", "--period", "7", "--unit", "day", "--json"],
+    cli: ["market", "trade-history", "AAPL", "--period", "7", "--unit", "day", "--json"],
     sourceRoles: [["official_asset_snapshot", "web_api"], ["stock_factory", "chain_rpc"], ["token_decimals", "chain_rpc"], ["trade_history_archive", "public_dataset"]],
     conclusionIds: ["official_asset_snapshot_current", "stock_factory_verified", "token_decimals_observed", "trade_history_archive_observed"] },
-  { toolName: "market_list_stock_tokens", capabilityId: "market.stock_tokens",
-    path: "/api/v1/internal/control/stock-tokens", input: {},
-    cli: ["market", "stock-tokens", "--json"], sourceRoles: [["official_catalog", "web_api"]],
+  { toolName: "market_list_assets", capabilityId: "market.assets",
+    path: "/api/v1/internal/control/market-assets", input: {},
+    cli: ["market", "assets", "--json"], sourceRoles: [["official_catalog", "web_api"]],
     conclusionIds: ["official_asset_catalog_observed"] },
 ]);
 
@@ -1874,7 +1883,7 @@ export const derivePackagedLargeHistorySourceArtifact = (source) => {
       retainedCandle?.open?.numerator !== "1" || retainedCandle?.close?.numerator !== "2" ||
       retainedCandle.high?.numerator !== "2" || retainedCandle.low?.numerator !== "1" ||
       [retainedCandle.open, retainedCandle.high, retainedCandle.low, retainedCandle.close].some((ratio) => ratio.denominator !== "1") ||
-      retainedCandle.baseVolumeRaw !== "2" || retainedCandle.quoteVolumeRaw !== "3" ||
+      retainedCandle.baseVolumeRaw !== "2000000000000" || retainedCandle.quoteVolumeRaw !== "3" ||
       retainedCandle.tradeCount !== "2" || retainedCandle.sourceCandleCount !== 1 || hourly.candles.length !== 0) {
     throw new TypeError("Retained History source does not match the independent synthetic input design.");
   }
@@ -1941,7 +1950,7 @@ export const derivePackagedLargeHistorySourceArtifact = (source) => {
   root.assets.sort((left, right) => compareCodePointSequences(left.sha256, right.sha256));
   const rootBytes = gzipSync(Buffer.from(independentCanonicalJson(root), "utf8"), { level: 9 });
   return {
-    source: "test/stock-token-trade-history/source-artifacts.json#artifacts.healthy",
+    source: "test/stock-token-trade-history/synthetic-source-artifacts.json#artifacts.healthy",
     limitation: "Synthetic hourly archive input for offline transport verification; it establishes no live chain activity or public source claim.",
     artifact: {
       baseAddress: original.baseAddress,
@@ -1978,7 +1987,7 @@ const assertPackagedMarketSuccessEnvelope = (success, specification, observedAt,
       }) || independentCanonicalJson(success.warnings) !== "[]" ||
       !Array.isArray(sourceRoles) || independentCanonicalJson(sourceRoles.sort((left, right) => compareCodePointSequences(left[0], right[0]))) !== independentCanonicalJson(expectedRoles) ||
       success.evidence.sources.some((source) => source.observedAt !== observedAt) ||
-      independentCanonicalJson(conclusions) !== independentCanonicalJson(conclusionIds.map((id) => [id, "established", "observed", observedAt])) ||
+      independentCanonicalJson(conclusions) !== independentCanonicalJson(conclusionIds.map((id) => [id, "established", id === "market_request_scoped" ? "validated_input" : "observed", observedAt])) ||
       independentCanonicalJson(success.evidence.coverage) !== independentCanonicalJson({
         status: "complete", established: conclusionIds, notApplicable: [], unavailable: [],
       })) {
@@ -1987,6 +1996,28 @@ const assertPackagedMarketSuccessEnvelope = (success, specification, observedAt,
   // This presence check complements the installed owning replay admission. It
   // does not recompute record digests or reconstruct random observation IDs.
   assertPackagedClaimsDigests(success, label);
+};
+
+// The installed Robinhood fixture supplies one global official catalog observation.
+const assertPackagedOfficialListingEvidence = (success, conclusionId, sourcePurpose, observedAt, label) => {
+  const sources = success?.evidence?.sources;
+  const conclusions = success?.evidence?.conclusions;
+  const source = sources?.[0];
+  const conclusion = conclusions?.[0];
+  if (sources?.length !== 1 || conclusions?.length !== 1 ||
+      source?.sourceClass !== "web_api" || source.owner !== "Robinhood" || source.purpose !== sourcePurpose ||
+      source.observedAt !== observedAt || source.reference?.kind !== "public" ||
+      source.reference.sourceId !== "robinhood-official-assets" || source.reference.uri !== "https://api.robinhood.com/rhj/assets" ||
+      typeof source.observationId !== "string" ||
+      conclusion?.id !== conclusionId || conclusion.status !== "established" || conclusion.reason !== "observed" ||
+      conclusion.freshness?.ruleId !== "official_asset_snapshot_current" || conclusion.freshness.evaluatedAt !== observedAt ||
+      independentCanonicalJson(conclusion.observationIds) !== independentCanonicalJson([source.observationId]) ||
+      independentCanonicalJson(conclusion.freshness.observationIds) !== independentCanonicalJson([source.observationId]) ||
+      independentCanonicalJson(success.evidence.coverage) !== independentCanonicalJson({
+        status: "complete", established: [conclusionId], notApplicable: [], unavailable: [],
+      })) {
+    throw new TypeError(`${label} lost its scoped official membership evidence.`);
+  }
 };
 
 /** @type {typeof import("./packaged-integration.d.mts").assertPackagedCatalogIdentity} */
@@ -2088,7 +2119,7 @@ const assertPackagedLargeHistory = (success, label, expectedArchive) => {
         observedEnd: new Date(Date.parse(from) + 46 * 60_000).toISOString(),
         open: { numerator: "1", denominator: "1" }, high: { numerator: "2", denominator: "1" },
         low: { numerator: "1", denominator: "1" }, close: { numerator: "2", denominator: "1" },
-        baseVolumeRaw: "2", quoteVolumeRaw: "3", tradeCount: "2", sourceCandleCount: 1,
+        baseVolumeRaw: "2000000000000", quoteVolumeRaw: "3", tradeCount: "2", sourceCandleCount: 1,
         firstSource: { blockNumber: String(75 + ordinal), blockHash: hash(2_000 + ordinal),
           transactionHash: hash(1_000 + ordinal * 2), transactionIndex: 0, logIndex: 0 },
         lastSource: { blockNumber: String(75 + ordinal), blockHash: hash(2_000 + ordinal),
@@ -2217,7 +2248,7 @@ export const verifyPackagedIntegration = async (prepared) => {
   await mkdir(integrationRoot, { recursive: true, mode: 0o700 });
   const fixtureObservedAt = new Date().toISOString();
   await writeFile(clockPath, `${fixtureObservedAt}\n`, { mode: 0o600 });
-  const retainedTradeHistoryBytes = await readFile(new URL("../../test/stock-token-trade-history/source-artifacts.json", import.meta.url));
+  const retainedTradeHistoryBytes = await readFile(new URL("../../test/stock-token-trade-history/synthetic-source-artifacts.json", import.meta.url));
   await writeFile(tradeHistoryArtifactPath, retainedTradeHistoryBytes, { mode: 0o600 });
   const largeTradeHistoryFixture = derivePackagedLargeHistorySourceArtifact(
     JSON.parse(retainedTradeHistoryBytes.toString("utf8")),
@@ -2334,7 +2365,7 @@ export const verifyPackagedIntegration = async (prepared) => {
       catalog.structuredContent?.contractVersion !== "1" ||
       JSON.stringify(capabilityIds) !== JSON.stringify(expectedCapabilityIds) ||
       catalogEntries.some((entry) =>
-        entry?.maximumSuccessUtf8Bytes !== (entry?.capabilityId === "market.stock_token_trade_history"
+        entry?.maximumSuccessUtf8Bytes !== (entry?.capabilityId === "market.trade_history"
           ? 600_000
           : 8_388_607) ||
         !Array.isArray(entry?.failureCodes) ||
@@ -2376,7 +2407,7 @@ export const verifyPackagedIntegration = async (prepared) => {
       throw new TypeError("Unauthenticated packaged Market controls reached a producer or changed the Registry snapshot.");
     }
     const pools = canonicalSemanticToolContent(await callSemanticRead(firstMcp, "uniswap_v4_list_pools", {
-      stockTokenAddress: fakeRpc.stockTokenTradeHistory.tokenAddress,
+      tokenAddress: fakeRpc.stockTokenTradeHistory.tokenAddress,
     }), "Packaged V4 pool candidates");
     if (pools.data?.stockTokenAddress !== fakeRpc.stockTokenTradeHistory.tokenAddress ||
         pools.data?.assetStatus !== "active" || !Array.isArray(pools.data?.candidates) ||
@@ -2384,27 +2415,29 @@ export const verifyPackagedIntegration = async (prepared) => {
           entry.stockTokenAddress !== fakeRpc.stockTokenTradeHistory.tokenAddress)) {
       throw new TypeError("Packaged pool listing lost the admitted asset or its candidates.");
     }
+    assertPackagedOfficialListingEvidence(pools, "pool_candidates_observed", "official_membership", fixtureObservedAt, "Packaged V4 pool candidates");
     assertPackagedClaimsDigests(pools, "Packaged V4 pool candidates");
     const expectedCatalogMembers = fakeRpc.tokens.filter((token) => token.assetUid !== undefined)
-      .map((token) => ({ assetUid: /** @type {string} */ (token.assetUid), contractAddress: token.address, sourceName: token.name, sourceSymbol: token.symbol }))
+      .map((token) => ({ assetUid: /** @type {string} */ (token.assetUid), contractAddress: token.address, sourceName: token.name, sourceSymbol: token.symbol, status: "active" }))
       .sort((left, right) => compareCodePointSequences(left.assetUid, right.assetUid));
     const expectedCatalogSummary = [
-      "Official Stock Tokens", `As of: ${fixtureObservedAt}`,
+      "Market assets", expectedChainId, `As of: ${fixtureObservedAt}`,
       "Official listing does not confirm a pool, a current price, or token safety.",
-      ...expectedCatalogMembers.map((member) => `${member.sourceSymbol} — ${member.sourceName} — ${member.contractAddress}`),
+      ...expectedCatalogMembers.map((member) => `${member.sourceSymbol} — ${member.sourceName} — ${member.contractAddress} — Robinhood asset status: Active`),
     ].join("\n");
-    const tokenCatalog = canonicalSemanticToolContent(await callSemanticRead(firstMcp, "market_list_stock_tokens", {}), "Packaged official token catalog", () => expectedCatalogSummary);
+    const tokenCatalog = canonicalSemanticToolContent(await callSemanticRead(firstMcp, "market_list_assets", {}), "Packaged official token catalog", () => expectedCatalogSummary);
     assertPackagedCatalogIdentity(tokenCatalog, expectedCatalogMembers, fixtureObservedAt, "Packaged official token catalog");
     const expectedPriceSummary = [
-      "Stock Token prices: AAPL",
+      `Pool prices: AAPL (${expectedChainId})`, "USDG per Stock Token",
       `Block: ${expectedCanonicalBlock.blockNumber}`, `As of: ${expectedCanonicalBlock.blockTimestamp}`,
-      "Source: DEX Screener",
-      "These are pool prices in USDG, not trade quotes or USD prices.",
-      "Only pools reported by this source are shown. This is not a complete pool list or a best-price selection.",
+      "Candidate source: DEX Screener",
+      "Pool spot prices use quote-token units. Execution and price impact require a separate trade quote. Equity prices and USD conversions are outside this calculation.",
+      "Only pools covered by this source are shown. This is not a complete pool list or a best-price selection.",
       "uniswap_v2 — 0xd0bbf7df4e357eb3d6276df5a5903bd42bbf3647",
-      "Price: 2 USDG; Verified pool price", "Pool fee: 0.3%",
+      "Price: 2 USDG", "Status: Verified pool price", "Pool fee: 0.3%",
+      `Price basis: Uniswap pool state on Robinhood Chain at block ${expectedCanonicalBlock.blockNumber}`,
     ].join("\n");
-    const priceRead = canonicalSemanticToolContent(await callSemanticRead(firstMcp, "market_get_stock_token_prices", { symbol: "AAPL" }), "Packaged pool prices", () => expectedPriceSummary);
+    const priceRead = canonicalSemanticToolContent(await callSemanticRead(firstMcp, "market_get_pool_prices", { symbol: "AAPL" }), "Packaged pool prices", () => expectedPriceSummary);
     const priceRow = priceRead.data?.pools?.[0];
     if (priceRead.data?.status !== "available" || priceRead.data?.pools?.length !== 1 || priceRow?.status !== "verified" ||
         priceRow.price?.numerator !== "2" || priceRow.price?.denominator !== "1" ||
@@ -2416,7 +2449,7 @@ export const verifyPackagedIntegration = async (prepared) => {
     assertPackagedClaimsDigests(priceRead, "Packaged pool prices");
     const checksumPrice = await runCommand(process.execPath, [
       resolve(prepared.installedPackageRoot, "dist/cli.js"),
-      "market", "stock-token-prices", "--token", "0xaF3D76f1834A1d425780943C99Ea8A608f8a93f9", "--json",
+      "market", "pool-prices", "--token", "0xaF3D76f1834A1d425780943C99Ea8A608f8a93f9", "--json",
     ], { cwd: prepared.installRoot, env: environment, output: "capture" });
     const checksumPriceResult = JSON.parse(checksumPrice.stdout.toString("utf8"));
     if (checksumPriceResult.ok !== true || checksumPriceResult.data?.member?.contractAddress !== fakeRpc.stockTokenTradeHistory.tokenAddress ||
@@ -2437,9 +2470,9 @@ export const verifyPackagedIntegration = async (prepared) => {
       }
       const mcp = await callSemanticRead(firstMcp, specification.toolName, specification.input);
       const mcpSuccess = mcp.structuredContent;
-      const expectedSummary = specification.capabilityId === "market.stock_token_trade_history"
-        ? stockTokenTradeHistorySummary(mcpSuccess)
-        : specification.capabilityId === "market.stock_token_prices" ? expectedPriceSummary : expectedCatalogSummary;
+      const expectedSummary = specification.capabilityId === "market.trade_history"
+        ? stockTokenTradeHistorySummary(mcpSuccess, "week")
+        : specification.capabilityId === "market.pool_prices" ? expectedPriceSummary : expectedCatalogSummary;
       if (mcpSuccess?.ok !== true || canonicalToolText(mcp) !== expectedSummary) {
         throw new TypeError(`Packaged ${specification.toolName} changed its admitted MCP result or data-only summary.`);
       }
@@ -2454,12 +2487,13 @@ export const verifyPackagedIntegration = async (prepared) => {
       for (const [success, label] of [[nativeSuccess, "typed HTTP"], [mcpSuccess, "data-only MCP"], [cliSuccess, "CLI"]]) {
         assertPackagedMarketSuccessEnvelope(success, specification, fixtureObservedAt, `Packaged ${label} ${specification.toolName}`);
       }
-      if (specification.capabilityId === "market.stock_token_trade_history") {
+      if (specification.capabilityId === "market.trade_history") {
         assertPackagedLargeHistory(nativeSuccess, "Packaged typed HTTP History", expectedHistoryArchive);
         assertPackagedLargeHistory(mcpSuccess, "Packaged data-only MCP History", expectedHistoryArchive);
         assertPackagedLargeHistory(cliSuccess, "Packaged CLI History", expectedHistoryArchive);
-      } else if (specification.capabilityId === "market.stock_tokens") {
+      } else if (specification.capabilityId === "market.assets") {
         for (const success of [nativeSuccess, mcpSuccess, cliSuccess]) {
+          assertPackagedOfficialListingEvidence(success, "official_asset_catalog_observed", "official_catalog", fixtureObservedAt, "Packaged official token catalog");
           assertPackagedCatalogIdentity(success, expectedCatalogMembers, fixtureObservedAt, "Packaged official token catalog");
         }
       } else {
@@ -3218,13 +3252,13 @@ export const verifyPackagedIntegration = async (prepared) => {
 
     const stockTokenTradeHistory = await callSemanticRead(
       firstMcp,
-      "market_get_stock_token_trade_history",
+      "market_get_trade_history",
       { symbol: fakeRpc.stockTokenTradeHistory.symbol },
     );
     const stockTokenContent = canonicalSemanticToolContent(
       stockTokenTradeHistory,
       "Packaged Stock Token trade history",
-      stockTokenTradeHistorySummary,
+      (value) => stockTokenTradeHistorySummary(value, "day"),
     );
     const stockTokenData = stockTokenContent.data;
     const tradeHistoryChartCandles = Array.isArray(stockTokenData?.positions)
@@ -3245,7 +3279,7 @@ export const verifyPackagedIntegration = async (prepared) => {
       tradeHistoryChartCandles.length !== 1 ||
       tradeHistoryChartCandles[0]?.candle?.high?.numerator !== "2" ||
       tradeHistoryChartCandles[0]?.candle?.low?.numerator !== "1" ||
-      tradeHistoryChartCandles[0]?.candle?.baseVolumeRaw !== "2" ||
+      tradeHistoryChartCandles[0]?.candle?.baseVolumeRaw !== "2000000000000" ||
       tradeHistoryChartCandles[0]?.candle?.quoteVolumeRaw !== "3" ||
       tradeHistoryChartCandles[0]?.candle?.tradeCount !== "2" ||
       [
@@ -3265,7 +3299,7 @@ export const verifyPackagedIntegration = async (prepared) => {
     const stockTokenCli = await runCommand(process.execPath, [
       resolve(prepared.installedPackageRoot, "dist/cli.js"),
       "market",
-      "stock-token-trade-history",
+      "trade-history",
       fakeRpc.stockTokenTradeHistory.symbol,
       "--json",
     ], { cwd: prepared.installRoot, env: environment, output: "capture" });

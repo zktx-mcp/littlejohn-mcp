@@ -336,7 +336,7 @@ describe("CLI dependent cleanup and process disposition", () => {
     const captured = capturedTerminal({events});
     const value = stockTokenTradeHistoryUnavailableFixture();
     const runtime = new LifecycleRuntime({events, response: received(200, value)});
-    const result = await runCli(["market", "stock-token-trade-history", "AAPL", "--json"], dependencies(runtime, captured));
+    const result = await runCli(["market", "trade-history", "AAPL", "--json"], dependencies(runtime, captured));
     expect(result).toEqual({exitCode: 0, processDisposition: "natural_exit"});
     expect(JSON.parse(captured.output.join(""))).toEqual(value);
     expect(runtime.openCalls).toBe(1);
@@ -351,7 +351,7 @@ describe("CLI dependent cleanup and process disposition", () => {
     const problem = toProblemDetails(createWalletFailure("runtime_state_unavailable"), walletInterfaceErrorMappings);
     const runtime = new LifecycleRuntime({events, response: received(problem.status, problem),
       sessionCloseFailure: new Error("Market owner session cleanup failed.")});
-    const result = await runCli(["market", "stock-token-trade-history", "AAPL"], dependencies(runtime, captured));
+    const result = await runCli(["market", "trade-history", "AAPL"], dependencies(runtime, captured));
     expect(result).toEqual({exitCode: 7, processDisposition: "process_exit_required"});
     expect(captured.errors).toEqual(["Request failed\nLittle John MCP could not get the local information needed for this request.\nError details\nError code: runtime_state_unavailable\nReported reason: Local runtime state is unavailable.\n"]);
     expect(runtime.sessionCloseCalls).toBe(2);

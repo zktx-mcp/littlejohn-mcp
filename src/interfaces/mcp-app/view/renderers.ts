@@ -3,9 +3,9 @@ import { projectAccountAssetCollectionView, officialSnapshotStatusText } from ".
 import { selectionTargetFields, selectionAccountFields, tokenReviewPresentation } from "../../token-presentation.js";
 import type { ViewIssue } from "./tool-result.js";
 import {
-  poolPriceValueText, poolPriceFeeText, poolPriceStatusText,
-  stockTokenListingRow, stockTokenPriceLimitations, stockTokenPriceUnavailableText,
-} from "../../stock-token-price-presentation.js";
+  marketPriceLabels, poolPriceFields,
+  robinhoodListingRow, marketPriceLimitations, marketPriceUnavailableText,
+} from "../../market-price-presentation.js";
 import type { ApplicationFailure } from "../../../core/client.js";
 import { receiptApplicationContracts } from "../../../receipt-activity/application-contracts.js";
 import { exchangeReviewSections, transactionLookupSections, transactionRecordSections, transactionListSections, type TransactionPresentationSection } from "../../exchange-presentation.js";
@@ -52,7 +52,7 @@ import {
   type PresentationContractResult,
 } from "../registry.js";
 import {
-  stockTokenTradeCoverageLimitationLabel,
+  historyCurrencyUnits, tradeHistoryCoverageMeaning, stockTokenTradeCoverageLimitationLabel,
   stockTokenTradeHistoryLabel,
   stockTokenTradeHistoryNoTradeLabel,
   stockTokenTradeHistoryPeriodLabel,
@@ -251,28 +251,26 @@ const exactValueTable = (
   return table;
 };
 
-const tradeHistoryCoverageMeaning = (
-  coverage: StockTokenTradeHistoryAvailableData["positions"][number]["coverage"], hasCandle: boolean,
-): string => coverage === "complete" ? hasCandle ? coverageText("complete", true) : copy.chart.emptyComplete
-  : coverage === "partial" ? hasCandle ? copy.chart.partialCandle : copy.chart.emptyPartial : copy.chart.emptyUnavailable;
-
-const tradeHistoryValues = (series: StockTokenTradeHistoryAvailableData): HTMLTableElement => exactValueTable(
-  copy.chart.intervals,
-  [copy.label.intervalStart, copy.label.intervalEnd, copy.label.displayedFrom, copy.label.displayedUntil,
-    copy.label.coverage, copy.label.dataLimits, "Pool ID", `${copy.label.firstPrice} (USDG)`, `${copy.label.highestPrice} (USDG)`,
-    `${copy.label.lowestPrice} (USDG)`, `${copy.label.lastPrice} (USDG)`, copy.label.usdgVolume, `${copy.label.tokenVolume} (${series.symbol})`,
-    copy.label.tradeCount, copy.label.observedFrom, copy.label.observedUntil],
-  series.positions.map(position => {
-    const candle = position.candle;
-    const absent = copy.label.notApplicable;
-    return [position.naturalStart, position.naturalEnd, position.representedStart, position.representedEnd,
-      coverageLabels[position.coverage], tradeHistoryCoverageMeaning(position.coverage, candle !== null), position.poolId ?? copy.label.unavailable,
-      ...[candle?.open, candle?.high, candle?.low, candle?.close].map(price => price === undefined ? absent : exactRationalText(price)),
-      candle === null ? absent : `${formatAmount(candle.quoteVolumeRaw, String(series.archive.root.usdgDecimals))} USDG`,
-      candle === null ? absent : `${formatAmount(candle.baseVolumeRaw, String(series.tokenDecimals.value))} ${series.symbol}`,
-      candle?.tradeCount ?? absent, candle?.observedStart ?? absent, candle?.observedEnd ?? absent];
-  }),
-);
+const tradeHistoryValues = (series: StockTokenTradeHistoryAvailableData): HTMLTableElement => {
+  const units = historyCurrencyUnits(series);
+  return exactValueTable(
+    copy.chart.intervals,
+    [copy.label.intervalStart, copy.label.intervalEnd, copy.label.displayedFrom, copy.label.displayedUntil,
+      copy.label.coverage, copy.label.dataLimits, "Pool ID", `${copy.label.firstPrice} (${units.quote})`, `${copy.label.highestPrice} (${units.quote})`,
+      `${copy.label.lowestPrice} (${units.quote})`, `${copy.label.lastPrice} (${units.quote})`, `${units.quote} volume`, `${copy.label.tokenVolume} (${series.symbol})`,
+      copy.label.tradeCount, copy.label.observedFrom, copy.label.observedUntil],
+    series.positions.map(position => {
+      const candle = position.candle;
+      const absent = copy.label.notApplicable;
+      return [position.naturalStart, position.naturalEnd, position.representedStart, position.representedEnd,
+        coverageLabels[position.coverage], tradeHistoryCoverageMeaning(position), position.poolId ?? copy.label.unavailable,
+        ...[candle?.open, candle?.high, candle?.low, candle?.close].map(price => price === undefined ? absent : exactRationalText(price)),
+        candle === null ? absent : `${formatAmount(candle.quoteVolumeRaw, String(units.quoteDecimals))} ${units.quote}`,
+        candle === null ? absent : `${formatAmount(candle.baseVolumeRaw, String(units.baseDecimals))} ${series.symbol}`,
+        candle?.tradeCount ?? absent, candle?.observedStart ?? absent, candle?.observedEnd ?? absent];
+    }),
+  );
+};
 
 const renderAccountAssets = (value: AccountAssetCollectionSuccess): DocumentFragment => {
   const view = projectAccountAssetCollectionView(value);
@@ -356,11 +354,14 @@ const renderStockTokenTradeHistory = (
   const output = document.createDocumentFragment();
   const label = stockTokenTradeHistoryLabel(value);
   output.append(summary([
+    [copy.label.network, networkText(result.meta.chainId)],
     [copy.label.token, label],
     [copy.label.requestedPeriod, stockTokenTradeHistoryPeriodLabel(value.period) +
       (value.status === "available" ? `\n${value.requestedStart} to ${value.requestedEnd}` : "")],
   ]));
-  output.append(element("p", "supporting-copy", copy.chart.unit));
+  const unit = value.status === "available" ? `Trades in ${historyCurrencyUnits(value).quote}`
+    : "market" in value ? "Trades in USDC" : "chainId" in value ? undefined : copy.chart.unit;
+  if (unit) output.append(element("p", "supporting-copy", unit));
   if (value.status === "unavailable") {
     const reason = stockTokenTradeHistoryUnavailableReason(value);
     output.append(summary([
@@ -376,7 +377,7 @@ const renderStockTokenTradeHistory = (
                 : value.freshness === "current" ? "Current" : "Stale",
               value.freshness === "unknown" ? "unavailable" : value.freshness,
             ] as SummaryField,
-            ...(value.archive.scope === "catalog_root"
+            ...(!("root" in value.archive)
               ? []
               : [[copy.label.publishedThrough, value.archive.root.currentUntil.timestamp] as SummaryField]),
           ]
@@ -384,7 +385,7 @@ const renderStockTokenTradeHistory = (
     ]));
     if ("archive" in value) {
       output.append(element("p", "supporting-copy", freshnessText(value.freshness, result.meta.evaluatedAt)));
-      output.append(disclosure(copy.label.dataSource, [summary([[copy.label.dataLimits, value.archive.scope]])]));
+      output.append(disclosure(copy.label.dataSource, [summary([[copy.label.dataLimits, "scope" in value.archive ? value.archive.scope : "selected_period"]])]));
     }
     if ("officialAsset" in value) {
       output.append(disclosure(copy.label.assetDetails, [summary([
@@ -403,7 +404,8 @@ const renderStockTokenTradeHistory = (
   if (value.coverage.limitations.length > 0) {
     output.append(noticeList(
       "Limitations",
-      value.coverage.limitations.map(stockTokenTradeCoverageLimitationLabel),
+      [...value.coverage.limitations.map(stockTokenTradeCoverageLimitationLabel),
+        ...(value.coverage.gaps ?? []).map(gap => `No published data: ${gap.fromTimestamp} to ${gap.untilTimestamp}`)],
     ));
   }
   const noTrade = stockTokenTradeHistoryNoTradeLabel(value);
@@ -418,15 +420,15 @@ const renderStockTokenTradeHistory = (
 
   const chart = createTradeHistoryChartPresentation(
     value,
-    `${label} · ${copy.chart.unit}`,
+    `${label} · ${unit}`,
   );
   context.registerTradeHistoryChart(chart.mount);
   output.append(chart.node);
   output.append(disclosure(copy.label.assetDetails, [summary([
-    [copy.label.tokenAddress, value.officialAsset.member.contractAddress],
-    ["USDG contract", value.archive.root.usdgAddress],
+    ["market" in value ? "Base asset" : copy.label.tokenAddress, "market" in value ? "Native ETH" : value.officialAsset.member.contractAddress],
+    [`${historyCurrencyUnits(value).quote} contract`, "market" in value ? value.market.quoteAsset.address : value.archive.root.usdgAddress],
     ["Uniswap V4 PoolManager", value.archive.root.poolManager],
-    ["Uniswap V4 Pool IDs", Object.keys(value.archive.pools).join(", ")],
+    ["Uniswap V4 Pool IDs", "market" in value ? value.market.poolId : Object.keys(value.archive.pools).join(", ")],
   ])]));
   output.append(deferredDisclosure(copy.label.chartData, () => [tradeHistoryValues(value)]));
   const sources = new Map<string, SummaryField>();
@@ -629,45 +631,53 @@ export const renderTransactionSections = (sections: readonly TransactionPresenta
   return fragment;
 };
 
-const renderStockTokenPrices = (result: PresentationContractResult<typeof presentationContracts.stockTokenPrices>): DocumentFragment => {
+const renderPoolPrices = (result: PresentationContractResult<typeof presentationContracts.poolPrices>): DocumentFragment => {
   const output = document.createDocumentFragment();
   const value = result.data;
+  output.append(summary([["Network", value.chainId]]));
   if (value.status !== "available") {
-    output.append(element("p", "status-copy status-unavailable", stockTokenPriceUnavailableText(value)));
+    output.append(element("p", "status-copy status-unavailable", marketPriceUnavailableText(value)));
     if (value.status === "selection_unavailable") for (const member of value.candidates) {
       output.append(summary([[copy.label.symbol, member.sourceSymbol ?? copy.label.unavailable], [copy.label.tokenAddress, member.contractAddress], [copy.label.robinhoodAssetStatus, robinhoodStatusText(member.status)]]));
     }
     return output;
   }
+  const market = marketPriceLabels(value);
   output.append(summary([
-    [copy.label.token, value.member.sourceSymbol ?? value.member.contractAddress],
-    [copy.label.priceUnit, "USDG per Stock Token"], [copy.label.block, value.block.blockNumber],
-    [copy.label.asOf, value.block.blockTimestamp], [copy.label.source, value.source.sourceOwner],
+    [copy.label.token, market.token],
+    [copy.label.priceUnit, market.unit], [copy.label.block, value.block.blockNumber],
+    [copy.label.asOf, value.block.blockTimestamp], [copy.label.candidateSource, market.candidateSource],
       ]));
-  appendNotices(output, "Limitations", stockTokenPriceLimitations);
+  appendNotices(output, "Limitations", marketPriceLimitations);
   if (value.pools.length === 0) output.append(element("p", "status-copy", copy.scope.empty));
   for (const row of value.pools) {
     const section = element("section", "result-section");
     section.append(element("h2", "section-title", row.candidate.protocol ?? row.candidate.sourceDexId));
-    section.append(summary([
-      [copy.label.price, poolPriceValueText(row)], [copy.label.status, poolPriceStatusText(row)],
-      [copy.label.poolFee, poolPriceFeeText(row)], ["Pool", row.candidate.poolId],
-    ]));
+    section.append(summary([...poolPriceFields(row, market, value.block), ["Pool", row.candidate.poolId]]));
     if (row.status === "verified") {
       if (row.state.protocol === "uniswap_v4" && row.state.dynamicFee) {
         section.append(element("p", "status-copy", copy.scope.dynamicFee));
       }
-      section.append(disclosure(copy.label.priceDetails, [summary([["USDG per Stock Token", exactRationalText(row.price)]])]));
+      section.append(disclosure(copy.label.priceDetails, [summary([[market.unit, exactRationalText(row.price)]])]));
     }
     output.append(section);
   }
   return output;
 };
-const renderStockTokens = (result: PresentationContractResult<typeof presentationContracts.stockTokens>): DocumentFragment => {
+const renderMarketAssets = (result: PresentationContractResult<typeof presentationContracts.marketAssets>): DocumentFragment => {
   const output = document.createDocumentFragment();
+  output.append(summary([["Network", result.data.chainId]]));
+  if ("assets" in result.data) {
+    output.append(element("p", "status-copy", "Product-selected market assets"));
+    for (const row of result.data.assets) {
+      output.append(summary([[row.role, row.symbol], ["Asset", row.asset.kind === "native" ? "Native currency" : row.asset.address]]));
+    }
+    output.append(summary([[copy.label.source, result.data.deploymentSource]]));
+    return output;
+  }
   output.append(element("p", "status-copy", copy.scope.officialListing));
   output.append(summary([[copy.label.asOf, result.data.snapshot.sourceObservedAt]]));
-  for (const member of result.data.members.map(stockTokenListingRow)) {
+  for (const member of result.data.members.map(robinhoodListingRow)) {
     const section = element("section", "result-section");
     section.append(element("h2", "section-title", member.symbol));
     section.append(summary([[copy.label.name, member.name ?? copy.label.unavailable], [copy.label.tokenAddress, member.address], [copy.label.robinhoodAssetStatus, member.status]]));
@@ -677,8 +687,8 @@ const renderStockTokens = (result: PresentationContractResult<typeof presentatio
 };
 
 const rendererBindings = Object.freeze([
-  bindRenderer(presentationContracts.stockTokenPrices, renderStockTokenPrices),
-  bindRenderer(presentationContracts.stockTokens, renderStockTokens),
+  bindRenderer(presentationContracts.poolPrices, renderPoolPrices),
+  bindRenderer(presentationContracts.marketAssets, renderMarketAssets),
   bindRenderer(presentationContracts.transactionReview, (review) => renderTransactionSections(exchangeReviewSections(review))),
   bindRenderer(presentationContracts.signingReview, (review) => {
     const fragment = document.createDocumentFragment();

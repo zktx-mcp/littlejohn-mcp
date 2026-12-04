@@ -22,6 +22,12 @@ for (const identity of [...readInterfaceIdentities, uniswapV4PoolsInterface]) {
   if (!entries.has(identity.capabilityId)) entries.set(identity.capabilityId,
     capabilityEntry(identity.definition, identity.mcp.description, identity.responseAuthority.applicationErrors));
 }
+// New invocations use the installed contract. Stored references retain their exact version.
+export const currentImmutableReadContract = (contractId: string) => {
+  const entry = entries.get(contractId);
+  if (!entry) throw new TypeError("Immutable read contract is not registered.");
+  return entry;
+};
 export const immutableReadContractRegistry = new PresentationContractRegistry([...entries.values()]);
 export const storedPresentationContractRegistry = new PresentationContractRegistry([
   ...entries.values(), ...presentationContractRegistry.values().filter(entry => entry.presentationKind !== "immutable_result"),
@@ -67,7 +73,7 @@ export const immutableReadInterfaceErrorMappings = runtimeInterfaceErrorMappings
 
 const inputSchema = z.object({contractId: z.enum([...entries.keys()]), input: z.unknown()}).strict()
   .transform(value => ({contractId: value.contractId,
-    input: immutableReadContractRegistry.requireIdentity(value.contractId, "1").parseNormalizedInput(value.input)}));
+    input: currentImmutableReadContract(value.contractId).parseNormalizedInput(value.input)}));
 const resourceSchema = presentationSnapshotResourceSchema.transform(admitPresentationSnapshotResource);
 export const immutableReadTransportSchema = z.discriminatedUnion("kind", [
   z.object({kind: z.literal("inline"), result: z.unknown().transform(captureCanonicalJson)}).strict(),
@@ -79,7 +85,7 @@ export const immutableReadResultContract = defineApplicationContract({
   internalContextSchema: z.object({}).strict(), errorRegistry: immutableReadErrorRegistry,
   failureCodes: immutableReadErrorRegistry.values().map(value => value.code),
   validatePublicSuccess(input, transport) {
-    const entry = immutableReadContractRegistry.requireIdentity(input.contractId, "1");
+    const entry = currentImmutableReadContract(input.contractId);
     if (transport.kind === "inline") entry.parseResult(input.input, transport.result);
     else if (transport.resource.descriptor.source.kind !== "sqlite" || transport.resource.descriptor.contractId !== entry.contractId ||
       transport.resource.descriptor.contractVersion !== entry.contractVersion ||

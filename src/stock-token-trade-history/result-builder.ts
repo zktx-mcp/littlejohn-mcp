@@ -1,4 +1,6 @@
-import {deepFreezeValue} from "../core/index.js";
+import {ethereumMainnetId, ethereumUsdcDecimals, nativeAssetUnitFor} from "../registry/client.js";
+import type {MarketHistoryArchive} from "./ports.js";
+import {deepFreezeValue, type UtcTimestamp} from "../core/index.js";
 import {type ChainAnchor} from "../evm/primitives.js";
 import {
   projectOfficialAssetSnapshotEvidence,
@@ -7,7 +9,8 @@ import {
   type StockFactoryVerificationResult,
 } from "../registry/index.js";
 import {
-  assertStockTokenTradeHistoryData,
+  admitEthereumHistoryPublication, assertStockTokenTradeHistoryData, ethereumHistorySourceSchema, ethereumHistoryMarket,
+  type EthereumHistoryRead,
   deriveStockTokenTradeHistoryArchiveFreshness,
   stockTokenTradeHistoryOfficialAssetSchema,
   stockTokenTradeHistoryRequestAtBlock,
@@ -15,8 +18,8 @@ import {
 } from "./result.js";
 import type { StockTokenTradeHistoryInput } from "./period-contract.js";
 import {
-  admitStockTokenTradeHistorySourceResult,
-  deriveStockTokenTradeHistoryPublicData,
+  admitStockTokenTradeHistorySourceResult, HistorySourceDataError, stockTokenTradeHistorySourceIdentity, stockTokenTradeHistorySourceShapeLimits,
+  projectMarketHistory,
   type StockTokenTradeHistorySourceResult,
 } from "./source-semantics.js";
 
@@ -32,14 +35,16 @@ export const resolveStockTokenTradeHistoryOfficialAsset = (
   snapshotInput: CommittedOfficialAssetSnapshot,
 ): StockTokenTradeHistoryOfficialResolution => {
   const evidence = projectOfficialAssetSnapshotEvidence(snapshotInput);
-  const matches = snapshotInput.members.filter((member) => member.sourceSymbol === input.symbol);
+  const matches = snapshotInput.members.filter(member => "tokenAddress" in input ? member.contractAddress === input.tokenAddress
+    : "symbol" in input && member.sourceSymbol === input.symbol);
+  const label = "symbol" in input ? input.symbol : "tokenAddress" in input ? input.tokenAddress : "ETH";
   if (matches.length === 0) {
     return Object.freeze({
       status: "unavailable",
       data: assertStockTokenTradeHistoryData(input, {
         status: "unavailable",
         reason: "official_asset_not_found",
-        symbol: input.symbol,
+        symbol: label,
         period: input.period,
         snapshot: evidence,
       }),
@@ -51,7 +56,7 @@ export const resolveStockTokenTradeHistoryOfficialAsset = (
       data: assertStockTokenTradeHistoryData(input, {
         status: "unavailable",
         reason: "official_asset_symbol_ambiguous",
-        symbol: input.symbol,
+        symbol: label,
         period: input.period,
         snapshot: evidence,
         candidateAssetUids: matches.map((member) => member.assetUid).sort(),
@@ -62,7 +67,7 @@ export const resolveStockTokenTradeHistoryOfficialAsset = (
   if (member.status !== "active") return Object.freeze({
     status: "unavailable",
     data: assertStockTokenTradeHistoryData(input, {
-      status: "unavailable", reason: "official_asset_not_active", symbol: input.symbol,
+      status: "unavailable", reason: "official_asset_not_active", symbol: member.sourceSymbol ?? member.contractAddress,
       period: input.period, snapshot: evidence, member,
     }),
   });
@@ -83,7 +88,7 @@ export const createStockTokenTradeHistoryStockFactoryUnavailable = (input: Reado
 }>): StockTokenTradeHistoryData => assertStockTokenTradeHistoryData(input.request, {
   status: "unavailable",
   reason: "stock_factory_unavailable",
-  symbol: input.request.symbol,
+  symbol: input.officialAsset.member.sourceSymbol ?? input.officialAsset.member.contractAddress,
   period: input.request.period,
   officialAsset: input.officialAsset,
   block: input.block,
@@ -98,7 +103,7 @@ export const createStockTokenTradeHistoryDecimalsUnavailable = (input: Readonly<
 }>): StockTokenTradeHistoryData => assertStockTokenTradeHistoryData(input.request, {
   status: "unavailable",
   reason: "token_decimals_unavailable",
-  symbol: input.request.symbol,
+  symbol: input.officialAsset.member.sourceSymbol ?? input.officialAsset.member.contractAddress,
   period: input.request.period,
   officialAsset: input.officialAsset,
   block: input.block,
@@ -125,7 +130,7 @@ export const createStockTokenTradeHistoryArchiveResult = (input: Readonly<{
   } as const;
   const source = admitStockTokenTradeHistorySourceResult(sourceInput, input.source);
   const common = {
-    symbol: input.request.symbol,
+    symbol: input.officialAsset.member.sourceSymbol ?? input.officialAsset.member.contractAddress,
     period: input.request.period,
     officialAsset: input.officialAsset,
     block: input.block,
@@ -146,17 +151,14 @@ export const createStockTokenTradeHistoryArchiveResult = (input: Readonly<{
       }),
     });
   }
-  const publicData = deriveStockTokenTradeHistoryPublicData({
+  const publicData = projectMarketHistory({
     sourceInput,
+    quoteDecimals: stockTokenTradeHistorySourceIdentity.usdgDecimals,
     coverage: source.coverage,
     resolutionOwnerMonths: source.resolutionMembers.map((entry) => entry.ownerMonth),
     candles: source.candles,
   });
-  const requestedFrom = publicData.requestedCoverage[0];
-  const requestedUntil = publicData.requestedCoverage.at(-1);
-  if (requestedFrom === undefined || requestedUntil === undefined) {
-    throw new TypeError("Available trade history has no requested coverage.");
-  }
+  if (!publicData) throw new TypeError("Available archive does not intersect the request.");
   const requiredPoolIds = new Set<string>(
     publicData.positions.flatMap((position) => position.poolId === null
       ? []
@@ -179,12 +181,42 @@ export const createStockTokenTradeHistoryArchiveResult = (input: Readonly<{
       requestedEnd: request.requestedEnd,
       currentUntil: source.root.currentUntil.timestamp,
     }),
-    coverage: {
-      ...publicData.coverageSummary,
-      fromTimestamp: requestedFrom.fromTimestamp,
-      untilTimestamp: requestedUntil.untilTimestamp,
-    },
-    positions: [...publicData.positions],
+    ...publicData,
   };
   return assertStockTokenTradeHistoryData(input.request, data);
+};
+
+export const createEthereumHistoryResult = (
+  input: StockTokenTradeHistoryInput, block: ChainAnchor, quoteDecimals: typeof ethereumUsdcDecimals,
+  publication: Awaited<ReturnType<MarketHistoryArchive["read"]>>, observedAt: UtcTimestamp,
+): EthereumHistoryRead => {
+  const request = stockTokenTradeHistoryRequestAtBlock(input, block);
+  if (!Array.isArray(publication?.coverage) || !Array.isArray(publication.candles) ||
+      publication.coverage.length > stockTokenTradeHistorySourceShapeLimits.statePoolPeriods ||
+      publication.candles.length > request.resolution.positionCount) {
+    throw new HistorySourceDataError("Invalid Ethereum history coverage or candle list.");
+  }
+  const supplied = ethereumHistorySourceSchema.safeParse(publication);
+  if (!supplied.success) throw new HistorySourceDataError("Invalid Ethereum history publication.", {cause: supplied.error});
+  const {coverage: segments, candles} = supplied.data;
+  const archive = {...supplied.data.archive, observedAt};
+  const boundaries = admitEthereumHistoryPublication(block, request.resolution.label, archive);
+  const baseDecimals = Number(nativeAssetUnitFor(ethereumMainnetId)!.decimals);
+  boundaries.admitSegments(segments);
+  if (segments.some(segment => segment.poolId !== ethereumHistoryMarket.poolId)) {
+    throw new HistorySourceDataError("Unexpected history pool.");
+  }
+  boundaries.admitCandles(candles);
+  const sourceInput = {canonicalBlock: block, requestedStart: request.requestedStart, requestedEnd: request.requestedEnd,
+    baseCurrencyDecimals: baseDecimals, resolution: request.resolution.label};
+  const published = archive.root.currentUntil;
+  const common = {chainId: ethereumMainnetId, symbol: "ETH" as const, period: input.period, market: ethereumHistoryMarket,
+    block, baseDecimals, quoteDecimals, archive, ...request,
+    freshness: deriveStockTokenTradeHistoryArchiveFreshness({requestedEnd: request.requestedEnd, currentUntil: published.timestamp})};
+  const derived = projectMarketHistory({
+    sourceInput, quoteDecimals, coverage: segments, candles,
+    resolutionOwnerMonths: archive.resolutionMembers.map(member => member.ownerMonth),
+  });
+  if (!derived) return {...common, status: "unavailable", reason: "outside_published_coverage"};
+  return {...common, status: "available", ...derived};
 };

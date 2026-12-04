@@ -103,13 +103,19 @@ export const protocolCapabilityDescriptorSchema = jsonObject({
 }).strict();
 export type ProtocolCapabilityDescriptor = z.infer<typeof protocolCapabilityDescriptorSchema>;
 
+export const deploymentEvidenceSchema = z.array(jsonObject({
+  chainId: evmChainIdSchema, evidence: officialIdentityEvidenceSchema,
+}).strict()).min(1).refine(entries => isStrictlyOrderedUnique(entries.map(entry => entry.chainId)),
+  "Deployment evidence must be unique and ordered by chain.");
+export type DeploymentEvidence = z.infer<typeof deploymentEvidenceSchema>;
+
 export const protocolPackageDescriptorSchema = jsonObject({
   protocolId: protocolIdSchema,
   familyId: protocolFamilyIdSchema,
   versionDisplayName: generalSingleLineTextSchema,
   packageContractVersion: protocolPackageContractVersionSchema,
   supportLevel: supportLevelSchema,
-  identityEvidence: officialIdentityEvidenceSchema,
+  identityEvidence: deploymentEvidenceSchema,
   sdkDependencies: z.array(protocolSdkDependencySchema),
   deployments: z.array(protocolDeploymentIdentitySchema).min(1),
   capabilities: z.array(protocolCapabilityDescriptorSchema),
@@ -137,6 +143,10 @@ export const protocolPackageDescriptorSchema = jsonObject({
         message: `Protocol package ${label} must be unique and ordered.`,
       });
     }
+  }
+  const chains = new Set(value.deployments.map(entry => entry.chainId));
+  if (chains.size !== value.identityEvidence.length || value.identityEvidence.some(entry => !chains.has(entry.chainId))) {
+    context.addIssue({code: "custom", message: "Official evidence must cover exactly the registered deployment chains."});
   }
   if (value.deployments.some((deployment) => deployment.protocolId !== value.protocolId)) {
     context.addIssue({

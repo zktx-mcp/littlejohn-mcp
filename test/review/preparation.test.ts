@@ -95,6 +95,16 @@ describe("shared direct exchange flow", () => {
     } finally { await test.dispose(); }
   });
 
+  it("rejects the Ethereum price pool in the Robinhood swap review", async () => {
+    const test = coordinatorFixture();
+    try {
+      const request = {...test.input.request, poolId: parseHash32("0x21c67e77068de97969ba93d4aab21826d33ca12bb9f565d8496e8fda8a82ca27")};
+      expect(await test.coordinator.start(request, new AbortController().signal))
+        .toMatchObject({state: "blocked", failure: {error: {code: "exchange_pool_unsupported"}}});
+      expect(test.readsCall).not.toHaveBeenCalled();
+    } finally { await test.dispose(); }
+  });
+
   it("refuses a missing completion and a ledger change after dependency observation", async () => {
     for (const defect of ["missing_complete", "changed_revision"] as const) {
       const test = coordinatorFixture();

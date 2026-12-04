@@ -1,9 +1,9 @@
-import { priceInterfaceBindings } from "../stock-token-prices/interface-fixture.js";
-import { createPriceFixture, oversizedCandidateResponse } from "../stock-token-prices/fixture.js";
-import type { StockTokenPriceReadPort } from "../../src/stock-token-prices/ports.js";
+import { priceInterfaceBindings } from "../market-prices/interface-fixture.js";
+import { createPriceFixture, oversizedCandidateResponse } from "../market-prices/fixture.js";
+import type { MarketPriceReadPort } from "../../src/market-prices/ports.js";
 import { parseMarketCliCommand, runMarketCliCommand } from "../../src/interfaces/market-cli.js";
 import { LocalOperationClient } from "../../src/interfaces/operation-client.js";
-import { chainStatusInterface, stockTokenPricesInterface, stockTokenTradeHistoryInterface, stockTokensInterface } from "../../src/interfaces/identities.js";
+import { chainStatusInterface, poolPricesInterface, stockTokenTradeHistoryInterface, marketAssetsInterface } from "../../src/interfaces/identities.js";
 import { publicReadResponseLimitBytes } from "../../src/runtime/http-limits.js";
 import { openTestOwnerSession } from "./owner-session-harness.js";
 import { captureCanonicalJson, parseCapabilityInput, parseCapabilitySuccess, sourceReferenceSchema } from "../../src/core/index.js";
@@ -130,7 +130,7 @@ const interfaceManifest = () => extendInterfaceSupportManifest(extendProtocolHar
   )),
 ));
 
-const createRoutes = async (walletData?: unknown, prices?: StockTokenPriceReadPort, secondary?: ChainHandlerHarness): Promise<{
+const createRoutes = async (walletData?: unknown, prices?: MarketPriceReadPort, secondary?: ChainHandlerHarness): Promise<{
   readonly routes: RuntimeRouteRegistry;
   readonly chain: ChainHandlerHarness;
   readonly manifest: ReturnType<typeof interfaceManifest>;
@@ -216,11 +216,11 @@ describe("public read HTTP routes", () => {
     let client: LocalOperationClient | undefined;
     try {
       const { routes } = await createRoutes(undefined, fixture.application);
-      const command = parseMarketCliCommand(["market", "stock-token-prices", "AAPL", "--json"]);
+      const command = parseMarketCliCommand(["market", "pool-prices", "AAPL", "--json"]);
       const runtime = {
         async dispatchRuntimeRequest(request) {
           expect(request.requestClass).toBe("local_control");
-          expect(request.path).toBe("/api/v1/internal/control/stock-token-price-queries");
+          expect(request.path).toBe("/api/v1/internal/control/pool-price-queries");
           const result = await invoke(routes, "POST", request.path, request.body);
           expect(result).toEqual({ ok: false, problem: { type: "about:blank", status: 502,
             title: "Pool candidate response too large", code: "pool_candidate_response_too_large",
@@ -275,9 +275,9 @@ describe("public read HTTP routes", () => {
     const fixture = createPriceFixture();
     try {
       const { routes, chain } = await createRoutes(undefined, fixture.application);
-      for (const identity of [stockTokenPricesInterface, stockTokenTradeHistoryInterface, stockTokensInterface]) {
+      for (const identity of [poolPricesInterface, stockTokenTradeHistoryInterface, marketAssetsInterface]) {
         const path = identity.http.path;
-        const body = parseCapabilityInput(identity.definition, identity === stockTokensInterface ? {} : {symbol: "AAPL"});
+        const body = parseCapabilityInput(identity.definition, identity === marketAssetsInterface ? {} : {symbol: "AAPL"});
         const match = routes.match("POST", path);
         expect(match.status).toBe("matched");
         if (match.status !== "matched") throw new Error("Expected Market control route.");

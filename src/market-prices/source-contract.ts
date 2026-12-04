@@ -4,7 +4,7 @@ import {evmAddressSchema, type EvmAddress} from "../evm/identities.js";
 import { productChainId, productUsdgAsset } from "../registry/client.js";
 
 import { poolPriceProtocolSchema } from "../protocols/pool-price-contract.js";
-import { stockTokenPricesErrorDefinitions } from "./error-definitions.js";
+import { poolPricesErrorDefinitions } from "./error-definitions.js";
 
 export const poolCandidateProtocolSchema = poolPriceProtocolSchema;
 export type PoolCandidateProtocol = z.infer<typeof poolCandidateProtocolSchema>;
@@ -57,7 +57,7 @@ export const poolCandidateSourceResultSchema = jsonObject({
 export type PoolCandidateSourceResult = z.infer<typeof poolCandidateSourceResultSchema>;
 
 export const poolCandidateSourceFailureCodes = [
-  "source_unavailable", "source_inconsistent", "rate_limited", stockTokenPricesErrorDefinitions[0].code,
+  "source_unavailable", "source_inconsistent", "rate_limited", poolPricesErrorDefinitions[0].code,
 ] as const;
 export class PoolCandidateSourceError extends Error {
   constructor(readonly code: typeof poolCandidateSourceFailureCodes[number]) {

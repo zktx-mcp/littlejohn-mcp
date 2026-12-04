@@ -17,7 +17,7 @@ import {interfaceReadCapabilityRegistry} from "./identities.js";
 import {PresentationWorkBudget} from "./presentation-work.js";
 import {boundedSnapshotResource} from "./mcp-app/snapshot-record.js";
 import {admitMcpToolResultForDelivery, createMcpSnapshotResult} from "./mcp-result.js";
-import {formatImmutableReadResult, immutableReadContractRegistry, immutableReadResultContract,
+import {formatImmutableReadResult, currentImmutableReadContract, immutableReadResultContract,
   immutableReadResultIdentity, immutableReadInterfaceErrorMappings, type ImmutableReadInput, type ImmutableReadTransport} from "./immutable-read-contracts.js";
 
 type ReadResult = {readonly ok: true; readonly value: CanonicalJson} | {readonly ok: false; readonly failure: ApplicationFailure};
@@ -49,7 +49,7 @@ export class ImmutableReadApplication {
 
   getResult(input: ImmutableReadInput, signal: AbortSignal): Promise<{readonly ok: true; readonly value: ImmutableReadTransport} | {readonly ok: false; readonly failure: ApplicationFailure}> {
     return this.#run(signal, async currentSignal => {
-      const entry = immutableReadContractRegistry.requireIdentity(input.contractId, "1");
+      const entry = currentImmutableReadContract(input.contractId);
       const command = entry.parseNormalizedInput(input.input);
       const permit = this.ports.work.reserveRead(new TextEncoder().encode(canonicalJsonStringify(command)).length);
       try {
@@ -75,7 +75,7 @@ export class ImmutableReadApplication {
   }
 
   async #read(input: ImmutableReadInput, signal: AbortSignal): Promise<ReadResult> {
-    const entry = immutableReadContractRegistry.requireIdentity(input.contractId, "1");
+    const entry = currentImmutableReadContract(input.contractId);
     const command = entry.parseNormalizedInput(input.input);
     let value: unknown;
     if (entry.contract === accountAssetApplicationContracts.collection) {

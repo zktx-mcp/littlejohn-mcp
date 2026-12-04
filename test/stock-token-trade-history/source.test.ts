@@ -14,7 +14,7 @@ import {
   type StockTokenTradeHistorySourceInput,
 } from "../../src/stock-token-trade-history/source-contract.js";
 import {
-  deriveStockTokenTradeHistoryPublicData,
+  projectMarketHistory, stockTokenTradeHistoryAvailableSourceSchema,
 } from "../../src/stock-token-trade-history/source-semantics.js";
 import {
   createStockTokenTradeHistoryCoverageConflictFixture,
@@ -24,6 +24,7 @@ import {
   createStockTokenTradeHistoryMultiMonthSourceFixture,
   createStockTokenTradeHistoryPositivePreviousOwnerFixture,
   createStockTokenTradeHistorySourceFixture,
+  retainedHistorySourceFixture, tradeBeforeMonthCutoffFixture,
 } from "./source-fixture.js";
 
 const request = (
@@ -71,6 +72,64 @@ describe("StockTokenTradeHistorySource", () => {
       concurrentMemberReads: 2,
       deadlineMilliseconds: 60_000,
     });
+  });
+
+  it.each([
+    ["71", "01:00", true], ["71", "00:00", true], ["69", "01:00", false],
+  ] as const)("checks the retained August month cutoff before coalescing at block %s, time %s", async (height, time, valid) => {
+    const local = "2026-08-12T02:00:00.000Z";
+    const source = createStockTokenTradeHistorySource({transport: retainedHistorySourceFixture().transport, now: () => new Date(local)});
+    try {
+      const result = await source.read(request({
+        requestedStart: `2026-08-05T${time}:00.000Z`, requestedEnd: `2026-08-12T${time}:00.000Z`, resolution:"1h",
+        canonicalBlock: {...request().canonicalBlock, blockNumber: height, blockTimestamp:`2026-08-12T${time}:00.000Z`},
+      }));
+      expect(result).toMatchObject(valid ? {status:"available", observedAt:local, root:{currentUntil:{timestamp:"2026-08-24T07:00:00.000Z"}}}
+        : {status:"unavailable",reason:"trade_history_inconsistent", scope:"selected_period"});
+    } finally { await source.close(); }
+  });
+
+  it("checks trade blocks against the inner cutoff from the month even with wider resolution coverage", async () => {
+    const reader = createStockTokenTradeHistorySource({transport: tradeBeforeMonthCutoffFixture().transport});
+    try {
+      expect(await reader.read(request())).toMatchObject({
+        status:"unavailable", reason:"trade_history_inconsistent", scope:"selected_period",
+      });
+    } finally { await reader.close(); }
+  });
+
+  it.each([["00:01:00",true],["00:00:40",false]] as const)("compares a Robinhood trade minute with a cut request at %s", async (hour, valid) => {
+    const transport = createStockTokenTradeHistoryMultiMonthSourceFixture().transport;
+    const reader = createStockTokenTradeHistorySource({transport});
+    try {
+      // Stored July trades in blocks 21/22 contributed to the 00:01 minute.
+      const end = `2026-07-01T${hour}.000Z`;
+      const result = await reader.read(request({requestedStart:`2026-06-30T${hour}.000Z`,requestedEnd:end,
+        canonicalBlock:{...request().canonicalBlock,blockNumber:"24",blockTimestamp:end}}));
+      if (valid) {
+        expect(result.status).toBe("available");
+        if (result.status === "available") expect(result.candles.at(-1)?.observedStart).toBe("2026-07-01T00:01:00.000Z");
+      } else expect(result).toMatchObject({status:"unavailable",reason:"trade_history_inconsistent",scope:"selected_period"});
+    } finally {await reader.close();}
+  });
+
+  it("rejects the retained 15-minute candle with inconsistent volumes", async () => {
+    const source = createStockTokenTradeHistorySource({transport: retainedHistorySourceFixture().transport});
+    try {
+      expect(await source.read(request())).toMatchObject({status:"unavailable",reason:"trade_history_inconsistent",scope:"selected_period"});
+    } finally { await source.close(); }
+  });
+
+  it("bounds the canonical coverage delivered by the SourcePort after merging", () => {
+    const atMinute = (minute: number) => new Date(Date.UTC(2026, 7, 1, 0, minute)).toISOString();
+    const coverage = Array.from({length: 513}, (_, i) => ({
+      poolId: "0x" + (i % 2 === 0 ? "a" : "b").repeat(64),
+      fromTimestamp: atMinute(i), untilTimestamp: atMinute(i + 1),
+      fromBlock: String(i), untilBlock: String(i + 1),
+    }));
+    const schema = stockTokenTradeHistoryAvailableSourceSchema.shape.coverage;
+    expect(schema.safeParse(coverage.slice(0, 512)).success).toBe(true);
+    expect(schema.safeParse(coverage).success).toBe(false);
   });
 
   it("rejects a non-canonical resolution before provider work", async () => {
@@ -149,12 +208,14 @@ describe("StockTokenTradeHistorySource", () => {
     ]);
     expect(memberReads).toHaveLength(3);
     expect(memberReads.every((read) => read.until > read.from)).toBe(true);
-    const publicData = deriveStockTokenTradeHistoryPublicData({
+    const publicData = projectMarketHistory({
+      quoteDecimals: 6,
       sourceInput,
       coverage: result.coverage,
       resolutionOwnerMonths: result.resolutionMembers.map((entry) => entry.ownerMonth),
       candles: result.candles,
     });
+    if (!publicData) throw new Error("Expected available chart coverage.");
     expect(publicData.positions[0]).toMatchObject({
       coverage: "complete",
       poolId: expect.any(String),
@@ -210,13 +271,13 @@ describe("StockTokenTradeHistorySource", () => {
     const fixture = createStockTokenTradeHistorySourceFixture();
     const source = createStockTokenTradeHistorySource({ transport: fixture.transport });
     const result = await source.read(request({
-      requestedStart: "2026-08-23T07:01:00.000Z",
-      requestedEnd: "2026-08-24T06:50:00.000Z",
+      requestedStart: "2026-08-24T06:50:00.000Z",
+      requestedEnd: "2026-08-25T06:50:00.000Z",
       canonicalBlock: {
         chainId: "eip155:4663",
-        blockNumber: "100",
+        blockNumber: "101",
         blockHash: `0x${"e".repeat(64)}`,
-        blockTimestamp: "2026-08-24T06:50:00.000Z",
+        blockTimestamp: "2026-08-25T06:50:00.000Z",
       },
     }));
     if (result.status !== "available") throw new TypeError("Expected available source fixture.");
@@ -264,12 +325,14 @@ describe("StockTokenTradeHistorySource", () => {
       ["2026-08-31T00:00:00.000Z", "2026-09-02T00:00:00.000Z"],
     ]);
     expect(memberReads).toBe(4);
-    const publicData = deriveStockTokenTradeHistoryPublicData({
+    const publicData = projectMarketHistory({
+      quoteDecimals: 6,
       sourceInput,
       coverage: result.coverage,
       resolutionOwnerMonths: result.resolutionMembers.map((entry) => entry.ownerMonth),
       candles: result.candles,
     });
+    if (!publicData) throw new Error("Expected available chart coverage.");
     expect(publicData.positions.find((position) => position.candle !== null)).toMatchObject({
       coverage: "partial",
       poolId: expect.any(String),
@@ -310,12 +373,14 @@ describe("StockTokenTradeHistorySource", () => {
     expect(result.resolutionMembers).toEqual([]);
     expect(result.candles).toEqual([]);
     expect(memberReads).toBe(2);
-    const publicData = deriveStockTokenTradeHistoryPublicData({
+    const publicData = projectMarketHistory({
+      quoteDecimals: 6,
       sourceInput,
       coverage: result.coverage,
       resolutionOwnerMonths: [],
       candles: [],
     });
+    if (!publicData) throw new Error("Expected available chart coverage.");
     expect(publicData.positions.find((position) => position.coverage === "partial"))
       .toMatchObject({ coverage: "partial", poolId: null, candle: null });
     expect(publicData.positions.some((position) => position.coverage === "unavailable"))
@@ -356,12 +421,14 @@ describe("StockTokenTradeHistorySource", () => {
     expect(result.resolutionMembers).toEqual([]);
     expect(result.candles).toEqual([]);
     expect(memberReads).toBe(3);
-    const publicData = deriveStockTokenTradeHistoryPublicData({
+    const publicData = projectMarketHistory({
+      quoteDecimals: 6,
       sourceInput,
       coverage: result.coverage,
       resolutionOwnerMonths: [],
       candles: [],
     });
+    if (!publicData) throw new Error("Expected available chart coverage.");
     expect(publicData.positions.find((position) => position.coverage === "partial"))
       .toMatchObject({ coverage: "partial", poolId: null, candle: null });
     await source.close();
@@ -832,11 +899,13 @@ describe("StockTokenTradeHistorySource", () => {
       }),
     });
     await expect(source.read(request({
+      requestedStart: "2026-08-02T07:00:00.000Z",
+      requestedEnd: "2026-08-03T07:00:00.000Z",
       canonicalBlock: {
         chainId: "eip155:4663",
         blockNumber: "50",
         blockHash: `0x${"5".repeat(64)}`,
-        blockTimestamp: "2026-08-24T07:00:00.000Z",
+        blockTimestamp: "2026-08-03T07:00:00.000Z",
       },
     }))).resolves.toMatchObject({
       status: "unavailable",

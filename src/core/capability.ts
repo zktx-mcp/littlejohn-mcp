@@ -87,7 +87,7 @@ export type CapabilityData<Definition> = Definition extends ReadCapabilityDefini
 
 interface InternalReadCapabilityDefinition<Input, Data> {
   readonly capabilityId: CapabilityId;
-  readonly contractVersion: "1";
+  readonly contractVersion: "1" | "2";
   readonly maximumSuccessUtf8Bytes: number;
   readonly failureCodes: readonly SnakeCaseCode[];
   readonly conclusionIds: readonly string[];
@@ -143,7 +143,7 @@ const canonicalUnique = (values: readonly string[]): readonly string[] => Object
 
 export interface CapabilityDefinitionSnapshot {
   readonly capabilityId: CapabilityId;
-  readonly contractVersion: "1";
+  readonly contractVersion: "1" | "2";
   readonly maximumSuccessUtf8Bytes: number;
   readonly failureCodes: readonly SnakeCaseCode[];
   readonly inputSchema: CanonicalJson;
@@ -163,7 +163,7 @@ interface InternalDefinitionRecord<Input, Data> extends InternalReadCapabilityDe
 
 export interface CapabilityExecutionDefinition<Input, Data> {
   readonly capabilityId: CapabilityId;
-  readonly contractVersion: "1";
+  readonly contractVersion: "1" | "2";
   readonly maximumSuccessUtf8Bytes: number;
   readonly failureCodes: readonly SnakeCaseCode[];
   readonly replayDefinition: EvidenceReplayDefinition;
@@ -369,7 +369,7 @@ export const defineReadCapability = <Input, Data>(options: {
   readonly nativeChainIdSchema: ZodType<string>;
   readonly nativeEvidence: ReturnType<typeof createEvidenceSchemaSet>;
   readonly capabilityId: string;
-  readonly contractVersion: "1";
+  readonly contractVersion: "1" | "2";
   readonly inputSchema: ZodType<Input>;
   readonly dataSchema: ZodType<Data>;
   readonly maximumSuccessUtf8Bytes?: number;

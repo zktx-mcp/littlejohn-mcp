@@ -34,7 +34,7 @@ export { defaultTokenRank } from "./default-stock-tokens.js";
 
 export { productDisplayName, productIdentifier, productChainId, productChainNumericId, ethereumMainnetId, productChainIds } from "./product-identity.js";
 
-export { productUsdgAsset } from "./product-assets.js";
+export { ethereumMarketAssets, ethereumUsdc, ethereumUsdcDecimals, productUsdgAsset } from "./product-assets.js";
 
 
 

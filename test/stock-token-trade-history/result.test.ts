@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {getCapabilityDefinitionSnapshot, parseUtcTimestamp} from "../../src/core/index.js";
 import {chainAnchorSchema} from "../../src/evm/primitives.js";
+import {uint256DecimalSchema} from "../../src/evm/amounts.js";
 import {parseEvmAddress} from "../../src/evm/identities.js";
 import {
   assertStockTokenTradeHistoryData,
@@ -22,26 +23,64 @@ import {
 import {createStockTokenTradeHistorySource} from "../../src/stock-token-trade-history/source.js";
 import { stockFactoryVerificationSchema } from "../../src/registry/index.js";
 import {stockTokenTradeHistorySourceResolution} from "../../src/stock-token-trade-history/source-semantics.js";
-import {deriveStockTokenTradeHistoryPublicData} from "../../src/stock-token-trade-history/source-semantics.js";
+import {projectMarketHistory, stockTokenTradeHistoryCoverageSegmentSchema} from "../../src/stock-token-trade-history/source-semantics.js";
 import { stockTokenTradeHistoryDataSchema } from "../../src/stock-token-trade-history/result.js";
 import {stockTokenTradeHistoryAvailableFixture, stockTokenTradeHistoryUnavailableFixture} from "../interfaces/stock-token-trade-history-fixture.js";
 import {
   createStockTokenTradeHistoryCrossPoolFixture,
   createStockTokenTradeHistoryIncompleteWithSwapFixture,
-  createStockTokenTradeHistoryPositivePreviousOwnerFixture,
+  createStockTokenTradeHistoryPositivePreviousOwnerFixture, emptyPreviousOwnerFixture,
+  augustResolutionFixture, type StockTokenTradeHistorySourceFixture,
 } from "./source-fixture.js";
 
 const request = { symbol: "AAPL", period: { count: 1, unit: "day" as const } };
-const availableData = () => assertStockTokenTradeHistoryData(
-  request,
-  stockTokenTradeHistoryAvailableFixture().data as unknown as StockTokenTradeHistoryData,
-);
-const unavailableData = () => assertStockTokenTradeHistoryData(
-  request,
-  stockTokenTradeHistoryUnavailableFixture().data as unknown as StockTokenTradeHistoryData,
-);
+const availableData = () => {
+  const data = assertStockTokenTradeHistoryData(request, stockTokenTradeHistoryAvailableFixture().data);
+  if (data.status !== "available" || !("officialAsset" in data)) throw new Error("Expected Robinhood history.");
+  return data;
+};
+const unavailableData = () => {
+  const data = assertStockTokenTradeHistoryData(request, stockTokenTradeHistoryUnavailableFixture().data);
+  if (data.status !== "unavailable" || !("officialAsset" in data)) throw new Error("Expected unavailable Robinhood history.");
+  return data;
+};
+
+const annualRequest = {symbol: "AAPL", period: {count: 1, unit: "year"}} as const;
+const readAnnualChart = async (
+  fixture: StockTokenTradeHistorySourceFixture, block: ReturnType<typeof chainAnchorSchema.parse>,
+) => {
+  const baseline = availableData();
+  const selected = stockTokenTradeHistoryRequestAtBlock(annualRequest, block);
+  const reader = createStockTokenTradeHistorySource({transport: fixture.transport, now: () => new Date("2027-09-01T00:01:00.000Z")});
+  try {
+    const source = await reader.read({
+      baseCurrencyAddress: baseline.officialAsset.member.contractAddress,
+      baseCurrencyDecimals: baseline.tokenDecimals.value,
+      requestedStart: selected.requestedStart, requestedEnd: selected.requestedEnd,
+      canonicalBlock: block, resolution: selected.resolution.label,
+    });
+    const data = createStockTokenTradeHistoryArchiveResult({
+      request: annualRequest, officialAsset: baseline.officialAsset, block,
+      stockFactory: stockFactoryVerificationSchema.parse({...baseline.stockFactory, block}),
+      tokenDecimals: baseline.tokenDecimals.value, source,
+    });
+    if (data.status !== "available" || !("officialAsset" in data)) throw new Error("Expected a Robinhood chart.");
+    return data;
+  } finally { await reader.close(); }
+};
 
 describe("Stock Token trade-history period and result ownership", () => {
+  it("rejects a retained Robinhood cutoff that contradicts the request header", () => {
+    const data = availableData();
+    if (!("officialAsset" in data)) throw new Error("Expected Robinhood archive.");
+    // The request header is block 100 at 07:00. It cannot precede the first
+    // block at that minute while already carrying the cutoff timestamp.
+    const root = {...data.archive.root, currentUntil:{...data.archive.root.currentUntil,
+      blockNumber: uint256DecimalSchema.parse("101")}};
+    expect(() => assertStockTokenTradeHistoryData(request, {...data,archive:{...data.archive,root}}))
+      .toThrow("Collection cutoff contradicts");
+  });
+
   it("admits ambiguous official identities only in strict canonical order", () => {
     const available = availableData();
     if (!("officialAsset" in available)) throw new Error("Expected official asset fixture.");
@@ -124,24 +163,25 @@ describe("Stock Token trade-history period and result ownership", () => {
   it("preserves both material published-coverage limitations in semantic order", () => {
     const available = availableData();
     if (available.status !== "available") throw new TypeError("Expected available fixture data.");
-    const derived = deriveStockTokenTradeHistoryPublicData({
-      sourceInput: {
-        baseCurrencyAddress: available.officialAsset.member.contractAddress,
-        baseCurrencyDecimals: available.tokenDecimals.value,
-        requestedStart: available.requestedStart,
-        requestedEnd: available.requestedEnd,
-        canonicalBlock: available.block,
-        resolution: available.resolution.label,
-      },
-      coverage: [{
-        fromTimestamp: "2026-08-23T08:00:00.000Z",
-        poolId: Object.keys(available.archive.pools)[0]!,
-        untilTimestamp: "2026-08-24T06:00:00.000Z",
-      }],
+    const sourceInput = {
+      baseCurrencyAddress: available.officialAsset.member.contractAddress,
+      baseCurrencyDecimals: available.tokenDecimals.value,
+      requestedStart: available.requestedStart, requestedEnd: available.requestedEnd,
+      canonicalBlock: available.block, resolution: available.resolution.label,
+    };
+    const coverage = stockTokenTradeHistoryCoverageSegmentSchema.parse({
+      fromTimestamp: "2026-08-23T08:00:00.000Z", fromBlock: "75",
+      poolId: Object.keys(available.archive.pools)[0]!,
+      untilTimestamp: "2026-08-24T06:00:00.000Z", untilBlock: "98",
+    });
+    const derived = projectMarketHistory({
+      quoteDecimals: 6, sourceInput, coverage: [coverage],
       resolutionOwnerMonths: ["2026-08"],
       candles: [],
     });
-    expect(derived.coverageSummary).toEqual({
+    if (!derived) throw new Error("Expected available chart coverage.");
+    expect(derived.coverage).toEqual({
+      fromTimestamp: "2026-08-23T08:00:00.000Z", untilTimestamp: "2026-08-24T06:00:00.000Z",
       status: "partial",
       limitations: ["before_published_coverage", "after_published_coverage"],
     });
@@ -258,55 +298,25 @@ describe("Stock Token trade-history period and result ownership", () => {
   });
 
   it("carries the three producer semantic edge cases into exact public positions", async () => {
-    const baseline = availableData();
-    if (baseline.status !== "available") throw new TypeError("Expected available fixture data.");
     const block = chainAnchorSchema.parse({
       chainId: "eip155:4663",
       blockNumber: "10000000",
       blockHash: `0x${"8".repeat(64)}`,
       blockTimestamp: "2027-09-01T00:01:00.000Z",
     });
-    const stockFactory = stockFactoryVerificationSchema.parse({
-      ...baseline.stockFactory,
-      block,
-    });
-    const requestInput = {
-      symbol: "AAPL",
-      period: { count: 1 as const, unit: "year" as const },
-    };
-    const selected = stockTokenTradeHistoryRequestAtBlock(requestInput, block);
-    const build = async (
-      createFixture: () => ReturnType<typeof createStockTokenTradeHistoryPositivePreviousOwnerFixture>,
-    ) => {
-      const fixture = createFixture();
-      const source = createStockTokenTradeHistorySource({
-        transport: fixture.transport,
-        now: () => new Date("2027-09-01T00:01:00.000Z"),
-      });
-      try {
-        const sourceResult = await source.read({
-          baseCurrencyAddress: baseline.officialAsset.member.contractAddress,
-          baseCurrencyDecimals: baseline.tokenDecimals.value,
-          requestedStart: selected.requestedStart,
-          requestedEnd: selected.requestedEnd,
-          canonicalBlock: block,
-          resolution: selected.resolution.label,
-        });
-        return createStockTokenTradeHistoryArchiveResult({
-          request: requestInput,
-          officialAsset: baseline.officialAsset,
-          block,
-          stockFactory,
-          tokenDecimals: baseline.tokenDecimals.value,
-          source: sourceResult,
-        });
-      } finally {
-        await source.close();
-      }
-    };
-
-    const positive = await build(createStockTokenTradeHistoryPositivePreviousOwnerFixture);
-    if (positive.status !== "available") throw new TypeError("Expected positive edge data.");
+    const positive = await readAnnualChart(createStockTokenTradeHistoryPositivePreviousOwnerFixture(), block);
+    const empty = await readAnnualChart(emptyPreviousOwnerFixture(), block);
+    expect(empty.archive.resolutionMembers.map(member => member.ownerMonth)).toEqual(["2026-08"]);
+    expect(empty.positions[0]).toMatchObject({naturalStart:"2026-08-31T00:00:00.000Z",
+      representedStart:"2026-09-01T00:01:00.000Z",coverage:"partial",poolId:null,candle:null});
+    expect(() => assertStockTokenTradeHistoryData(annualRequest, empty)).not.toThrow();
+    expect(empty.archive.monthMembers.map(member => member.ownerMonth)).toEqual(["2026-08", "2026-09"]);
+    expect(() => assertStockTokenTradeHistoryData(annualRequest, {...empty, archive: {...empty.archive,
+      monthMembers: empty.archive.monthMembers.filter(member => member.ownerMonth !== "2026-09")}}))
+      .toThrow("month files disagree with the retained coverage");
+    const wrongMember = {...empty.archive.resolutionMembers[0]!,ownerMonth:"2026-07"};
+    expect(() => assertStockTokenTradeHistoryData(annualRequest, {...empty,archive:{...empty.archive,
+      resolutionMembers:[wrongMember]}})).toThrow();
     const positivePosition = positive.positions.find((position) => position.candle !== null);
     expect(positivePosition).toMatchObject({
       coverage: "partial",
@@ -323,7 +333,7 @@ describe("Stock Token trade-history period and result ownership", () => {
         candle: expect.objectContaining({ intervalStart: "2026-08-31T00:00:00.000Z" }),
       })]),
     });
-    expect(() => assertStockTokenTradeHistoryData(requestInput, {
+    expect(() => assertStockTokenTradeHistoryData(annualRequest, {
       ...positive,
       positions: positive.positions.map((position) => position === positivePosition
         ? { ...position, coverage: "complete" as const }
@@ -334,8 +344,7 @@ describe("Stock Token trade-history period and result ownership", () => {
       createStockTokenTradeHistoryIncompleteWithSwapFixture,
       createStockTokenTradeHistoryCrossPoolFixture,
     ]) {
-      const data = await build(createFixture);
-      if (data.status !== "available") throw new TypeError("Expected partial edge data.");
+      const data = await readAnnualChart(createFixture(), block);
       expect(data.positions.find((position) => position.coverage === "partial"))
         .toMatchObject({ coverage: "partial", poolId: null, candle: null });
       expect(projectStockTokenTradeHistoryEvidenceStages(data).archive.claim).toMatchObject({
@@ -350,6 +359,38 @@ describe("Stock Token trade-history period and result ownership", () => {
           position.poolId === null ? [] : [position.poolId]))].sort(),
       );
     }
+  });
+
+  it("admits only month files that can contribute to the chart window", () => {
+    const data = availableData();
+    const august = data.archive.monthMembers[0]!;
+    expect(august.ownerMonth).toBe("2026-08");
+    const october = {ownerMonth: "2026-10", member: {...august.member,
+      logicalId: august.member.logicalId.replace("2026-08", "2026-10")}};
+    expect(() => assertStockTokenTradeHistoryData(request, {...data, archive: {...data.archive,
+      monthMembers: [...data.archive.monthMembers, october]}})).toThrow("month files disagree with the retained coverage");
+  });
+
+  it("requires September only when the August resolution file depends on the crossing cell", async () => {
+    const block = chainAnchorSchema.parse({chainId: "eip155:4663", blockNumber: "9000500",
+      blockHash: "0x" + "8".repeat(64), blockTimestamp: "2026-08-31T12:00:00.000Z"});
+    const onlyCrossing = await readAnnualChart(emptyPreviousOwnerFixture(), block);
+    const otherAugustCell = await readAnnualChart(augustResolutionFixture(), block);
+    for (const chart of [onlyCrossing, otherAugustCell]) {
+      expect(chart.archive.resolutionMembers.map(member => member.ownerMonth)).toEqual(["2026-08"]);
+      expect(chart.positions.at(-1)).toMatchObject({naturalStart: "2026-08-31T00:00:00.000Z",
+        naturalEnd: "2026-09-02T00:00:00.000Z", representedEnd: block.blockTimestamp,
+        candle: null, poolId: null, coverage: "partial"});
+      expect(() => assertStockTokenTradeHistoryData(annualRequest, chart)).not.toThrow();
+    }
+    expect(onlyCrossing.positions.filter(p => p.coverage !== "unavailable")).toHaveLength(1);
+    expect(onlyCrossing.archive.monthMembers.map(m => m.ownerMonth)).toEqual(["2026-08", "2026-09"]);
+    expect(() => assertStockTokenTradeHistoryData(annualRequest, {...onlyCrossing, archive: {...onlyCrossing.archive,
+      monthMembers: onlyCrossing.archive.monthMembers.filter(m => m.ownerMonth !== "2026-09")}}))
+      .toThrow("resolution owner differs from the represented positions");
+    expect(otherAugustCell.positions.at(-2)).toMatchObject({naturalStart: "2026-08-29T00:00:00.000Z",
+      naturalEnd: "2026-08-31T00:00:00.000Z", candle: null, coverage: "complete"});
+    expect(otherAugustCell.archive.monthMembers.map(m => m.ownerMonth)).toEqual(["2026-08"]);
   });
 
   it("re-admits identities and observation time on stage-complete unavailable results", () => {

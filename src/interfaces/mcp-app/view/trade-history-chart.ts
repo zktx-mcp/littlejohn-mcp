@@ -1,3 +1,4 @@
+import {historyCurrencyUnits} from "../../stock-token-trade-history-presentation.js";
 import { presentationCopy as copy } from "../../presentation-copy.js";
 import {
   CandlestickSeries,
@@ -154,7 +155,7 @@ export const projectTradeHistoryChart = (
       time,
       value: approximateRawUnits(
         position.candle.quoteVolumeRaw,
-        series.archive.root.usdgDecimals,
+        historyCurrencyUnits(series).quoteDecimals,
       ),
     }));
     directions.push(priceDirection(position.candle));
@@ -185,7 +186,7 @@ export const createTradeHistoryChartPresentation = (
   container.setAttribute("role", "img");
   container.setAttribute(
     "aria-label",
-    `${label}. Price candles above and USDG quote volume below share the requested time range from ${series.requestedStart} inclusive to ${series.requestedEnd} exclusive. Dashed vertical boundaries mark those exact bounds. Partial candles remain complete stored natural intervals and may include activity outside represented request bounds. Exact values and gaps are available in ${copy.label.chartData}.`,
+    `${label}. Price candles above and ${historyCurrencyUnits(series).quote} quote volume below share the requested time range from ${series.requestedStart} inclusive to ${series.requestedEnd} exclusive. Dashed vertical boundaries mark those exact bounds. Partial candles remain complete stored natural intervals and may include activity outside represented request bounds. Exact values and gaps are available in ${copy.label.chartData}.`,
   );
   const requestStartBoundary = element("span", "chart-request-boundary chart-request-start");
   requestStartBoundary.setAttribute("aria-hidden", "true");

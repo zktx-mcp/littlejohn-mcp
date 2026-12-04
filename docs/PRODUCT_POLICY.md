@@ -121,6 +121,14 @@ Automatic defaults, new official Stock Token prices, charts and markets require
 active status. Display selection does not grant permission to trade. Existing
 asset balances, choices and stored results keep their original attribution.
 
+Market history uses the selected chain. Robinhood serves its covered Stock Token/USDG
+history. Ethereum ETH/USDC is registered but its history archive is not connected.
+
+Ethereum retained accounts use the ordered ERC-20 entries from the product asset
+registry. The first market uses native ETH as base and USDC as quote. WETH has
+its own ERC-20 balance and identity. [USDC issuer deployment](https://developers.circle.com/stablecoins/usdc-contract-addresses)
+and [Uniswap Ethereum deployments](https://developers.uniswap.org/docs/protocols/v4/deployments#ethereum-1).
+
 ## Default Stock Tokens
 
 <!-- Generated from defaultStockTokenManifest. Do not edit this section. -->
@@ -155,28 +163,34 @@ Canonical source: `defaultStockTokenManifest` for `eip155:4663`.
   Unsupported conclusions: Endpoint availability. Runtime availability. Safety.
 - Ethereum Mainnet: `L0 discovered` (`eip155:1`). [Ethereum chain identity](https://eips.ethereum.org/EIPS/eip-155#list-of-chain-ids).
   Coverage: Ethereum Mainnet network identity and chain ID. Exclusions: Endpoint availability. Protocol deployment or transaction support.
-- Implemented protocol support: `uniswap_v2` (L0 discovered).
+- Implemented protocol support: `uniswap_v2` (L0 discovered) on `eip155:4663`.
   Official identity source: [Uniswap](https://github.com/Uniswap/contracts/blob/f56eb0c6016361101d103ffd2754498c9893d107/deployments/4663.md) (`official_document`). Revision: `f56eb0c6016361101d103ffd2754498c9893d107`.
   Coverage: `robinhood_chain_uniswap_v2_factory_and_pair_init_code_hash_at_source_revision`.
   Supported conclusions: `factory_address_at_source_revision`, `pair_init_code_hash_at_source_revision`.
   Unsupported conclusions: `current_runtime_code`, `current_protocol_availability`, `pair_identity_or_liquidity`, `quote_or_execution_result`, `safety`.
   Exclusions: `all_other_deployments`, `runtime_code_and_state`, `pair_existence_and_liquidity`, `quote_and_execution_quality`, `safety`.
-- Implemented protocol support: `uniswap_v3` (L0 discovered).
+- Implemented protocol support: `uniswap_v3` (L0 discovered) on `eip155:4663`.
   Official identity source: [Uniswap](https://github.com/Uniswap/contracts/blob/37936185dee7decf681360ec799c124e0e034672/deployments/json/4663.json) (`official_document`). Revision: `37936185dee7decf681360ec799c124e0e034672`.
   Coverage: `robinhood_chain_uniswap_v3_factory_at_source_revision`.
   Supported conclusions: `factory_address_at_source_revision`.
   Unsupported conclusions: `current_runtime_code`, `liquidity`, `execution`, `safety`.
   Exclusions: `current_runtime_code_and_state`, `liquidity`, `execution`, `safety`.
-- Implemented protocol support: `uniswap_v4` (L0 discovered).
+- Implemented protocol support: `uniswap_v4` (L0 discovered) on `eip155:1`.
+  Official identity source: [Uniswap](https://github.com/Uniswap/contracts/blob/f56eb0c6016361101d103ffd2754498c9893d107/deployments/json/1.json) (`official_document`). Revision: `f56eb0c6016361101d103ffd2754498c9893d107`.
+  Coverage: `ethereum_mainnet_uniswap_v4_price_read_deployments`.
+  Supported conclusions: `contract_addresses_at_source_revision`.
+  Unsupported conclusions: `current_liquidity`, `execution`, `safety`.
+  Exclusions: `other_pools`, `swap_execution`.
+- Implemented protocol support: `uniswap_v4` (L0 discovered) on `eip155:4663`.
   Official identity source: [Uniswap](https://github.com/Uniswap/contracts/blob/502014cae668d512d76d2fe0df838f6990f4db53/deployments/json/4663.json) (`official_document`). Revision: `502014cae668d512d76d2fe0df838f6990f4db53`.
   Coverage: `robinhood_chain_uniswap_v4_contract_addresses_at_source_revision`.
   Supported conclusions: `contract_addresses_at_source_revision`.
   Unsupported conclusions: `current_runtime_code`, `current_liquidity`, `execution`, `safety`.
   Exclusions: `current_runtime_code_and_state`, `liquidity`, `execution`, `safety`.
 - Implemented wallet support: `wallet.account_selection` (MCP, CLI); `wallet.cancel_operation` (MCP, CLI); `wallet.connect` (MCP, CLI); `wallet.connection` (HTTP, MCP, CLI); `wallet.connection_change_review` (MCP); `wallet.disconnect` (MCP, CLI); `wallet.operation` (MCP, CLI); `wallet.select_account` (MCP, CLI).
-- Implemented transaction actions: `exchange.received_quantity@1` on `uniswap_v4` (L2 reviewed); `exchange.router_allowance@1` on `uniswap_v4` (L2 reviewed); `exchange.sent_quantity@1` on `uniswap_v4` (L2 reviewed); `exchange.token_allowance@1` on `uniswap_v4` (L2 reviewed).
-- Implemented MCP App presentation contracts: `account.assets@1`, `activity.get_transaction@1`, `activity.list_transactions@1`, `address.inspect@1`, `exchange.start_review@1`, `market.stock_token_prices@1`, `market.stock_token_trade_history@1`, `market.stock_tokens@1`, `signing.start_review@1`, `token.inspect@1`, `token.operation@1`, `token.selection@1`, `token.selection_change_review@1`, `token.selections@1`, `wallet.account_selection@1`, `wallet.connection@1`, `wallet.connection_change_review@1`, `wallet.operation@1`.
-- Available user-facing capabilities: `account.assets`, `account.balance`, `activity.get_transaction`, `activity.inspect_transaction`, `activity.list_transactions`, `address.inspect`, `chain.status`, `exchange.cancel_review`, `exchange.get_review`, `exchange.request`, `exchange.start_review`, `market.stock_token_prices`, `market.stock_token_trade_history`, `market.stock_tokens`, `signing.cancel_review`, `signing.get_review`, `signing.request_signature`, `signing.start_review`, `token.add_selection`, `token.inspect`, `token.operation`, `token.remove_selection`, `token.selection`, `token.selection_change_review`, `token.selections`, `transaction.inspect`, `uniswap_v2.quote_exact_input`, `uniswap_v4.list_pools`, `wallet.account_selection`, `wallet.cancel_operation`, `wallet.connect`, `wallet.connection`, `wallet.connection_change_review`, `wallet.disconnect`, `wallet.operation`, `wallet.select_account`.
+- Implemented transaction actions: `exchange.received_quantity@1` on `uniswap_v4` (L2 reviewed, eip155:4663); `exchange.router_allowance@1` on `uniswap_v4` (L2 reviewed, eip155:4663); `exchange.sent_quantity@1` on `uniswap_v4` (L2 reviewed, eip155:4663); `exchange.token_allowance@1` on `uniswap_v4` (L2 reviewed, eip155:4663).
+- Implemented MCP App presentation contracts: `account.assets@1`, `activity.get_transaction@1`, `activity.list_transactions@1`, `address.inspect@1`, `exchange.start_review@1`, `market.assets@1`, `market.pool_prices@1`, `market.trade_history@1`, `signing.start_review@1`, `token.inspect@1`, `token.operation@1`, `token.selection@1`, `token.selection_change_review@1`, `token.selections@1`, `wallet.account_selection@1`, `wallet.connection@1`, `wallet.connection_change_review@1`, `wallet.operation@1`.
+- Available user-facing capabilities: `account.assets`, `account.balance`, `activity.get_transaction`, `activity.inspect_transaction`, `activity.list_transactions`, `address.inspect`, `chain.status`, `exchange.cancel_review`, `exchange.get_review`, `exchange.request`, `exchange.start_review`, `market.assets`, `market.pool_prices`, `market.trade_history`, `signing.cancel_review`, `signing.get_review`, `signing.request_signature`, `signing.start_review`, `token.add_selection`, `token.inspect`, `token.operation`, `token.remove_selection`, `token.selection`, `token.selection_change_review`, `token.selections`, `transaction.inspect`, `uniswap_v2.quote_exact_input`, `uniswap_v4.list_pools`, `wallet.account_selection`, `wallet.cancel_operation`, `wallet.connect`, `wallet.connection`, `wallet.connection_change_review`, `wallet.disconnect`, `wallet.operation`, `wallet.select_account`.
 - Experiments and collected research do not establish product support.
 
 ## Support Levels

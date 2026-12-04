@@ -343,18 +343,19 @@ A graphic receives only the non-authoritative numeric projection permitted by
 remain available in accessible text. A graphic cannot become the source for a
 later value or comparison.
 
-A Stock Token trade-history presentation always states archive freshness after
+A market trade-history presentation always states archive freshness after
 archive work as `Current`, `Stale`, or `Unknown`, and states available coverage
 as `Complete` or `Partial`, before the chart. Requested coverage is the exact
 request intersection of admitted natural-position coverage; evidence outside
 the request is never described as requested-period coverage. The presentation
-states the published-through bound and every before/after coverage limitation
+states the published-through bound and every before, after or internal coverage limitation
 that changes interpretation. `Unknown` uses the unavailable semantic role
 without being relabelled as source absence. An unavailable result states its
 exact reason and reached scope. Positive states are explicit rather than
 represented by missing text.
 
-A request-cut position is visibly `Partial` even when it carries a candle. The
+Each request-cut position displays the status admitted by the
+[market history coverage contract](EVIDENCE_POLICY.md#market-trade-history). The
 presentation states before the chart that this is the unchanged full stored
 natural candle and may include activity outside the represented request bounds.
 It never calls the candle clipped, recalculated, or request-only. Exact natural

@@ -20,10 +20,11 @@ import {activeWalletFixturePort} from "../wallet/account-fixture.js";
 import {createInspectionSuccess} from "../token-catalog/harness.js";
 
 // Only the registry data changes between an unselected and a selected list.
-const defaults = vi.hoisted(() => [] as {contractAddress: EvmAddress}[]);
-vi.mock("../../src/registry/product-assets.js", async importOriginal => ({
-  ...await importOriginal(), ethereumDefaults: defaults,
-}));
+const overrides = vi.hoisted(() => ({defaults: undefined as {contractAddress: EvmAddress}[] | undefined}));
+vi.mock("../../src/registry/product-assets.js", async importOriginal => {
+  const actual = await importOriginal<{ethereumDefaults: readonly {contractAddress: EvmAddress}[]}>();
+  return {...actual, get ethereumDefaults() { return overrides.defaults ?? actual.ethereumDefaults; }};
+});
 
 const robinhood = parseEvmChainId("eip155:4663");
 const ethereum = parseEvmChainId("eip155:1");
@@ -32,6 +33,8 @@ const target = {kind: "address" as const, address};
 const custom = parseEvmAddressInput("0x" + "12".repeat(20));
 const hidden = parseEvmAddressInput("0x" + "cd".repeat(20));
 const first = parseEvmAddressInput("0x" + "ee".repeat(20)); // Default rank precedes the lower custom address.
+const usdc = parseEvmAddressInput("0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48");
+const weth = parseEvmAddressInput("0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2");
 const now = parseUtcTimestamp("2026-07-21T00:00:00.000Z");
 
 const networkPorts = async (chainId: EvmChainId, lifecycle: ReturnType<typeof createChainInvocationLifecycle>) => {
@@ -43,6 +46,14 @@ const networkPorts = async (chainId: EvmChainId, lifecycle: ReturnType<typeof cr
     if (method === "eth_call" && typeof params[0] === "object" && params[0] !== null && "data" in params[0]) {
       const selector = params[0].data.slice(0, 10);
       const word = (n: bigint) => "0x" + n.toString(16).padStart(64, "0");
+      if (eth && params[0].to === usdc) {
+        if (selector === "0x70a08231") return word(1234567n);
+        if (selector === "0x313ce567") return word(6n);
+      }
+      if (eth && params[0].to === weth) {
+        if (selector === "0x70a08231") return word(2000000000000000001n);
+        if (selector === "0x313ce567") return word(18n);
+      }
       if (selector === "0x70a08231") return word(eth ? 1230000n : 7000000000000000000n);
       if (selector === "0x313ce567") return word(eth ? 6n : 18n);
       if (selector === "0x01ffc9a7") return word(0n);
@@ -98,6 +109,7 @@ it("retains per-chain token choices and initializes only missing Ethereum defaul
   const path = runtimePaths(directory).database;
   let session: Awaited<ReturnType<typeof openAccounts>> | undefined;
   try {
+    overrides.defaults = [];
     session = await openAccounts(path);
     const {database, token} = session;
     const connectionId = "wallet-session:" + Buffer.alloc(32, 2).toString("base64url");
@@ -129,7 +141,7 @@ it("retains per-chain token choices and initializes only missing Ethereum defaul
     // Registry entries are fixed for a running product. Adopt the synthetic list on reopen.
     await session.close();
     session = undefined;
-    defaults.push({contractAddress: hidden}, {contractAddress: first});
+    overrides.defaults!.push({contractAddress: hidden}, {contractAddress: first});
     session = await openAccounts(path);
     const page = await session.ethAssets!.list(ethPage);
     if ("ok" in page || !page.nextCursor) throw new Error("Ethereum defaults did not produce a continuation: " + JSON.stringify(page));
@@ -151,7 +163,7 @@ it("retains per-chain token choices and initializes only missing Ethereum defaul
     expect(session.state()).toEqual(committed);
     expect(session.rows()).toEqual(savedRows);
   } finally {
-    defaults.length = 0;
+    overrides.defaults = undefined;
     try { await session?.close(); } finally { await rm(directory, {recursive: true, force: true}); }
   }
 });
@@ -188,5 +200,33 @@ it("refuses a pending Ethereum visibility change after disablement and keeps its
       .toEqual({count: 0});
   } finally {
     try { await session?.close(); } finally { await rm(directory, {recursive: true, force: true}); }
+  }
+});
+
+it("uses the registered Ethereum defaults and preserves the retained account's hidden WETH", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "littlejohn-market-account-"));
+  const path = runtimePaths(directory).database;
+  let session = await openAccounts(path);
+  const asset = {kind: "erc20" as const, chainId: ethereum, address: weth};
+  const query = {chainId: ethereum, account: target, limit: 5};
+  try {
+    const addition = await session.token.review({kind: "add", account: target, asset});
+    const selected = await session.token.decide({review: addition.review, initiatedBy: "cli"});
+    const removal = await session.token.review({kind: "remove", account: target, asset, expectedRevision: selected.result.selection.selection.revision});
+    await session.token.decide({review: removal.review, initiatedBy: "cli"});
+    await session.close();
+    session = await openAccounts(path);
+    expect(await session.ethAssets!.list(query)).toMatchObject({assets: [
+      {selection: {asset: {chainId: ethereum, address: usdc}}, amount: {raw: "1234567", decimals: "6", formattedRaw: "1.234567"}},
+    ]});
+    expect(session.rows()).toMatchObject([{token_address: usdc, included: 1}, {token_address: weth, included: 0}]);
+    const visible = await session.token.review({kind: "add", account: target, asset});
+    await session.token.decide({review: visible.review, initiatedBy: "cli"});
+    expect(await session.ethAssets!.list(query)).toMatchObject({assets: [
+      {selection: {asset: {address: usdc}}},
+      {selection: {asset}, amount: {raw: "2000000000000000001", decimals: "18", formattedRaw: "2.000000000000000001"}},
+    ]});
+  } finally {
+    try { await session.close(); } finally { await rm(directory, {recursive: true, force: true}); }
   }
 });

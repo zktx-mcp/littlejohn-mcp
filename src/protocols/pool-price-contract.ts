@@ -1,19 +1,22 @@
 import { z } from "zod";
 import {contractRuntimeCodeIdentitySchema} from "../intelligence/analysis-contract.js";
-import {evmAddressSchema} from "../evm/identities.js";
+import {evmAddressSchema, evmChainIdSchema} from "../evm/identities.js";
 import {jsonObject, unsignedDecimalSchema} from "../core/client.js";
 import {uint256DecimalSchema} from "../evm/amounts.js";
 import { deriveUniswapV4PoolId, uniswapV4PoolKeySchema } from "./uniswap-v4/identity.js";
 import { uniswapV2FactoryAddress, uniswapV2FactoryRuntimeCodeIdentity } from "./uniswap-v2/deployment.js";
 import { uniswapV3FactoryAddress, uniswapV3FactoryRuntimeCodeIdentity } from "./uniswap-v3/deployment.js";
-import { uniswapV4ContractAddresses, uniswapV4PriceReadCodeIdentities } from "./uniswap-v4/deployment.js";
+import { v4PriceDeployments } from "./uniswap-v4/deployment.js";
 
 export const poolPriceProtocolSchema = z.enum(["uniswap_v2", "uniswap_v3", "uniswap_v4"]);
 export type PoolPriceProtocol = z.infer<typeof poolPriceProtocolSchema>;
 const fee = unsignedDecimalSchema.refine((value) => BigInt(value) <= 1_000_000n, "Fee exceeds its millionths scale.");
 const reserve = uint256DecimalSchema.refine((value) => BigInt(value) < (1n << 112n), "Reserve exceeds uint112.");
 const sqrtPrice = uint256DecimalSchema.refine((value) => BigInt(value) < (1n << 160n), "Price exceeds uint160.");
+import {productChainId} from "../registry/client.js";
+
 const common = {
+  chainId: evmChainIdSchema,
   token0: evmAddressSchema,
   token1: evmAddressSchema,
   deploymentAddress: evmAddressSchema,
@@ -41,20 +44,21 @@ export const poolPriceStateSchema = z.discriminatedUnion("protocol", [
     dynamicFee: z.boolean(),
   }).strict(),
 ]).superRefine((value, context) => {
+  const deployment = v4PriceDeployments.find((entry) => entry.chainId === value.chainId);
   const expectedAddress = value.protocol === "uniswap_v2" ? uniswapV2FactoryAddress
-    : value.protocol === "uniswap_v3" ? uniswapV3FactoryAddress : uniswapV4ContractAddresses.poolManager;
+    : value.protocol === "uniswap_v3" ? uniswapV3FactoryAddress : deployment?.addresses.poolManager;
   const expectedCode = value.protocol === "uniswap_v2" ? uniswapV2FactoryRuntimeCodeIdentity
-    : value.protocol === "uniswap_v3" ? uniswapV3FactoryRuntimeCodeIdentity : uniswapV4PriceReadCodeIdentities.poolManager;
-  if (value.deploymentAddress !== expectedAddress || value.deploymentCode.codeHash !== expectedCode.codeHash || value.deploymentCode.byteLength !== expectedCode.byteLength) {
+    : value.protocol === "uniswap_v3" ? uniswapV3FactoryRuntimeCodeIdentity : deployment?.codes.poolManager;
+  if ((value.protocol !== "uniswap_v4" && value.chainId !== productChainId) || !expectedCode || value.deploymentAddress !== expectedAddress || value.deploymentCode.codeHash !== expectedCode.codeHash || value.deploymentCode.byteLength !== expectedCode.byteLength) {
     context.addIssue({ code: "custom", message: "The pool state does not belong to an admitted deployment." });
   }
   if (value.token0 >= value.token1) context.addIssue({ code: "custom", message: "Pool currencies are not in protocol order." });
   if (value.protocol === "uniswap_v4") {
-    if (value.positionManager !== uniswapV4ContractAddresses.positionManager || value.stateView !== uniswapV4ContractAddresses.stateView ||
-        value.positionManagerCode.codeHash !== uniswapV4PriceReadCodeIdentities.positionManager.codeHash ||
-        value.positionManagerCode.byteLength !== uniswapV4PriceReadCodeIdentities.positionManager.byteLength ||
-        value.stateViewCode.codeHash !== uniswapV4PriceReadCodeIdentities.stateView.codeHash ||
-        value.stateViewCode.byteLength !== uniswapV4PriceReadCodeIdentities.stateView.byteLength) {
+    if (!deployment || value.positionManager !== deployment.addresses.positionManager || value.stateView !== deployment.addresses.stateView ||
+        value.positionManagerCode.codeHash !== deployment.codes.positionManager.codeHash ||
+        value.positionManagerCode.byteLength !== deployment.codes.positionManager.byteLength ||
+        value.stateViewCode.codeHash !== deployment.codes.stateView.codeHash ||
+        value.stateViewCode.byteLength !== deployment.codes.stateView.byteLength) {
       context.addIssue({ code: "custom", message: "V4 metadata or state source identity is inconsistent." });
     }
     if (value.poolKey.currency0 !== value.token0 || value.poolKey.currency1 !== value.token1 ||

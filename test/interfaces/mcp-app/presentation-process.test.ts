@@ -44,8 +44,8 @@ import { capturedCodexCreatingApplicationFailure } from
   "./error-carriage-fixture.js";
 import { presentationCardMetadataKey, presentationCardUriPrefix } from
   "../../../src/interfaces/mcp-app/card-contract.js";
-import { createPriceFixture } from "../../stock-token-prices/fixture.js";
-import { stockTokenPricesCapability, stockTokensCapability } from "../../../src/stock-token-prices/contracts.js";
+import { createPriceFixture } from "../../market-prices/fixture.js";
+import { poolPricesCapability, marketAssetsCapability } from "../../../src/market-prices/contracts.js";
 
 const openedAt = parseUtcTimestamp("2026-08-12T00:00:00.000Z");
 const directories: string[] = [];
@@ -142,7 +142,7 @@ describe("MCP App presentation process", () => {
   it.each(["prices", "tokens"] as const)("reads the same exact %s source on first display and redisplay", async kind => {
     const fixture = createPriceFixture();
     try {
-      const definition = kind === "prices" ? stockTokenPricesCapability : stockTokensCapability;
+      const definition = kind === "prices" ? poolPricesCapability : marketAssetsCapability;
       const command = kind === "prices" ? {symbol: "AAPL"} : {};
       const domain = await fixture.bindings.invoke(definition, command, {signal: new AbortController().signal});
       if (!domain.ok) throw new Error("An admitted domain result is required.");
@@ -168,9 +168,9 @@ describe("MCP App presentation process", () => {
     const store = await openStore();
     const maximumInput = parseCapabilityInput(stockTokenTradeHistoryCapability, { symbol: "A".repeat(32), period: { count: 12, unit: "month" } });
     const maximum = parseCapabilitySuccess(stockTokenTradeHistoryCapability, maximumInput, withActiveHistoryMember(maximumTradeHistorySuccess));
-    const prepared = store.prepare({ contractId: "market.stock_token_trade_history", contractVersion: "1", normalizedInput: maximumInput, admittedResult: captureCanonicalJson(maximum) });
+    const prepared = store.prepare({ contractId: "market.trade_history", contractVersion: "1", normalizedInput: captureCanonicalJson(maximumInput), admittedResult: captureCanonicalJson(maximum) });
     if (prepared.status !== "available") throw new Error("Valid multi-chunk source required.");
-    const resource = createPresentationSnapshotResource(prepared.value, maximumInput);
+    const resource = createPresentationSnapshotResource(prepared.value, captureCanonicalJson(maximumInput));
     expect(resource.descriptor.resultChunkCount).toBeGreaterThan(1);
     const failure = { ok: false, error: { code: "runtime_state_unavailable", category: "runtime", message: "Local runtime state is unavailable.", retryable: false, issues: [] } };
     const unavailable = { kind: "presentation_unavailable", status: "unavailable", reason: "snapshot_missing" };
@@ -196,8 +196,21 @@ describe("MCP App presentation process", () => {
     const value = captureCanonicalJson(maximum);
     const resource = await retainResource(service, store, stockTokenTradeHistoryCapability, maximumInput, canonicalResult(value));
     const reads: {name: string; argumentsValue: Record<string, unknown>}[] = [];
-    // One added member status; the two evidence digests retain their fixed widths.
-    const expectedBytes = 595_952 + Buffer.byteLength(',"status":"active"', "utf8");
+    // Endpoints keep their serialized widths. Derive the four changing
+    // numeric widths independently from the elapsed minutes of the window.
+    const numericByteDelta = maximumTradeHistorySuccess.data.positions.reduce((total, position) => {
+      const candle = position.candle;
+      if (!candle) return total;
+      const end = Math.min(Date.parse(position.naturalEnd), Date.parse(maximumTradeHistorySuccess.data.requestedEnd));
+      const minutes = (end - Date.parse(position.naturalStart)) / 60_000;
+      const count = BigInt(minutes) * BigInt(Number.MAX_SAFE_INTEGER);
+      const previous = [candle.baseVolumeRaw, candle.quoteVolumeRaw, candle.tradeCount, candle.sourceCandleCount];
+      const expected = [count * ((1n << 127n) - 1n), count * (1n << 127n), count, minutes];
+      return total + expected.reduce<number>((n,x) => n + String(x).length, 0)
+        - previous.reduce<number>((n,x) => n + String(x).length, 0);
+    }, 0);
+    const expectedBytes = Buffer.byteLength(JSON.stringify(maximumTradeHistorySuccess)) + numericByteDelta + Buffer.byteLength(',"status":"active"', "utf8")
+      + Buffer.byteLength("market.trade_history") - Buffer.byteLength(maximumTradeHistorySuccess.meta.capabilityId);
     expect(resource.descriptor.resultUtf8Bytes).toBe(expectedBytes);
     expect(expectedBytes).toBeLessThanOrEqual(stockTokenTradeHistoryMaximumSuccessUtf8Bytes);
     const result = await readSource(fakeApp({host: "standard", serverTools: true, callTool: chunkTool(service, reads)}), resource);
@@ -211,9 +224,9 @@ describe("MCP App presentation process", () => {
 
   it("returns a model descriptor and standard link without private View data or another commit", async () => {
     const store = await openStore();
-    const committed = store.commit({contractId: "market.stock_token_trade_history", contractVersion: "1", normalizedInput: input, admittedResult: canonicalTradeHistory});
+    const committed = store.commit({contractId: "market.trade_history", contractVersion: "1", normalizedInput: captureCanonicalJson(input), admittedResult: canonicalTradeHistory});
     if (committed.status !== "available") throw new Error("A retained source is required.");
-    const resource = createPresentationSnapshotResource(committed.value, input);
+    const resource = createPresentationSnapshotResource(committed.value, captureCanonicalJson(input));
     let reads = 0;
     const reader: PresentationSnapshotStore = {prepare: () => {throw new Error("No new preparation.");}, commit: () => {throw new Error("No new commit.");},
       read: () => {throw new Error("Metadata transport must not materialize the complete result.");},

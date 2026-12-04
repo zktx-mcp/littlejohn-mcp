@@ -1,5 +1,5 @@
 import type { RegistryOwnerApplicationStage } from "../../src/runtime/composition.js";
-import { priceInterfaceBindings, priceInterfaceManifest } from "../stock-token-prices/interface-fixture.js";
+import { priceInterfaceBindings, priceInterfaceManifest } from "../market-prices/interface-fixture.js";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { AccountAssetOperationError } from "../../src/account-assets/errors.js";
 import { extendChainSupportManifest } from "../../src/chain/application.js";
 import { extendWalletSupportManifest } from "../../src/wallet/application.js";
-import { extendStockTokenPriceSupportManifest } from "../../src/stock-token-prices/support.js";
+import { extendMarketPriceSupportManifest } from "../../src/market-prices/support.js";
 import { extendInterfaceSupportManifest } from "../../src/interfaces/support.js";
 import { extendAccountAssetSupportManifest } from "../../src/account-assets/support.js";
 import {
@@ -39,7 +39,7 @@ import {
   type ReviewOwnerApplicationStage,
   type ProtocolOwnerApplicationStage,
   type StockTokenTradeHistoryOwnerApplicationStage,
-  type StockTokenPriceOwnerApplicationStage,
+  type MarketPriceOwnerApplicationStage,
   type TokenCatalogOwnerApplicationStage,
 } from "../../src/runtime/composition.js";
 import type {
@@ -177,7 +177,7 @@ const createTestProtocolStage = <ActiveWallet extends object>(
   close: async () => { close(); },
 });
 
-const createTestPriceStage = (close: () => void = () => undefined): StockTokenPriceOwnerApplicationStage =>
+const createTestPriceStage = (close: () => void = () => undefined): MarketPriceOwnerApplicationStage =>
   ({ routes, supportBase }, _chain, _protocols, _registry) => ({
     routes, supportManifest: priceInterfaceManifest(supportBase), ...priceInterfaceBindings(),
     close: async () => { close(); },
@@ -561,7 +561,7 @@ tradeHistory: ({ supportBase }, _chain, _registry) => ({
       }),
 prices: ({ routes, supportBase }) => ({
         routes,
-        supportManifest: extendStockTokenPriceSupportManifest(supportBase),
+        supportManifest: extendMarketPriceSupportManifest(supportBase),
         ...priceInterfaceBindings(),
         close: async () => { events.push("prices:close"); },
       }),

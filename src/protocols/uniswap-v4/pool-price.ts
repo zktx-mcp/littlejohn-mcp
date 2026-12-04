@@ -2,9 +2,11 @@ import {evmAddressSchema, type EvmAddress} from "../../evm/identities.js";
 import type { EvmAbiCodec } from "../../chain/index.js";
 import { poolPriceStateSchema, PoolPriceReadError, type PoolPriceState } from "../pool-price-contract.js";
 import { decodePoolPriceResponse, type PoolPriceReadSession } from "../pool-price-reads.js";
-import { uniswapV4ContractAddresses as addresses, uniswapV4PriceReadCodeIdentities as codes } from "./deployment.js";
+import { v4PriceDeployments } from "./deployment.js";
 import { createUniswapV4Evm } from "./evm.js";
-import { deriveUniswapV4PoolId, uniswapV4PoolIdSchema, uniswapV4PoolKeySchema } from "./identity.js";
+import { deriveUniswapV4PoolId, uniswapV4CurrencyAddress, uniswapV4PoolIdSchema, uniswapV4PoolKeySchema } from "./identity.js";
+
+import type {AssetIdentity} from "../../evm/amounts.js";
 
 const metadataAbi = [
   { type: "function", name: "poolManager", stateMutability: "view", inputs: [], outputs: [{ type: "address" }] },
@@ -14,8 +16,12 @@ const metadataAbi = [
 ] as const;
 
 export const readUniswapV4PoolPrice = async (input: Readonly<{
-  session: PoolPriceReadSession; codec: EvmAbiCodec; poolId: string; stock: EvmAddress; quote: EvmAddress;
+  session: PoolPriceReadSession; codec: EvmAbiCodec; poolId: string; base: AssetIdentity; quote: EvmAddress;
 }>): Promise<PoolPriceState> => {
+  const base = uniswapV4CurrencyAddress(input.base);
+  const deployment = v4PriceDeployments.find((entry) => entry.chainId === input.session.chainId);
+  if (!deployment) throw new PoolPriceReadError("deployment_identity_mismatch");
+  const {addresses, codes} = deployment;
   const poolId = uniswapV4PoolIdSchema.parse(input.poolId);
   const deploymentCode = await input.session.requireCode(addresses.poolManager, codes.poolManager);
   const positionManagerCode = await input.session.requireCode(addresses.positionManager, codes.positionManager);
@@ -48,8 +54,8 @@ export const readUniswapV4PoolPrice = async (input: Readonly<{
     currency0: address(currency0), currency1: address(currency1), fee, tickSpacing, hooks: address(hooks),
   }));
   if (deriveUniswapV4PoolId(key) !== poolId ||
-      key.currency0 !== (input.stock < input.quote ? input.stock : input.quote) ||
-      key.currency1 !== (input.stock < input.quote ? input.quote : input.stock)) {
+      key.currency0 !== (base < input.quote ? base : input.quote) ||
+      key.currency1 !== (base < input.quote ? input.quote : base)) {
     throw new PoolPriceReadError("pool_identity_mismatch");
   }
   const evm = createUniswapV4Evm(input.codec);
@@ -57,7 +63,7 @@ export const readUniswapV4PoolPrice = async (input: Readonly<{
   const slot = decodePoolPriceResponse(() => evm.decodeSlot0(slotBytes));
   if (slot.sqrtPriceX96 === "0") throw new PoolPriceReadError("pool_uninitialized");
   return decodePoolPriceResponse(() => poolPriceStateSchema.parse({
-    protocol: "uniswap_v4", poolId, token0: key.currency0, token1: key.currency1,
+    chainId: input.session.chainId, protocol: "uniswap_v4", poolId, token0: key.currency0, token1: key.currency1,
     deploymentAddress: addresses.poolManager, deploymentCode,
     positionManager: addresses.positionManager, positionManagerCode,
     stateView: addresses.stateView, stateViewCode,

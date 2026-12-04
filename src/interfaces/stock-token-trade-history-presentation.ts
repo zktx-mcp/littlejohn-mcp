@@ -1,4 +1,5 @@
-import { presentationCopy as copy, robinhoodStatusText, readReasonCopy, freshnessText, coverageText } from "./presentation-copy.js";
+import {ethereumMarketAssets, productChainId} from "../registry/client.js";
+import { presentationCopy as copy, robinhoodStatusText, readReasonCopy, freshnessText, coverageText, networkText } from "./presentation-copy.js";
 import type {StockTokenTradeHistoryPeriod} from "../stock-token-trade-history/period-contract.js";
 import type {StockTokenTradeHistoryData} from "../stock-token-trade-history/result.js";
 import type {StockTokenTradeHistorySourceReason} from "../stock-token-trade-history/source-semantics.js";
@@ -11,13 +12,27 @@ export type StockTokenTradeHistoryUnavailableReason =
   | PreArchiveUnavailable["reason"]
   | StockTokenTradeHistorySourceReason;
 
-const unavailableReasonText = readReasonCopy;
-const coverageLimitationText = { before_published_coverage: copy.chart.before, after_published_coverage: copy.chart.after } as const;
+const unavailableReasonText = {
+  ...readReasonCopy,
+  no_registered_market: "This asset has no registered trade-history market on the selected network.",
+  history_source_not_configured: "No trade-history source is connected for this market.",
+};
+const coverageLimitationText = { before_published_coverage: copy.chart.before, after_published_coverage: copy.chart.after, internal_coverage_gap: "The published coverage contains gaps." } as const;
 
 type AvailableTradeHistory = Extract<
   StockTokenTradeHistoryData,
   { readonly status: "available" }
 >;
+
+export const historyCurrencyUnits = (series: AvailableTradeHistory) => "market" in series
+  ? {base: series.symbol, baseDecimals: series.baseDecimals, quote: ethereumMarketAssets[1].symbol, quoteDecimals: series.quoteDecimals}
+  : {base: series.symbol, baseDecimals: series.tokenDecimals.value, quote: "USDG", quoteDecimals: series.archive.root.usdgDecimals};
+
+export const tradeHistoryCoverageMeaning = (position: AvailableTradeHistory["positions"][number]): string => {
+  if (position.coverage === "unavailable") return copy.chart.emptyUnavailable;
+  if (position.coverage === "partial") return position.candle ? copy.chart.partialCandle : copy.chart.emptyPartial;
+  return position.candle ? "Qualifying trades occurred in this complete interval." : copy.chart.emptyComplete;
+};
 
 export const stockTokenTradeHistoryLabel = (result: StockTokenTradeHistoryData): string => {
   const sourceName = "officialAsset" in result
@@ -65,7 +80,16 @@ export const stockTokenTradeHistoryNoTradeLabel = (
 
 export const stockTokenTradeHistoryRequestedCoverageLabel = (
   result: AvailableTradeHistory,
-): string => `${result.coverage.fromTimestamp} to ${result.coverage.untilTimestamp}`;
+): string => {
+  const intervals: string[] = [];
+  let from = result.coverage.fromTimestamp;
+  for (const gap of result.coverage.gaps ?? []) {
+    intervals.push(`${from} to ${gap.fromTimestamp}`);
+    from = gap.untilTimestamp;
+  }
+  intervals.push(`${from} to ${result.coverage.untilTimestamp}`);
+  return intervals.join(", ");
+};
 
 export const stockTokenTradeHistoryRequestCutCandleWarning = (
   result: AvailableTradeHistory,
@@ -79,6 +103,7 @@ export const stockTokenTradeHistoryHumanSummary = (
 ): string => {
   const lines = [
     copy.title.history,
+    `Network: ${networkText("chainId" in result ? result.chainId : productChainId)}`,
     `Token: ${stockTokenTradeHistoryLabel(result)}`,
     `Requested period: ${stockTokenTradeHistoryPeriodLabel(result.period)}`,
   ];
@@ -96,9 +121,9 @@ export const stockTokenTradeHistoryHumanSummary = (
           ? "Unknown"
           : result.freshness === "current" ? "Current" : "Stale"}`,
         freshnessText(result.freshness, evaluatedAt),
-        `Reached scope: ${result.archive.scope}`,
+        `Reached scope: ${"scope" in result.archive ? result.archive.scope : "selected_period"}`,
       );
-      if (result.archive.scope !== "catalog_root") {
+      if ("root" in result.archive) {
         lines.push(`Published through: ${result.archive.root.currentUntil.timestamp}`);
       }
     }
@@ -118,6 +143,7 @@ export const stockTokenTradeHistoryHumanSummary = (
     ...result.coverage.limitations.map((limitation) =>
       `Limitation: ${stockTokenTradeCoverageLimitationLabel(limitation)}`),
   );
+  for (const gap of result.coverage.gaps ?? []) lines.push(`No published data: ${gap.fromTimestamp} to ${gap.untilTimestamp}`);
   const requestCutWarning = stockTokenTradeHistoryRequestCutCandleWarning(result);
   if (requestCutWarning !== undefined) lines.push(`Warning: ${requestCutWarning}`);
   const latest = result.positions.findLast((position) => position.candle !== null)?.candle;
@@ -127,9 +153,20 @@ export const stockTokenTradeHistoryHumanSummary = (
     lines.push(noTrade);
   } else {
     lines.push(
-      `Latest chart close: ${latest.close.numerator} / ${latest.close.denominator} USDG`,
+      `Latest chart close: ${latest.close.numerator} / ${latest.close.denominator} ${historyCurrencyUnits(result).quote}`,
       `Trades observed: ${latest.observedStart} to ${latest.observedEnd}`,
     );
+  }
+  let from = 0;
+  while (from < result.positions.length) {
+    const first = result.positions[from]!;
+    const meaning = tradeHistoryCoverageMeaning(first);
+    let until = from + 1;
+    while (until < result.positions.length && tradeHistoryCoverageMeaning(result.positions[until]!) === meaning) {
+      until++;
+    }
+    lines.push(`${first.representedStart} to ${result.positions[until - 1]!.representedEnd}: ${meaning}`);
+    from = until;
   }
   return lines.join("\n");
 };

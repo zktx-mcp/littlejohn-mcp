@@ -2,10 +2,12 @@ import {readFileSync} from "node:fs";
 import {resolve} from "node:path";
 // @vitest-environment jsdom
 
+import {ethereumHistoryFixture, ethereumHistoryInput} from "../ethereum-history-fixture.js";
+import {projectTradeHistoryChart} from "../../../src/interfaces/mcp-app/view/trade-history-chart.js";
 import { describe, expect, it } from "vitest";
 
 import {connectedAccountResult} from "../../wallet/connection-result-fixture.js";
-import {stockTokensHumanSummary} from "../../../src/interfaces/stock-token-price-presentation.js";
+import {marketAssetsHumanSummary} from "../../../src/interfaces/market-price-presentation.js";
 import {presentationContractRegistry, presentationContracts} from "../../../src/interfaces/mcp-app/registry.js";
 import {renderApplicationFailure, renderOperation, renderPresentation, renderWalletDisconnectTargets, renderCardOperation, renderWalletAccountControls, renderReviewControls} from "../../../src/interfaces/mcp-app/view/renderers.js";
 import {operationReviewContext} from "../../../src/interfaces/mcp-app/view/operation-lifecycle.js";
@@ -21,10 +23,10 @@ import { parseWalletManagementOperation, parseWalletReview, walletReviewDigest }
 import { createWalletFailure } from "../../../src/wallet/operation-error.js";
 import { captureCanonicalJson } from "../../../src/core/client.js";
 import {createFieldIssue} from "../../../src/core/evidence.js";
-import { createPriceFixture, member as stockMember } from "../../stock-token-prices/fixture.js";
-import { stockTokenPricesCapability, stockTokensCapability } from "../../../src/stock-token-prices/contracts.js";
+import { createPriceFixture, member as stockMember } from "../../market-prices/fixture.js";
+import { poolPricesCapability, marketAssetsCapability } from "../../../src/market-prices/contracts.js";
 import { createApplicationFailure } from "../../../src/core/client.js";
-import { stockTokenPricesErrorRegistry } from "../../../src/stock-token-prices/contracts.js";
+import { poolPricesErrorRegistry } from "../../../src/market-prices/contracts.js";
 import {walletConnectionCapability} from "../../../src/wallet/connection-capability.js";
 import {walletConnectionEvidence} from "../../../src/wallet/connection-evidence.js";
 import {walletErrorRegistry} from "../../../src/wallet/errors.js";
@@ -176,8 +178,8 @@ describe("Wallet decision and result meaning", () => {
 
 describe("Stock Token price and catalog presentation", () => {
   it("displays the owning candidate-response failure without reporting a canonical result overflow", () => {
-    const admitted = presentationContracts.stockTokenPrices.parseFailure(createApplicationFailure(
-      stockTokenPricesErrorRegistry, "pool_candidate_response_too_large",
+    const admitted = presentationContracts.poolPrices.parseFailure(createApplicationFailure(
+      poolPricesErrorRegistry, "pool_candidate_response_too_large",
     ));
     const rendered = renderApplicationFailure(admitted);
     expect(rendered.getAttribute("role")).toBe("alert");
@@ -191,18 +193,22 @@ describe("Stock Token price and catalog presentation", () => {
   it("shows the pool comparison and exact values as immutable data", async () => {
     const fixture = createPriceFixture();
     try {
-      const prices = await fixture.bindings.invoke(stockTokenPricesCapability, { symbol: "AAPL" }, { signal: new AbortController().signal });
+      const prices = await fixture.bindings.invoke(poolPricesCapability, { symbol: "AAPL" }, { signal: new AbortController().signal });
       if (!prices.ok) throw new Error(JSON.stringify(prices));
-      const rendered = renderPresentation(presentationContracts.stockTokenPrices, captureCanonicalJson(prices));
-      expect(rendered.node.querySelector("h1")?.textContent).toBe("Stock Token prices");
+      const rendered = renderPresentation(presentationContracts.poolPrices, captureCanonicalJson(prices));
+      expect(rendered.node.querySelector("h1")?.textContent).toBe("Pool prices");
       expect(rendered.node.textContent).toContain("USDG per Stock Token");
+      expect(rendered.node.textContent).toContain("Candidate sourceDEX Screener");
+      expect(rendered.node.textContent).toContain("Price basisUniswap pool state on Robinhood Chain at block 100");
+      expect(rendered.node.textContent).toContain("separate trade quote");
+      expect(rendered.node.textContent).toContain("USD conversions are outside");
       expect(rendered.node.textContent).toContain("0.05%");
       expect(rendered.node.textContent).toContain("1 / 1");
       expect(rendered.node.textContent).toContain("not a complete pool list");
       expect(rendered.node.querySelectorAll("button")).toHaveLength(0);
-      const tokens = await fixture.bindings.invoke(stockTokensCapability, {}, { signal: new AbortController().signal });
+      const tokens = await fixture.bindings.invoke(marketAssetsCapability, {}, { signal: new AbortController().signal });
       if (!tokens.ok) throw new Error(JSON.stringify(tokens));
-      const catalog = renderPresentation(presentationContracts.stockTokens, captureCanonicalJson(tokens));
+      const catalog = renderPresentation(presentationContracts.marketAssets, captureCanonicalJson(tokens));
       expect(catalog.node.textContent).toContain("Official listing does not confirm a pool");
       expect(catalog.node.textContent).toContain("AAPL");
       expect(catalog.node.querySelectorAll("button")).toHaveLength(0);
@@ -277,13 +283,13 @@ describe("chain identity on saved results", () => {
     "presents the %s provider status for the same catalog member", async (status, label) => {
       const fixture = createPriceFixture({members: [{...stockMember, status}]});
       try {
-        const value = await fixture.bindings.invoke(stockTokensCapability, {}, {signal: new AbortController().signal});
+        const value = await fixture.bindings.invoke(marketAssetsCapability, {}, {signal: new AbortController().signal});
         if (!value.ok) throw new Error(JSON.stringify(value));
-        const entry = presentationContracts.stockTokens;
+        const entry = presentationContracts.marketAssets;
         const result = entry.parseResult({}, value);
         const card = renderPresentation(entry, result).node;
         expect(fields(card.querySelector("section dl")).get("Robinhood asset status")).toBe(label);
-        expect(stockTokensHumanSummary(value.data)).toContain(`Robinhood asset status: ${label}`);
+        expect(marketAssetsHumanSummary(value.data)).toContain(`Robinhood asset status: ${label}`);
       } finally { await fixture.close(); }
     });
 });
@@ -355,14 +361,15 @@ describe("Stock Token trade-history presentation", () => {
     const entry = presentationContracts.stockTokenTradeHistory;
     const input = entry.parseInput({ symbol: "AAPL", period: { count: 1, unit: "day" } });
     const value = stockTokenTradeHistoryAvailableFixture();
-    if (value.data.status !== "available") throw new TypeError("Trade-history fixture is unavailable.");
+    if (value.data.status !== "available" || !("officialAsset" in value.data)) throw new TypeError("Robinhood trade-history fixture is unavailable.");
     const data = value.data;
     const admitted = entry.parseResult(input, value);
     const rendered = renderPresentation(entry, admitted);
     const card = rendered.node;
 
-    expect(card.querySelector("h1")?.textContent).toBe("Stock Token trade history");
+    expect(card.querySelector("h1")?.textContent).toBe("Market trade history");
     expect(fields(card.querySelector("dl"))).toEqual(new Map<string, string>([
+      ["Network", "Robinhood Chain"],
       ["Token", "Apple • Robinhood Token · AAPL"],
       ["Requested period", `1 day\n${data.requestedStart} to ${data.requestedEnd}`],
     ]));
@@ -557,4 +564,29 @@ describe("exact text presentation", () => {
       expect(value.textContent).toBe('"one  two"');
     } finally {style.remove(); value.remove();}
   });
+});
+
+it("shows the entered ETH/USDC chart, explicit gap and proved empty intervals in the card and CLI", async () => {
+  const fixture = ethereumHistoryFixture(true);
+  try {
+    const response = await fixture.invoke(ethereumHistoryInput);
+    if (!response.ok || response.data.status !== "available") throw new Error(JSON.stringify(response));
+    const entry = presentationContracts.stockTokenTradeHistory;
+    const normalized = entry.parseInput(ethereumHistoryInput);
+    const result = entry.parseResult(normalized,response);
+    const card = renderPresentation(entry,result,normalized);
+    const table = [...card.node.querySelectorAll("details")].find(d => d.querySelector("summary")?.textContent === "Chart data")!;
+    table.open = true;
+    table.dispatchEvent(new Event("toggle"));
+    const rowAt = (time: string) => [...table.querySelectorAll("tbody tr")].find(row =>
+      row.querySelector("td")?.textContent === "2026-09-15T" + time + ":00.000Z")?.textContent;
+    expect(rowAt("07:00")).toContain("2000 USDC");
+    expect(rowAt("07:00")).toContain("1 ETH");
+    expect(rowAt("08:00")).toContain("Published data is unavailable");
+    expect(rowAt("07:15")).toContain("No qualifying trades occurred");
+    expect(rowAt("09:00")).toContain("2000 USDC");
+    expect(card.node.textContent).not.toContain("USDG");
+    const plot = projectTradeHistoryChart(response.data);
+    expect(plot.quoteVolume.filter(bar => "value" in bar).map(bar => bar.value)).toEqual([2000,2000]);
+  } finally {await fixture.close();}
 });

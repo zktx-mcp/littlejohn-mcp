@@ -525,6 +525,7 @@ export const parseBaseResolutionFile = (
     return sourceIntegrity();
   }
   assertSourceSemantics(() => assertStockTokenTradeHistoryStoredCandleSequence({
+    quoteDecimals: stockTokenTradeHistorySourceIdentity.usdgDecimals,
     candles: resolution.candles,
     baseDecimals,
     resolution: label,

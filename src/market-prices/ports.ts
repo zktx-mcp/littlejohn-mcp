@@ -5,7 +5,7 @@ import type {
 } from "../chain/index.js";
 import type { OfficialAssetReadPort } from "../registry/index.js";
 import type { ApplicationAdmission } from "../runtime/application-lifecycle.js";
-import type { stockTokenPricesCapability, stockTokensCapability } from "./contracts.js";
+import type { poolPricesCapability, marketAssetsCapability } from "./contracts.js";
 import type { PoolCandidateSourceResult } from "./source-contract.js";
 import type { PoolPriceReadPort } from "../protocols/pool-price-port.js";
 
@@ -19,12 +19,21 @@ export interface PoolCandidateSourceObservation {
   readonly observationAuthority: ObservationAuthority;
 }
 
-export interface StockTokenPriceReadPort {
-  readonly prices: CapabilityBinding<typeof stockTokenPricesCapability>;
-  readonly tokens: CapabilityBinding<typeof stockTokensCapability>;
+export interface MarketNetwork {
+  readonly invocationAuthority: CapabilityInvocationAuthority;
+  readonly invocationPorts: InvocationBoundaryPorts;
+  readonly reads?: Readonly<{currentBlockReads: CurrentBlockReadPort; protocolReads: PinnedEvmReadPort; poolReads: PoolPriceReadPort}>;
 }
-export interface StockTokenPriceApplicationPort extends StockTokenPriceReadPort { close(): Promise<void>; }
-export interface StockTokenPriceDependencies {
+export interface MarketBindings {
+  readonly prices: CapabilityBinding<typeof poolPricesCapability>;
+  readonly tokens: CapabilityBinding<typeof marketAssetsCapability>;
+}
+export interface MarketPriceReadPort extends MarketBindings {
+  readonly ethereum?: MarketBindings;
+}
+export interface MarketPriceApplicationPort extends MarketPriceReadPort { close(): Promise<void>; }
+export interface MarketPriceDependencies {
+  readonly ethereumNetwork?: MarketNetwork;
   readonly admission: ApplicationAdmission;
   readonly ownerSignal: AbortSignal;
   readonly chainInvocations: ChainInvocationPort;

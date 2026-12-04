@@ -1,10 +1,13 @@
 import { z } from "zod";
 
 import {evmAddressSchema} from "../../evm/identities.js";
+import type {AssetIdentity} from "../../evm/amounts.js";
 import {hash32Schema, jsonObject} from "../../core/client.js";
 import {keccak256FromHex} from "../../evm/keccak256.js";
 
 export const uniswapV4PoolIdSchema = hash32Schema;
+export const nativeV4Currency = evmAddressSchema.parse("0x0000000000000000000000000000000000000000");
+export const uniswapV4CurrencyAddress = (asset: AssetIdentity) => asset.kind === "native" ? nativeV4Currency : asset.address;
 
 // The ABI shape is shared by archive admission and live protocol reads.
 // Pool initialization and execution availability are separate observations.

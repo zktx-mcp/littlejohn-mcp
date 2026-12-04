@@ -1473,7 +1473,7 @@ export const packagedOwnerWorkerConsumerViolations = (
     ["node:fs", ["readFileSync"]], ["node:path", ["resolve"]],
     [`./${installRelativePath}/dist/chain/application.js`, ["createChainOwnerApplication"]],
     [`./${installRelativePath}/dist/interfaces/application.js`, ["createInterfaceOwnerApplication"]],
-    [`./${installRelativePath}/dist/interfaces/identities.js`, ["stockTokenPricesInterface", "stockTokenTradeHistoryInterface", "stockTokensInterface"]],
+    [`./${installRelativePath}/dist/interfaces/identities.js`, ["poolPricesInterface", "stockTokenTradeHistoryInterface", "marketAssetsInterface"]],
     [`./${installRelativePath}/dist/interfaces/operation-client.js`, ["LocalOperationClient"]],
     [`./${installRelativePath}/dist/intelligence/sourcify.js`, ["createSourcifyContractSourceVerification"]],
     [`./${installRelativePath}/dist/registry/index.js`, ["createRobinhoodOfficialAssetSourceClient", "officialAssetSourceDefinition"]],
@@ -1523,7 +1523,7 @@ export const packagedOwnerWorkerConsumerViolations = (
   const find = selection !== undefined && ts.isCallExpression(selection) && ts.isPropertyAccessExpression(selection.expression) &&
     selection.expression.name.text === "find" && ts.isArrayLiteralExpression(selection.expression.expression) ? selection : undefined;
   const values = find !== undefined ? (find.expression as ts.PropertyAccessExpression).expression as ts.ArrayLiteralExpression : undefined;
-  const expectedIdentities = ["stockTokenPricesInterface", "stockTokenTradeHistoryInterface", "stockTokensInterface"];
+  const expectedIdentities = ["poolPricesInterface", "stockTokenTradeHistoryInterface", "marketAssetsInterface"];
   const construct = client?.initializer;
   const invoke = nodes.filter((node): node is ts.CallExpression => ts.isCallExpression(node) && within(node) &&
     ts.isPropertyAccessExpression(node.expression) && same(node.expression.expression, client?.name) && node.expression.name.text === "invoke");

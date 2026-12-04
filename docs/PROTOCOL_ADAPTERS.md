@@ -304,7 +304,7 @@ coverage, calculate minimum output or slippage tolerance, estimate gas,
 construct a transaction, establish transfer success, or establish token or
 transaction safety.
 
-V2 and V3 also supply native pool-price reads to `market.stock_token_prices`.
+V2 and V3 also supply native pool-price reads to `market.pool_prices`.
 They check the admitted factory code, reverse `getPair`/`getPool` mapping and
 sorted currencies before returning reserve or slot0 state. V3 includes its fee
 and tick spacing. The independent `uniswap_v3` package registers no standalone
@@ -312,9 +312,14 @@ capability or transaction action; its L0 identity and the market capability's
 availability remain separate support claims.
 
 The runtime also statically registers the independent `uniswap_v4` package.
-Its `uniswap_v4.list_pools` read lists only packaged USDG candidates whose selected
-Stock Token address is active in the current official snapshot. The list does not
-establish current pool existence, liquidity, StockFactory identity or readiness.
+Its `uniswap_v4.list_pools` read lists packaged candidates for the requested
+network and base asset. Robinhood USDG candidates require an active Stock Token
+in the current official snapshot. For a Robinhood Stock Token, the listing
+establishes membership status and StockFactory deployment identity requires
+separate verification under [Evidence Policy](EVIDENCE_POLICY.md#robinhood-stock-token-classification).
+Ethereum's registered native ETH/USDC pool supplies a candidate and a spot-price
+read. On either network, current pool state and liquidity require onchain
+reads. Robinhood owns the registered transaction deployments and actions.
 Review separately admits the selected PoolKey, source/code identities, current
 state, quote and simulation before creating a decision.
 

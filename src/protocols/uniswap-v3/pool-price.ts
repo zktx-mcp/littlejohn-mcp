@@ -41,7 +41,7 @@ export const readUniswapV3PoolPrice = async (input: Readonly<{
   const [sqrtPriceX96] = await read(pool, "slot0");
   if (sqrtPriceX96 === 0n) throw new PoolPriceReadError("pool_uninitialized");
   return decodePoolPriceResponse(() => poolPriceStateSchema.parse({
-    protocol: "uniswap_v3", poolId: pool, token0, token1,
+    chainId: input.session.chainId, protocol: "uniswap_v3", poolId: pool, token0, token1,
     deploymentAddress: uniswapV3FactoryAddress, deploymentCode,
     sqrtPriceX96: String(sqrtPriceX96), tickSpacing, swapFeeMillionths: String(fee),
   }));

@@ -1,3 +1,4 @@
+import {ethereumHistoryFixture, ethereumHistoryInput} from "./ethereum-history-fixture.js";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
@@ -42,26 +43,26 @@ describe("Stock Token trade-history interface", () => {
   it("derives one control read identity and admits only the canonical CLI period grammar", () => {
     expect(stockTokenTradeHistoryInterface.definition).toBe(stockTokenTradeHistoryCapability);
     expect(getCapabilityDefinitionSnapshot(stockTokenTradeHistoryInterface.definition).capabilityId)
-      .toBe("market.stock_token_trade_history");
+      .toBe("market.trade_history");
     expect(stockTokenTradeHistoryInterface.mcp.name)
-      .toBe("market_get_stock_token_trade_history");
+      .toBe("market_get_trade_history");
     expect(stockTokenTradeHistoryInterface.http.path)
-      .toBe("/api/v1/internal/control/stock-token-trade-history-queries");
+      .toBe("/api/v1/internal/control/trade-history-queries");
     expect(parseMarketCliCommand([
-      "market", "stock-token-trade-history", "aapl",
+      "market", "trade-history", "aapl",
       "--period", "7", "--unit", "day", "--json",
     ])).toEqual({
-      kind: "stock_token_trade_history",
+      kind: "trade_history",
       json: true,
       input: { symbol: "AAPL", period: { count: 7, unit: "day" } },
     });
     expect(parseMarketCliCommand([
-      "market", "stock-token-trade-history", "AAPL",
+      "market", "trade-history", "AAPL",
     ])).toMatchObject({ input: { period: { count: 1, unit: "day" } } });
     for (const rejected of [
-      ["market", "stock-token-trade-history", "AAPL", "--window", "7d"],
-      ["market", "stock-token-trade-history", "AAPL", "--period", "7"],
-      ["market", "stock-token-trade-history", "AAPL", "--unit", "day"],
+      ["market", "trade-history", "AAPL", "--window", "7d"],
+      ["market", "trade-history", "AAPL", "--period", "7"],
+      ["market", "trade-history", "AAPL", "--unit", "day"],
       ["market", "stock-token-market", "AAPL"],
     ]) expect(() => parseMarketCliCommand(rejected)).toThrow();
   });
@@ -85,7 +86,7 @@ describe("Stock Token trade-history interface", () => {
     expect(await runMarketCliCommand(
       runtime(value, requests),
       parseMarketCliCommand([
-        "market", "stock-token-trade-history", "AAPL", "--json",
+        "market", "trade-history", "AAPL", "--json",
       ]),
       port,
     )).toBe(0);
@@ -94,7 +95,7 @@ describe("Stock Token trade-history interface", () => {
     expect(requests).toEqual([expect.objectContaining({
       requestClass: "local_control",
       method: "POST",
-      path: "/api/v1/internal/control/stock-token-trade-history-queries",
+      path: "/api/v1/internal/control/trade-history-queries",
       body: { symbol: "AAPL", period: { count: 1, unit: "day" } },
     })]);
 
@@ -102,11 +103,11 @@ describe("Stock Token trade-history interface", () => {
     expect(await runMarketCliCommand(
       runtime(value, []),
       parseMarketCliCommand([
-        "market", "stock-token-trade-history", "AAPL",
+        "market", "trade-history", "AAPL",
       ]),
       port,
     )).toBe(0);
-    expect(output[0]).toContain("Stock Token trade history");
+    expect(output[0]).toContain("Market trade history");
     expect(output[0]).toContain("Token: Apple • Robinhood Token · AAPL");
     expect(output[0]).toContain("Data freshness:");
     expect(output[0]).toContain("Data coverage:");
@@ -123,7 +124,7 @@ describe("Stock Token trade-history interface", () => {
     await runMarketCliCommand(
       runtime(stockTokenTradeHistoryUnavailableFixture(), []),
       parseMarketCliCommand([
-        "market", "stock-token-trade-history", "AAPL",
+        "market", "trade-history", "AAPL",
       ]),
       { writeOutput: (text) => output.push(text), writeError: () => undefined },
     );
@@ -133,4 +134,19 @@ describe("Stock Token trade-history interface", () => {
     expect(output[0]).toContain("Reached scope: catalog_root");
     expect(output[0]).not.toMatch(/USD value|oracle|fallback/iu);
   });
+});
+
+it("delivers an explicit Ethereum history request and labels the supplied hours in CLI text", async () => {
+  const fixture=ethereumHistoryFixture(true);
+  try {
+    const value=await fixture.invoke(ethereumHistoryInput);
+    if (!value.ok) throw new Error(JSON.stringify(value));
+    const requests: unknown[] = [], output: string[] = [];
+    const code=await runMarketCliCommand(runtime(value,requests),parseMarketCliCommand(["market","trade-history","--native","--chain","eip155:1"]),
+      {writeOutput: line=>output.push(line),writeError: line=>{throw new Error(line);}});
+    expect(code).toBe(0);
+    expect(requests).toMatchObject([{path:"/api/v1/internal/control/trade-history-queries",body:ethereumHistoryInput}]);
+    expect(output.join("")).toContain("2026-09-15T08:00:00.000Z to 2026-09-15T09:00:00.000Z: Published data is unavailable");
+    expect(output.join("")).toContain("2026-09-15T07:15:00.000Z to 2026-09-15T08:00:00.000Z: No qualifying trades occurred");
+  } finally {await fixture.close();}
 });

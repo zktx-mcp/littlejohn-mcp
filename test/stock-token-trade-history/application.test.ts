@@ -1,3 +1,5 @@
+import {ethereumHistoryMarket} from "../../src/stock-token-trade-history/result.js";
+import type {MarketHistoryArchive} from "../../src/stock-token-trade-history/ports.js";
 import {PresentationWorkBudget} from "../../src/interfaces/presentation-work.js";
 import { createApplicationLifecycle } from "../../src/runtime/application-lifecycle.js";
 import { createResourceOwnershipScope } from "../../src/runtime/resource-ownership.js";
@@ -44,6 +46,7 @@ import {createStockTokenTradeHistorySource} from "../../src/stock-token-trade-hi
 import type {StockTokenTradeHistorySourcePort} from "../../src/stock-token-trade-history/source-contract.js";
 import {
   createStockTokenTradeHistoryMultiMonthSourceFixture,
+  emptyPreviousOwnerFixture, createStockTokenTradeHistoryPositivePreviousOwnerFixture, monthFragmentFixture,
   createStockTokenTradeHistorySourceFixture,
 } from "./source-fixture.js";
 
@@ -95,11 +98,14 @@ const unsupported = async (): Promise<never> => {
 
 const createFixture = (input: Readonly<{
   readonly source: StockTokenTradeHistorySourcePort;
+  readonly canonicalBlock?: typeof block;
+  readonly ethereumRead?: MarketHistoryArchive["read"];
   readonly decimals?: PinnedEvmCallResult<UnsignedDecimal>;
   readonly officialSnapshot?: CommittedOfficialAssetSnapshot;
   readonly stockFactory?: StockFactoryVerificationResult;
 }>) => {
-  const clock = createCanonicalClock(() => parseUtcTimestamp("2026-08-24T07:00:01.000Z"));
+  const anchor = input.canonicalBlock ?? block;
+  const clock = createCanonicalClock(() => input.canonicalBlock?.blockTimestamp ?? parseUtcTimestamp("2026-08-24T07:00:01.000Z"));
   const sources = createStockTokenTradeHistoryObservationAuthorities(clock);
   const rpc = createObservationAuthority({
     clock,
@@ -134,7 +140,7 @@ const createFixture = (input: Readonly<{
     read: sourceRead,
     close: () => input.source.close(),
   });
-  const currentBlockRead = vi.fn(async () => Object.freeze({ anchor: block }));
+  const currentBlockRead = vi.fn(async () => Object.freeze({ anchor }));
   const officialSnapshot = input.officialSnapshot ?? snapshot();
   const lifecycle = createApplicationLifecycle();
   lifecycle.resources.register(chain);
@@ -142,6 +148,11 @@ const createFixture = (input: Readonly<{
   const synchronize = vi.fn(async () => Object.freeze({ status: "current" as const, snapshot: officialSnapshot }));
   const dependencies = {
     admission: lifecycle.admission,
+    ...(input.ethereumRead && {ethereumNetwork:{
+      invocationAuthority:createCapabilityInvocationAuthority(clock,"eip155:1"),
+      invocationPorts:{observations:new ObservationAuthorityRegistry(clock, [sources.archive])},
+      archives:[{market:ethereumHistoryMarket, observationAuthority:sources.archive, read:input.ethereumRead}],
+    }}),
     chainInvocations: chain,
     currentBlockReads: Object.freeze({
       resolveCurrentBlock: currentBlockRead,
@@ -155,7 +166,7 @@ const createFixture = (input: Readonly<{
       verifyAtBlock: async () => input.stockFactory ?? Object.freeze({
         status: "verified" as const,
         member,
-        verification,
+        verification: {...verification, block:anchor},
       }),
       verifyManyAtBlock: unsupported,
     }),
@@ -201,6 +212,49 @@ const admittedMultiMonthSource = () => {
 };
 
 describe("Stock Token trade-history application", () => {
+  it.each([
+    [false, createStockTokenTradeHistoryPositivePreviousOwnerFixture],
+    [true, emptyPreviousOwnerFixture],
+  ] as const)("preserves the previous resolution member for a cut first cell (empty=%s)", async (empty, archive) => {
+    const end = parseUtcTimestamp("2027-09-01T00:01:00.000Z");
+    const ethereumRead = vi.fn(unsupported);
+    const fixture = createFixture({canonicalBlock:chainAnchorSchema.parse({...block,blockTimestamp:end,blockNumber:"10000000"}),
+      source:createStockTokenTradeHistorySource({transport:archive().transport, now:() => new Date(end)}), ethereumRead});
+    try {
+      const input = {symbol:"AAPL",period:{count:1,unit:"year"}};
+      for (const request of [input, {...input,chainId:"eip155:4663"}]) {
+        const response = await fixture.invoke(request);
+        if (!response.ok || response.data.status !== "available" || !("officialAsset" in response.data)) throw new Error("Expected Robinhood chart.");
+        expect(response.data.archive.resolutionMembers.map(m => m.ownerMonth)).toEqual(["2026-08"]);
+        expect(response.data.positions[0]).toMatchObject({coverage:"partial",naturalStart:"2026-08-31T00:00:00.000Z",
+          candle:empty ? null : expect.any(Object), poolId:empty ? null : expect.any(String)});
+      }
+      expect(ethereumRead).not.toHaveBeenCalled();
+    } finally {await fixture.close();}
+  });
+
+  it.each([511, 512, 513] as const)("applies the monthly limit before combining %i August fragments with one September fragment", async count => {
+    const end = parseUtcTimestamp("2027-09-01T00:01:00.000Z");
+    const fixture = createFixture({
+      canonicalBlock: chainAnchorSchema.parse({...block, blockTimestamp: end, blockNumber: "10000000"}),
+      source: createStockTokenTradeHistorySource({transport: monthFragmentFixture(count).transport, now: () => new Date(end)}),
+    });
+    try {
+      const result = await fixture.invoke({symbol: "AAPL", period: {count: 1, unit: "year"}});
+      if (count === 513) {
+        expect(result).toMatchObject({ok: true, data: {status: "unavailable",
+          archive: {reason: "trade_history_too_large", scope: "selected_period"}}});
+      } else {
+        if (!result.ok || result.data.status !== "available" || !("officialAsset" in result.data)) {
+          throw new Error("Expected ready Robinhood chart for both admitted month files.");
+        }
+        expect(result.data.archive.resolutionMembers.map(member => member.ownerMonth)).toEqual(["2026-08"]);
+        expect(result.data.positions[0]).toMatchObject({naturalStart: "2026-08-31T00:00:00.000Z",
+          representedStart: "2026-09-01T00:01:00.000Z", coverage: "partial", poolId: null, candle: null});
+      }
+    } finally { await fixture.close(); }
+  });
+
   it("returns proved official absence without entering Chain or archive work", async () => {
     const fixture = createFixture({ source: admittedSource() });
     try {
@@ -329,7 +383,7 @@ describe("Stock Token trade-history application", () => {
         period: { count: 1, unit: "year" },
       });
       expect(result.ok).toBe(true);
-      if (!result.ok || result.data.status !== "available") {
+      if (!result.ok || result.data.status !== "available" || !("officialAsset" in result.data)) {
         throw new TypeError("Expected an available one-year trade-history success.");
       }
       expect(result.data.resolution).toMatchObject({ label: "2d" });
@@ -475,7 +529,7 @@ describe("trade-history card execution", () => {
         exchange: { prepareConfirm: unused, start: unused, get: unused, cancel: unused, confirm: unused },
         token: { prepareReview: unused, getReviewSource: unused, discardPreparedReview: unused, review: unused, decide: unused, readStoredOperation: unused },
       },
-      readExecution: { async execute(input, signal) { expect(input.capabilityId).toBe("market.stock_token_trade_history"); const result = await fixture.invoke(input.input, signal); return result.ok ? captureCanonicalJson(result) : result; } },
+      readExecution: { async execute(input, signal) { expect(input.capabilityId).toBe("market.trade_history"); const result = await fixture.invoke(input.input, signal); return result.ok ? captureCanonicalJson(result) : result; } },
     });
 
     return { cards, database, fixture, owner, path: join(directory, "product.sqlite3"),
@@ -490,7 +544,7 @@ describe("trade-history card execution", () => {
     const test = await setupCard({ read: async (input, signal) => { entered(); await gate; return source.read(input, signal); }, close: () => source.close() });
     const caller = new AbortController();
     try {
-      const acknowledgement = await test.cards.startRead({ capabilityId: "market.stock_token_trade_history", input: { symbol: "aapl" } }, caller.signal);
+      const acknowledgement = await test.cards.startRead({ capabilityId: "market.trade_history", input: { symbol: "aapl" } }, caller.signal);
       await reached; caller.abort();
       for (const byte of [81, 82]) {
         const value = await test.cards.open({ cardId: acknowledgement.cardId, cardOpenRequestId: Buffer.alloc(32, byte).toString("base64url") });
@@ -503,7 +557,7 @@ describe("trade-history card execution", () => {
       const snapshot = test.database.presentationSnapshotStore().read(stored.snapshotId!);
       if (snapshot.status !== "available") throw new Error("The referenced result must be committed.");
       expect(JSON.parse(new TextDecoder().decode(snapshot.value.inputBytes))).toEqual({ symbol: "AAPL", period: { count: 1, unit: "day" } });
-      expect(JSON.parse(new TextDecoder().decode(snapshot.value.resultBytes))).toMatchObject({ ok: true, data: { status: "available" }, meta: { capabilityId: "market.stock_token_trade_history" } });
+      expect(JSON.parse(new TextDecoder().decode(snapshot.value.resultBytes))).toMatchObject({ ok: true, data: { status: "available" }, meta: { capabilityId: "market.trade_history" } });
       await test.cards.get({kind: "card", cardId: acknowledgement.cardId});
       expect(test.fixture.sourceRead).toHaveBeenCalledOnce();
       expect(test.fixture.synchronize).toHaveBeenCalledOnce();
@@ -523,14 +577,14 @@ describe("trade-history card execution", () => {
       },
     }));
     try {
-      const first = await test.cards.startRead({ capabilityId: "market.stock_token_trade_history", input: { symbol: "AAPL" } }, new AbortController().signal);
+      const first = await test.cards.startRead({ capabilityId: "market.trade_history", input: { symbol: "AAPL" } }, new AbortController().signal);
       await publication;
       expect(test.database.presentationCardStore().read(first.cardId)).toMatchObject({ preparationState: "failed",
         outcome: { kind: "failure", failureCode: "presentation_capacity_exceeded" } });
       expect((await test.cards.get({kind: "card", cardId: first.cardId})).presentation.state.record).toMatchObject({ preparationState: "failed" });
       refuse = false;
       publication = new Promise<void>((resolve) => { reached = resolve; });
-      const next = await test.cards.startRead({ capabilityId: "market.stock_token_trade_history", input: { symbol: "AAPL" } }, new AbortController().signal);
+      const next = await test.cards.startRead({ capabilityId: "market.trade_history", input: { symbol: "AAPL" } }, new AbortController().signal);
       await publication;
       expect((await test.cards.get({kind: "card", cardId: next.cardId})).presentation.state.record).toMatchObject({kind: "read", preparationState: "completed", outcome: {kind: "snapshot"}});
       expect(test.fixture.sourceRead).toHaveBeenCalledTimes(2);
@@ -548,14 +602,14 @@ describe("trade-history card execution", () => {
       entered(); if (signal.aborted) abort();
     }), close: () => source.close() });
     try {
-      const started = await test.cards.startRead({ capabilityId: "market.stock_token_trade_history", input: { symbol: "AAPL" } }, new AbortController().signal);
+      const started = await test.cards.startRead({ capabilityId: "market.trade_history", input: { symbol: "AAPL" } }, new AbortController().signal);
       await reached;
       test.owner.abort();
       await test.cards.close();
       expect(test.database.presentationCardStore().read(started.cardId)).toMatchObject({ preparationState: "failed",
         outcome: { kind: "failure", failureCode: "runtime_state_unavailable" } });
       expect(test.fixture.sourceRead).toHaveBeenCalledOnce();
-      await expect(test.cards.startRead({ capabilityId: "market.stock_token_trade_history", input: { symbol: "AAPL" } }, new AbortController().signal))
+      await expect(test.cards.startRead({ capabilityId: "market.trade_history", input: { symbol: "AAPL" } }, new AbortController().signal))
         .rejects.toThrow("Local runtime state is unavailable.");
       expect(test.fixture.sourceRead).toHaveBeenCalledOnce();
     } finally { await test.close(); }
@@ -569,14 +623,14 @@ describe("trade-history card execution", () => {
       WHEN json_extract(NEW.record_json, '$.outcome.kind') = 'snapshot'
       BEGIN SELECT RAISE(ABORT, 'publication failure'); END`);
     try {
-      const acknowledgement = await test.cards.startRead({ capabilityId: "market.stock_token_trade_history", input: { symbol: "AAPL" } }, new AbortController().signal);
+      const acknowledgement = await test.cards.startRead({ capabilityId: "market.trade_history", input: { symbol: "AAPL" } }, new AbortController().signal);
       await vi.waitFor(async () => expect((await test.cards.get({kind: "card", cardId: acknowledgement.cardId})).presentation.state.record).toMatchObject({kind: "read", preparationState: "failed"}));
       expect(test.database.presentationCardStore().read(acknowledgement.cardId)).toMatchObject({ kind: "read", preparationState: "failed",
         outcome: { kind: "failure", failureCode: "runtime_state_unavailable" } });
       expect(raw.prepare("SELECT count(*) AS count FROM presentation_snapshot").get()).toEqual({ count: 0 });
       expect(test.fixture.sourceRead).toHaveBeenCalledOnce();
       raw.exec("DROP TRIGGER fail_read_publication");
-      const second = await test.cards.startRead({ capabilityId: "market.stock_token_trade_history", input: { symbol: "AAPL" } }, new AbortController().signal);
+      const second = await test.cards.startRead({ capabilityId: "market.trade_history", input: { symbol: "AAPL" } }, new AbortController().signal);
       expect(second.cardId).not.toBe(acknowledgement.cardId);
       await vi.waitFor(async () => expect((await test.cards.get({kind: "card", cardId: second.cardId})).presentation.state.record).toMatchObject({kind: "read", preparationState: "completed", outcome: {kind: "snapshot"}}));
       expect(raw.prepare("SELECT count(*) AS count FROM presentation_snapshot").get()).toEqual({ count: 1 });

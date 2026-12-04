@@ -1,4 +1,4 @@
-import { priceInterfaceManifest } from "../stock-token-prices/interface-fixture.js";
+import { priceInterfaceManifest } from "../market-prices/interface-fixture.js";
 import { uniswapV4PackageDescriptor, uniswapV4ActionSupport } from "../../src/protocols/uniswap-v4/register.js";
 import { officialAssetErrorRegistry } from "../../src/registry/error-registry.js";
 import { officialAssetInterfaceErrorMappings } from "../../src/registry/errors.js";
@@ -94,7 +94,7 @@ describe("support snapshot sequence admission", () => {
     const expected = {overall: "available", direct: "internal", http: "internal", mcp: "available", cli: "available"};
     const snapshot = readRuntimeSupportManifest(manifest);
     const catalog = composeInterfaceCapabilityCatalog(manifest);
-    for (const capabilityId of ["market.stock_token_prices", "market.stock_token_trade_history", "market.stock_tokens"]) {
+    for (const capabilityId of ["market.pool_prices", "market.trade_history", "market.assets"]) {
       expect(snapshot.capabilities.find((entry) => entry.capabilityId === capabilityId)?.availability).toEqual(expected);
       expect(catalog.capabilities.find((entry) => entry.capabilityId === capabilityId)?.availability).toEqual(expected);
     }
@@ -235,13 +235,13 @@ describe("runtime support manifest authority", () => {
     for (const [schema, bytes, digest] of [
       [
         runtimeSupportManifestSchema,
-        4802,
-        "a9b92a7491f1623896396139115c1f0ef3ea5d288c7e47c5ea8bdd2f1f4ac64e",
+        5089,
+        "f31446d6bf23696fbbf5359b965fb7e695f597eac3fae39d926d9d046f1400de",
       ],
       [
         interfaceCapabilityCatalogSchema,
-        3_278,
-        "dc6a1bb6c42fc32aebbbca9dbf6e2775b706e3bb995035c73b2c9ef52751f0d2",
+        3_292,
+        "e8d73944f884f7536ff70015eee41bbe4e2aca3b2fc0ada4f9673ff2b9c4964a",
       ],
     ] as const) {
       const projection = outputSchema(schema);
@@ -392,6 +392,7 @@ describe("runtime support manifest authority", () => {
     const actionAdmission = runtimeSupportManifestSchema.safeParse({
       ...initialSnapshot,
       transactionActions: [{
+        chainId: "eip155:4663",
         actionId: "test.action", contractVersion: "1", protocolId: "unregistered",
         supportLevel: "L0_discovered",
       }],
@@ -442,7 +443,7 @@ describe("runtime support manifest authority", () => {
     );
     const tradeHistory = extendStockTokenTradeHistorySupportManifest(accountAssets);
     expect(readRuntimeSupportManifest(tradeHistory).capabilities
-      .find((entry) => entry.capabilityId === "market.stock_token_trade_history")?.availability)
+      .find((entry) => entry.capabilityId === "market.trade_history")?.availability)
       .toEqual(internal);
     const protocols = extendProtocolHarnessManifest(tradeHistory);
     const protocolSnapshot = readRuntimeSupportManifest(protocols);
@@ -488,9 +489,9 @@ describe("runtime support manifest authority", () => {
       "account.balance",
       "address.inspect",
       "chain.status",
-      "market.stock_token_prices",
-      "market.stock_token_trade_history",
-      "market.stock_tokens",
+      "market.assets",
+      "market.pool_prices",
+      "market.trade_history",
       "token.inspect",
       "transaction.inspect",
       "uniswap_v2.quote_exact_input",

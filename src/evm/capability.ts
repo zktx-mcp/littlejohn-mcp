@@ -17,6 +17,6 @@ export const defineEvmReadCapability = <Input, Data>(options: EvmReadOptions<Inp
   });
 
 export const createEvmCapabilitySuccessSchema = <Data>(capabilityId: CapabilityId,
-  version: "1", dataSchema: import("zod").ZodType<Data>) =>
+  version: "1" | "2", dataSchema: import("zod").ZodType<Data>) =>
   createCapabilitySuccessSchema(capabilityId, version, dataSchema,
     evmChainIdSchema, createEvmEvidenceSchemaSet());

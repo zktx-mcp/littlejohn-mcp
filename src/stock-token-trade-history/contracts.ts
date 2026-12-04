@@ -1,3 +1,4 @@
+import {productChainId} from "../registry/client.js";
 import {capabilityIdSchema} from "../core/client.js";
 import {defineEvmReadCapability} from "../evm/capability.js";
 import { officialAssetErrorRegistry } from "../registry/error-registry.js";
@@ -11,7 +12,7 @@ import {
 } from "./result.js";
 
 const stockTokenTradeHistoryCapabilityId = capabilityIdSchema.parse(
-  "market.stock_token_trade_history",
+  "market.trade_history",
 );
 export const stockTokenTradeHistoryCapabilityIds = Object.freeze([
   stockTokenTradeHistoryCapabilityId,
@@ -58,7 +59,8 @@ export const stockTokenTradeHistoryCapability = defineEvmReadCapability({
     assertStockTokenTradeHistoryDataAt(data, context.evaluatedAt);
   },
   validateSuccess: (data, context) => {
-    if ("block" in data && data.block.chainId !== context.chainId) {
+    if (("chainId" in data ? data.chainId : productChainId) !== context.chainId ||
+        ("block" in data && data.block.chainId !== context.chainId)) {
       throw new TypeError("Trade-history success chain scope is inconsistent.");
     }
   },

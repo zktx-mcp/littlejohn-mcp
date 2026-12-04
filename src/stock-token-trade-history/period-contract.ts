@@ -1,3 +1,4 @@
+import {evmAddressSchema, evmChainIdSchema} from "../evm/identities.js";
 import { z } from "zod";
 
 import { subtractUtcCalendarMonths } from "./calendar.js";
@@ -37,10 +38,15 @@ const requestedSymbolSchema = z.string()
   .transform((value) => value.toUpperCase())
   .pipe(stockTokenTradeHistoryCanonicalSymbolSchema);
 
-export const stockTokenTradeHistoryInputSchema = jsonObject({
-  symbol: requestedSymbolSchema,
+const historyRequest = {
+  chainId: evmChainIdSchema.optional(),
   period: stockTokenTradeHistoryPeriodSchema.default(defaultStockTokenTradeHistoryPeriod),
-}).strict();
+};
+export const stockTokenTradeHistoryInputSchema = z.union([
+  jsonObject({...historyRequest, symbol: requestedSymbolSchema}).strict(),
+  jsonObject({...historyRequest, tokenAddress: evmAddressSchema}).strict(),
+  jsonObject({...historyRequest, native: z.literal(true)}).strict(),
+]);
 export type StockTokenTradeHistoryInput = z.infer<typeof stockTokenTradeHistoryInputSchema>;
 
 export const stockTokenTradeHistoryRequestedStart = (

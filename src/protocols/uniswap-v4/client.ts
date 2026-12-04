@@ -6,6 +6,7 @@ export {
 } from "./identity.js";
 export type { UniswapV4PoolKey } from "./identity.js";
 export {
+  ethereumEthUsdcPool,
   uniswapV4ContractAddresses,
   uniswapV4DeploymentSource,
   uniswapV4ProtocolId,
