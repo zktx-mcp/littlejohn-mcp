@@ -103,6 +103,11 @@ operations, and a WalletConnect session.
 - The current confirmed and source-reported pending nonce govern new-request
   admission. Ledger order and elapsed time never derive a nonce. An included
   revert consumes nonce; a Wallet rejection does not establish nonce use.
+- A Wallet-returned hash whose sender and nonce have never been independently
+  observed blocks conflicting requests on its chain and account. A previously
+  observed predecessor that is now missing can share a nonce with an explicitly
+  queried, eligible pending replacement. Other unresolved conflicts still
+  block admission. This observation does not establish the predecessor's fate.
 - A same-nonce replacement is explicit new authority for either the same call
   with selected higher fees or a newly selected supported call. Its original
   transaction and nonce must be independently observed; there is no saved-request
@@ -292,6 +297,12 @@ whose decoded action depends on that Stock Token.
   positive verification; a digest alone establishes neither execution nor effects.
 - The semantic commitment remains part of active Review admission. Persisting
   an unused second digest or a complete Review is not required for this proof.
+- For a prepaid native swap, compare the actual value, pool settlement and
+  amount returned to the decoded refund recipient independently. For native
+  output, compare the release from the pool with the final recipient's credit.
+  A routed release is counted once. A complete observation of an incorrect
+  amount or recipient is a mismatch; absent transaction-specific coverage
+  leaves the effect unavailable. The receipt gas charge is accounted separately.
 - Each review session records one terminal execution result.
 - Receipt evidence states its sources, observation block, freshness, coverage,
   mismatches, and unresolved facts.

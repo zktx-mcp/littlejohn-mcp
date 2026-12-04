@@ -1,3 +1,5 @@
+import {transactionAttempt} from "../../wallet/transaction-attempt-fixture.js";
+import Database from "better-sqlite3";
 import {stockTokenTradeHistoryAvailableFixture, stockTokenTradeHistoryGapFixture} from "../stock-token-trade-history-fixture.js";
 import {stockTokenTradeHistoryHumanSummary} from "../../../src/interfaces/stock-token-trade-history-presentation.js";
 import { normalizeRpcTransaction } from "../../../src/chain/normalization.js";
@@ -50,7 +52,7 @@ const fixture = async (options: { tools?: boolean; loseReply?: boolean; detailFa
   let sent!: () => void;
   const walletResponse = new Promise<WalletRequestResponse>((resolve) => { reply = resolve; });
   const sentRequest = new Promise<void>((resolve) => { sent = resolve; });
-  const send = vi.fn(async () => { sent(); return { response: walletResponse, settlement: walletResponse }; });
+  const send = vi.fn(async () => { sent(); return transactionAttempt(base.deps.clock, walletResponse); });
   const application = createReviewApplication({ preparation: { ...base.deps, transactions: base.transactions },
     receiptInvocationPorts: base.invocationPorts, nativeUnitAuthority: base.nativeUnitAuthority,
     codec: base.codec, signingCodec: createSigningCodec(), walletRequests: { hasPendingRequest: () => false, startRequest: send },
@@ -120,13 +122,84 @@ const fixture = async (options: { tools?: boolean; loseReply?: boolean; detailFa
   const admission = await admitPresentationToolResult(app, creating, signal.signal);
   if (admission.status !== "card") throw new Error("Card admission required.");
   await mountCard(app, admission.card, createCardOpenRequestId(), document.body, signal.signal);
-  return { base, application, cards, calls, send, sentRequest, reply,
+  const reopen = async (root: HTMLElement) => {
+    signal.abort();
+    const controller = new AbortController();
+    cleanup.push(async () => {controller.abort();});
+    await mountCard(app, admission.card, createCardOpenRequestId(), root, controller.signal);
+  };
+  return { base, application, cards, calls, send, sentRequest, reply, reopen,
     rejectReply: () => rejectReply(new Error("Lost response")),
     accept: () => fireEvent.click([...document.querySelectorAll("button")].find((node) => node.textContent === "Request wallet approval")!),
   };
 };
 
 describe("transaction card View", () => {
+  it.each(["swap", "replace_fees"] as const)("opens a blocked %s from SQLite with its original chain and action", async action => {
+    const test = await fixture();
+    const base = test.base.input.request;
+    const input = action === "swap"
+      ? {chainId:"eip155:1",account:base.account,direction:"buy",fees:base.fees,poolId:test.base.hash,deadline:"2026-09-08T00:05:00.000Z",
+        conditions:{basis:"sent",inputRelation:"equal",inputAmount:"1",outputRelation:"at_least",outputAmount:"1"}}
+      : {chainId:"eip155:1",kind:"replace_fees",fees:base.fees,account:base.account,transactionHash:test.base.hash};
+    const account = vi.spyOn(test.base.deps.activeWallet, "resolveAccount");
+    const block = vi.spyOn(test.base.deps.reads, "resolveBlock");
+    const created = await test.cards.startDecision({kind:"transaction",source:{kind:"new",input}},new AbortController().signal);
+    const stored = test.base.database.presentationCardStore().read(created.cardId);
+    expect(stored).toMatchObject({inputState:"input_closed",snapshotId:null,
+      context:{requestedChainId:"eip155:1",requestedAction:action,account:null},outcome:{failureCode:"exchange_chain_action_unsupported"}});
+    const creating = withCardReference({content:[],structuredContent:captureCanonicalJson(created) as Record<string,unknown>,
+      _meta:{[presentationCardMetadataKey]:{kind:"card",cardId:created.cardId}}});
+    const app = {getHostCapabilities:()=>({serverTools:{}}),getHostVersion:()=>({name:"standard",version:"1"}),callServerTool:test.calls,
+      readServerResource:async (): Promise<never> => {throw new Error("No temporary Review is available.");}};
+    const display = action === "swap" ? "Ethereum Mainnet · Swap review unavailable" : "Ethereum Mainnet · Fee replacement unavailable";
+    for (let view = 0; view < 2; view++) {
+      const controller = new AbortController();
+      const root = document.createElement("main");
+      const admission = await admitPresentationToolResult(app, creating, controller.signal);
+      if (admission.status !== "card") throw new Error("Saved card required.");
+      test.calls.mockClear();
+      await mountCard(app, admission.card, createCardOpenRequestId(), root, controller.signal);
+      expect(root.textContent).toContain(display);
+      expect(root.textContent).toContain("exchange_chain_action_unsupported");
+      expect(root.textContent).toContain("This exchange action is unavailable on the requested network.");
+      expect(test.calls.mock.calls.map(([request])=>request.name)).toEqual([cardToolContracts.open.mcp.name]);
+      controller.abort();
+    }
+    expect(account).not.toHaveBeenCalled();
+    expect(block).not.toHaveBeenCalled();
+    expect(test.send).not.toHaveBeenCalled();
+  });
+
+  it.each(["failed", "recorded", "unknown"] as const)("reopens a %s wallet outcome in a fresh DOM using saved facts", async mode => {
+    const test = await fixture();
+    const raw = new Database(test.base.path);
+    try {
+      if (mode === "failed") raw.exec("CREATE TRIGGER refuse_hash BEFORE INSERT ON transaction_ledger BEGIN SELECT RAISE(ABORT, 'local ledger fault'); END");
+      test.accept(); await test.sentRequest;
+      test.reply(mode === "unknown" ? {status:"delivery_unknown",reason:"sdk_error"} : {status:"hash_returned",transactionHash:test.base.hash});
+      const failure = "The transaction hash could not be saved to local activity.";
+      if (mode === "failed") await vi.waitFor(() => expect(document.body.textContent).toContain(failure));
+      await vi.waitFor(() => expect(raw.prepare("SELECT record_json FROM presentation_card").all().some(row =>
+        JSON.stringify(row).includes(mode === "unknown" ? "delivery_unknown" : "hash_returned"))).toBe(true));
+      const before = test.base.activity.currentRevision(test.base.reference.account);
+      const chainRead = vi.spyOn(test.base.transactions,"readTransaction");
+      test.calls.mockClear();
+      const fresh = document.createElement("div");
+      await test.reopen(fresh);
+      expect(fresh.textContent!.includes(test.base.hash)).toBe(mode !== "unknown");
+      expect(fresh.textContent!.includes(failure)).toBe(mode === "failed");
+      if (mode === "failed") {
+        expect(fresh.textContent).toContain("Chain lookup was not started.");
+        expect(fresh.textContent).toContain("Execution has not been confirmed.");
+        expect(test.base.activity.get(test.base.reference.account,test.base.hash)).toBeNull();
+      }
+      expect(test.calls.mock.calls.map(([call])=>call.name)).toEqual([cardToolContracts.open.mcp.name]);
+      expect(chainRead).not.toHaveBeenCalled();
+      expect(test.send).toHaveBeenCalledOnce();
+      expect(test.base.activity.currentRevision(test.base.reference.account)).toBe(before);
+    } finally {raw.close();}
+  });
   it.each(["known", "changed", "missing"] as const)("preserves the received hash when its detail read is %s", async (detailFailure) => {
     const test = await fixture({ detailFailure });
     test.accept(); await test.sentRequest;

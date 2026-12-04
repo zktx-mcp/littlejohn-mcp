@@ -2,14 +2,15 @@ import {createEvmCapabilitySuccessSchema} from "../evm/capability.js";
 import { z } from "zod";
 import {captureCanonicalJson, canonicalJsonStringify, getCapabilityDefinitionSnapshot, parseCapabilitySuccess, operationIdSchema, utcTimestampSchema, type CapabilitySuccess} from "../core/client.js";
 import {defineEvmReadCapability} from "../evm/capability.js";
-import { exchangeRequestSchema, feeReplacementRequestSchema } from "./exchange.js";
+import {productChainId} from "../registry/client.js";
+import { exchangeCommandSchema } from "./exchange.js";
 import { exchangeObservationSchema, type ExchangeObservation } from "./observation.js";
 import { feeReplacementObservationSchema, type FeeReplacementObservation } from "./replacement-contract.js";
 import { exchangeObservationCapabilityId, exchangeObservationEvidence } from "./evidence.js";
 import { exchangeFailureCodes } from "./errors.js";
 
 export const exchangeObservationInputSchema = z.object({
-  request: z.union([exchangeRequestSchema, feeReplacementRequestSchema]), operationId: operationIdSchema,
+  request: exchangeCommandSchema, operationId: operationIdSchema,
   createdAt: utcTimestampSchema, actionExpiresAt: utcTimestampSchema,
 }).strict();
 export type ExchangeObservationInput = z.infer<typeof exchangeObservationInputSchema>;
@@ -29,6 +30,7 @@ export const exchangeObservationCapability = defineEvmReadCapability<ExchangeObs
     for (const exclusion of exchangeObservationEvidence.staticScopeExclusions) context.assertDeclaredScopeExclusion(exclusion);
   },
   validateRequest(input, data) {
+    if ((input.request.chainId ?? productChainId) !== data.intent.account.chainId) throw new TypeError("Exchange request chain mismatch.");
     if ("kind" in input.request) {
       if (!("replacement" in data) || input.operationId !== data.operationId || input.createdAt !== data.createdAt ||
           input.actionExpiresAt < data.actionExpiresAt || input.request.transactionHash !== data.intent.transactionHash ||
@@ -38,7 +40,7 @@ export const exchangeObservationCapability = defineEvmReadCapability<ExchangeObs
       }
       return;
     }
-    if ("replacement" in data) throw new TypeError("Exchange observation changed its action.");
+    if ("replacement" in data || !("stockTokenAddress" in input.request)) throw new TypeError("Exchange observation changed its action.");
     if (input.operationId !== data.operationId || input.createdAt !== data.createdAt || input.actionExpiresAt !== data.actionExpiresAt ||
         input.request.stockTokenAddress !== data.intent.stockTokenAddress || input.request.direction !== data.intent.direction ||
         input.request.poolId !== data.intent.poolId || input.request.deadline !== data.intent.deadline ||

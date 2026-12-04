@@ -256,6 +256,13 @@ CREATE TABLE runtime_owner (
 CREATE TABLE chain (
   chain_id TEXT NOT NULL PRIMARY KEY CHECK (${canonicalEvmChainIdSqlCheck("chain_id")})
 ) STRICT, WITHOUT ROWID;
+CREATE TABLE account_send_hold (
+  chain_id TEXT NOT NULL CHECK (${canonicalEvmChainIdSqlCheck("chain_id")}),
+  account_address TEXT NOT NULL CHECK (${canonicalEvmAddressSqlCheck("account_address")}),
+  generation TEXT NOT NULL CHECK (${canonicalBase64UrlSqlCheck("generation", operationIdByteLength)}),
+  PRIMARY KEY (chain_id, account_address),
+  FOREIGN KEY (chain_id) REFERENCES chain(chain_id) ON UPDATE RESTRICT ON DELETE RESTRICT
+) STRICT, WITHOUT ROWID;
 CREATE TABLE transaction_ledger_revision (
   chain_id TEXT NOT NULL CHECK (${canonicalEvmChainIdSqlCheck("chain_id")}),
   account_address TEXT NOT NULL CHECK (${canonicalEvmAddressSqlCheck("account_address")}),
@@ -293,7 +300,7 @@ CREATE TABLE transaction_ledger (
               json_extract(record_json, '$.inspection.data.nonce') = observed_nonce)) THEN CASE
             WHEN observed_sender != account_address THEN 0
             WHEN json_extract(record_json, '$.inspection.data.status') = 'included' AND
-              json_extract(record_json, '$.inspection.data.finality.status') = 'finalized' THEN 0
+              coalesce(json_extract(record_json, '$.finalityUpdate.claim.finality.status'), json_extract(record_json, '$.inspection.data.finality.status')) = 'finalized' THEN 0
             ELSE 1 END
         ELSE 1 END
     ELSE 1 END) VIRTUAL,

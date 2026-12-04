@@ -36,6 +36,10 @@ export type DynamicFeeTransactionRequest = z.infer<typeof dynamicFeeTransactionR
 export const admitDynamicFeeTransactionRequest = (input: unknown): DynamicFeeTransactionRequest =>
   deepFreezeValue(dynamicFeeTransactionRequestSchema.parse(captureCanonicalJson(input)));
 
+export const canFundDynamicFeeRequest = (
+  nativeBalance: string, value: string, gasLimit: string, maxFeePerGas: string,
+): boolean => BigInt(nativeBalance) >= BigInt(value) + BigInt(gasLimit) * BigInt(maxFeePerGas);
+
 export const dynamicFeeRequestCommitmentVersion = "1";
 
 export const dynamicFeeRequestCommitment = (input: unknown): Hash32 => {

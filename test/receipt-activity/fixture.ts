@@ -9,6 +9,7 @@ import {keccak256FromUtf8} from "../../src/evm/keccak256.js";
 import { normalizeIncludedTransaction, normalizeRpcTransaction } from "../../src/chain/normalization.js";
 import { serializeDynamicFeeRequest, type TransactionChainReadPort } from "../../src/chain/transaction-reads.js";
 import { ProductDatabase } from "../../src/runtime/database.js";
+import type {EvmAccountIdentity} from "../../src/evm/identities.js";
 import { ReceiptActivity } from "../../src/receipt-activity/application.js";
 import { createReviewApplication } from "../../src/review/application.js";
 import { createReadyExchangeReview } from "../../src/review/contracts.js";
@@ -20,8 +21,14 @@ import { uniswapV4ContractAddresses } from "../../src/protocols/uniswap-v4/clien
 const qty = (value: string | bigint) => `0x${BigInt(value).toString(16)}`;
 const indexed = (address: string) => `0x${address.slice(2).padStart(64, "0")}`;
 
-export const createReceiptFixture = async (kind: "swap" | "erc20_approval" | "permit2_approval" = "swap") => {
-  const base = createExchangeFixture(kind);
+export const reserveFixtureSend = (activity: ReceiptActivity, account: EvmAccountIdentity) => {
+  const reservation = activity.reserveWalletTransaction();
+  activity.acquireWalletSend(reservation, account, activity.currentRevision(account));
+  return reservation;
+};
+
+export const createReceiptFixture = async (kind: "swap" | "erc20_approval" | "permit2_approval" = "swap", topicDigest?: string) => {
+  const base = createExchangeFixture(kind, false, topicDigest);
   const original = await observeExchange(base.deps, base.input, new AbortController().signal, base.permission);
   if (!original.ok || "replacement" in original.review.data) throw new Error("Original exchange fixture required.");
   const review = createReadyExchangeReview(original.review);
@@ -67,7 +74,7 @@ export const createReceiptFixture = async (kind: "swap" | "erc20_approval" | "pe
   let activity = new ReceiptActivity(dependencies, database.transactionLedgerStore());
   return { ...base, original, reference, hash, path, tx, receipt, block, transactions,
     get activity() { return activity; }, get database() { return database; },
-    receive() { const reservation = activity.reserveWalletTransaction(); activity.recordWalletTransaction(reservation, { reference, transactionHash: hash, receivedAt: base.deps.clock.now() }); },
+    receive() { const reservation = reserveFixtureSend(activity, reference.account); activity.recordWalletTransaction(reservation, { reference, transactionHash: hash, receivedAt: base.deps.clock.now() }); },
     async reopen() { await activity.close(); database.close(); database = await ProductDatabase.open(path, base.deps.clock.now()); activity = new ReceiptActivity(dependencies, database.transactionLedgerStore()); },
     async close() { await activity.close(); database.close(); await base.close(); await rm(root, { recursive: true, force: true }); },
   };

@@ -1,3 +1,6 @@
+import {canFundDynamicFeeRequest, type DynamicFeeTransactionCall} from "../evm/transaction-request.js";
+import type {TransactionChainReadPort} from "../chain/transaction-reads.js";
+import {isRpcExecutionRevertedError} from "../chain/index.js";
 import type {EvmAddress} from "../evm/identities.js";
 import type { PinnedEvmReadPort } from "../chain/index.js";
 import type { ChainInvocationContext } from "../chain/invocation-lifecycle.js";
@@ -27,4 +30,24 @@ export const readTransactionContractFacts = async (
     selected.push({ role, ...value });
   }
   return selected;
+};
+
+export const estimateExchangeGasLimit = async (
+  transactions: TransactionChainReadPort, context: ChainInvocationContext, block: CanonicalBlock,
+  call: DynamicFeeTransactionCall, nativeBalance: string, selectedLimit?: string,
+): Promise<string> => {
+  if (selectedLimit !== undefined && !canFundDynamicFeeRequest(nativeBalance, call.value, selectedLimit, call.maxFeePerGas)) {
+    throw new ExchangeError("exchange_conditions_unmet");
+  }
+  let estimate: string;
+  try { estimate = await transactions.estimateGas(context, block, call); }
+  catch (error) {
+    if (isRpcExecutionRevertedError(error)) throw new ExchangeError("exchange_execution_reverted");
+    throw error;
+  }
+  const limit = selectedLimit ?? estimate;
+  if (BigInt(estimate) > BigInt(limit) || (selectedLimit === undefined && !canFundDynamicFeeRequest(nativeBalance, call.value, limit, call.maxFeePerGas))) {
+    throw new ExchangeError("exchange_conditions_unmet");
+  }
+  return limit;
 };

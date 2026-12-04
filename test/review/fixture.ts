@@ -33,7 +33,7 @@ import { uniswapV4RequiredContractFunctions } from "../../src/protocols/uniswap-
 import { nativeAssetUnitDefinition } from "../../src/registry/native-asset.js";
 const unsupported = async (): Promise<never> => { throw new Error("Unexpected fixture port."); };
 const word = (value: bigint) => parseHexBytes(`0x${value.toString(16).padStart(64, "0")}`);
-export const createExchangeFixture = (kind: "swap" | "erc20_approval" | "permit2_approval" = "swap", largeSession = false) => {
+export const createExchangeFixture = (kind: "swap" | "erc20_approval" | "permit2_approval" = "swap", largeSession = false, topicDigest = "A".repeat(43)) => {
   let now = "2026-09-08T00:00:01.000Z";
   const clock = createCanonicalClock(() => now);
   let block = chainAnchorSchema.parse({ chainId: "eip155:4663", blockNumber: "100", blockHash: `0x${"ab".repeat(32)}`, blockTimestamp: "2026-09-08T00:00:00.000Z" });
@@ -49,18 +49,18 @@ export const createExchangeFixture = (kind: "swap" | "erc20_approval" | "permit2
   });
   const rpc = createObservationAuthority({ clock, sourceClass: "chain_rpc", owner: "Test RPC", reference: sourceReferenceSchema.parse({ kind: "public", sourceId: "rpc", uri: "https://rpc.example/" }) });
   const api = createObservationAuthority({ clock, sourceClass: "web_api", owner: "Robinhood", reference: sourceReferenceSchema.parse({ kind: "public", sourceId: officialAssetSourceDefinition.sourceId, uri: officialAssetSourceDefinition.sourceUri }) });
-  const wallet = createObservationAuthority({ clock, sourceClass: "wallet_session", owner: "WalletConnect session", reference: sourceReferenceSchema.parse({ kind: "wallet_session", sourceId: `wallet-session:${"A".repeat(43)}`, topicDigest: "A".repeat(43) }) });
+  const wallet = createObservationAuthority({ clock, sourceClass: "wallet_session", owner: "WalletConnect session", reference: sourceReferenceSchema.parse({ kind: "wallet_session", sourceId: `wallet-session:${topicDigest}`, topicDigest }) });
   const source = createObservationAuthorityIssuer({ clock, sourceClass: "contract_verification_service", owner: "Sourcify", referenceKind: "public", sourceId: "sourcify-v2" });
   const nativeUnitAuthority = createObservationAuthority({ clock, sourceClass: "official_document", owner: "Native asset definition",
     reference: sourceReferenceSchema.parse({ kind: "public", sourceId: "native-ether-definition", uri: nativeAssetUnitDefinition.chainSource }) });
   const sources = new ObservationAuthorityRegistry(clock, [rpc, api, wallet, source.registration, nativeUnitAuthority]);
   const identifiers = Array.from({ length: 64 }, (_, index) => `${'"'.repeat(62)}${String(index).padStart(2, "0")}`);
   const connection = walletConnectionDataSchema.parse({
-    status: "connected", connectionId: `wallet-session:${"A".repeat(43)}`, namespaces: [{key: "eip155", accounts: [`${block.chainId}:${account}`],
+    status: "connected", connectionId: `wallet-session:${topicDigest}`, namespaces: [{key: "eip155", accounts: [`${block.chainId}:${account}`],
     methods: largeSession ? [...identifiers.slice(0, 63), "eth_sendTransaction"].sort() : ["eth_sendTransaction"],
     events: largeSession ? [...identifiers.slice(0, 62), ...walletSessionRequirements.requiredEvents].sort() : [...walletSessionRequirements.requiredEvents]}], expiresAt: "2026-09-09T00:00:00.000Z",
   });
-  const session = { sourceId: `wallet-session:${"A".repeat(43)}`, candidateId: "candidate", topicDigest: "A".repeat(43), observationAuthority: wallet };
+  const session = { sourceId: `wallet-session:${topicDigest}`, candidateId: "candidate", topicDigest, observationAuthority: wallet };
   let revision = parseUnsignedDecimal("1");
   let permissionRevision = parseUnsignedDecimal("1");
   const chain = createChainInvocationLifecycle(new AbortController().signal);
@@ -132,6 +132,7 @@ export const createExchangeFixture = (kind: "swap" | "erc20_approval" | "permit2
       fees: { maxFeePerGas: "10", maxPriorityFeePerGas: "1" }, deadline: "2026-09-08T00:05:00.000Z" },
   });
   return { deps, input, get permission() { return walletBoundAccountReferenceSchema.parse({connectionId: session.sourceId, account: {chainId: block.chainId, address: account}, requiredMethods: ["eth_sendTransaction"], permissionRevision}); }, inspect, estimate, simulate, readsCall, codec, nativeUnitAuthority, invocationPorts: { observations: sources },
+    setTime(value: string) {now = value;},
     setListingStatus(status: "inactive" | "unspecified") {
       const members = [{...member, status}];
       snapshot = assertCommittedOfficialAssetSnapshot({...snapshot, members,

@@ -2,24 +2,28 @@ import { setTimeout as delay } from "node:timers/promises";
 import {canonicalJsonStringify, captureCanonicalJson, parseUnsignedDecimal, parseHash32, type Hash32, type ApplicationFailure} from "../core/index.js";
 import {evmAccountIdentitySchema, type EvmAccountIdentity} from "../evm/identities.js";
 import { ReceiptActivityError } from "./errors.js";
+import {getRuntimeOperationFailure} from "../runtime/errors.js";
 import { normalizeReceiptActivityFailure } from "./operation-error.js";
 import {
-  transactionDependencyEventSchema, receivedWalletTransactionSchema,
+  transactionDependencyEventSchema, receivedWalletTransactionSchema, walletHashAdmissionSchema, type WalletHashAdmission,
   type TransactionDependencyEvent, type ReceivedWalletTransaction,
   type TransactionReceiptAdmissionPort, type WalletReceiptReservation,
 } from "./admission.js";
-import { transactionLedgerRecordSchema, recordReceivedWalletHash, recordReceiptInspection, type TransactionLedgerRecord, type TransactionLedgerStore, type ReceiptInspectionSuccess } from "./contracts.js";
+import type {ChainInvocationContext} from "../chain/invocation-lifecycle.js";
+import { finalityHeadsToConfirm, recordReceivedWalletHash, type LedgerInspectionCommit, type TransactionLedgerRecord, type TransactionLedgerStore, type ReceiptInspectionSuccess } from "./contracts.js";
 import { createReceiptInspector, type ReceiptInspectionDependencies } from "./inspection.js";
 import { receiptActivityLimits } from "./limits.js";
 
-export type ReceiptQueryResult = Readonly<{ status: "observed"; record: TransactionLedgerRecord | null }> |
-  Readonly<{ status: "unavailable"; record: TransactionLedgerRecord | null; failure: ApplicationFailure }>;
+export type ReceiptQueryResult = Readonly<{record:TransactionLedgerRecord | null; observation:ReceiptInspectionSuccess["data"]["status"] | null}> &
+  (Readonly<{status:"observed"}> | Readonly<{status:"unavailable"; failure:ApplicationFailure}>);
 
 export class ReceiptActivity implements TransactionReceiptAdmissionPort {
   readonly #dependencies: ReceiptInspectionDependencies;
   readonly #store: TransactionLedgerStore;
   readonly #inspector: ReturnType<typeof createReceiptInspector>;
-  readonly #reservations = new Set<WalletReceiptReservation>();
+  readonly #reservations = new Map<WalletReceiptReservation, {account: EvmAccountIdentity; generation: string} | null>();
+  // Only this live owner can correlate an unrecorded hash with its hold.
+  readonly #failedHashes = new Map<string, {transactionHash: Hash32; walletHashReceivedAt: WalletHashAdmission["receivedAt"]}>();
   readonly #controllers = new Set<AbortController>();
   readonly #calls = new Set<Promise<unknown>>();
   #closed = false;
@@ -34,19 +38,95 @@ export class ReceiptActivity implements TransactionReceiptAdmissionPort {
   reserveWalletTransaction(): WalletReceiptReservation {
     this.#assertOpen();
     const reservation = Object.freeze({}) as WalletReceiptReservation;
-    this.#reservations.add(reservation);
+    this.#reservations.set(reservation, null);
     return reservation;
   }
 
   releaseWalletTransaction(reservation: WalletReceiptReservation): void { this.#reservations.delete(reservation); }
 
-  recordWalletTransaction(reservation: WalletReceiptReservation, input: ReceivedWalletTransaction): void {
+  sendHold(account: EvmAccountIdentity): "clear" | "known_hash" | "unresolved" {
     this.#assertOpen();
-    if (!this.#reservations.has(reservation)) throw new ReceiptActivityError("state_conflict");
-    const value = receivedWalletTransactionSchema.parse(captureCanonicalJson(input));
-    const record = recordReceivedWalletHash(value, this.#store.read(value.reference.account, value.transactionHash));
-    this.#store.write(record);
-    this.#reservations.delete(reservation);
+    try {
+      const generation = this.#store.readSendHold(account);
+      if (generation === null) return "clear";
+      return this.#failedHashes.has(generation) ? "known_hash" : "unresolved";
+    } catch (error) {
+      throw new ReceiptActivityError(getRuntimeOperationFailure(error)?.error.code ?? "internal_error");
+    }
+  }
+
+  acquireWalletSend(reservation: WalletReceiptReservation, account: EvmAccountIdentity, revision: string): void {
+    this.#assertOpen();
+    if (this.#reservations.get(reservation) !== null) throw new ReceiptActivityError("state_conflict");
+    const generation = this.#store.acquireSendHold(account, revision);
+    this.#reservations.set(reservation, {account, generation});
+  }
+
+  finishWithoutHash(reservation: WalletReceiptReservation): void {
+    const hold = this.#reservations.get(reservation);
+    if (!hold || this.#failedHashes.has(hold.generation)) return;
+    try { this.#store.releaseSendHold(hold.account, hold.generation); }
+    catch {
+      // The release transaction did not establish a clean generation. The
+      // persisted hold still gates this account, including after restart.
+    }
+  }
+
+  recordWalletTransaction(reservation: WalletReceiptReservation, input: WalletHashAdmission): ReceivedWalletTransaction {
+    this.#assertOpen();
+    const hold = this.#reservations.get(reservation);
+    const value = walletHashAdmissionSchema.parse(captureCanonicalJson(input));
+    if (!hold || hold.account.chainId !== value.reference.account.chainId || hold.account.address !== value.reference.account.address) {
+      throw new ReceiptActivityError("state_conflict");
+    }
+    try {
+      if (value.receivedAt === null) throw new ReceiptActivityError("runtime_state_unavailable");
+      const timed = {...value, receivedAt: value.receivedAt};
+      const record = recordReceivedWalletHash(timed, this.#store.read(hold.account, timed.transactionHash));
+      this.#store.write(record, undefined, hold.generation);
+      this.#reservations.delete(reservation);
+      return timed;
+    } catch (error) {
+      this.#failedHashes.set(hold.generation, {transactionHash: value.transactionHash, walletHashReceivedAt: value.receivedAt});
+      throw error;
+    }
+  }
+
+  async #inspectOnce(account: EvmAccountIdentity, hash: Hash32, context: ChainInvocationContext,
+    observeStatus: (status: ReceiptInspectionSuccess["data"]["status"]) => void, scanRevision?: string) {
+    const basis = this.#store.read(account,hash);
+    const generation = this.#store.readSendHold(account);
+    const failed = generation !== null ? this.#failedHashes.get(generation) : undefined;
+    const recovery = generation !== null && failed?.transactionHash === hash ? {generation, walletHashReceivedAt:failed.walletHashReceivedAt} : null;
+    const receivedAt = basis?.receivedAt ?? this.#dependencies.chain.clock.now();
+    const reference = basis?.origin.kind === "wallet" ? basis.origin.reference : null;
+    let committed: LedgerInspectionCommit | undefined;
+    const inspection = await this.#inspector.inspect({account,transactionHash:hash,reference},context, async candidate => {
+      const old = basis?.inspection?.data;
+      if (old?.status === "included" && candidate.data.status === "included" &&
+          old.block.blockNumber !== candidate.data.block.blockNumber) {
+        const canonical = await this.#dependencies.chain.reads.resolveBlock(context,{kind:"number",blockNumber:old.block.blockNumber});
+        if (canonical.anchor.chainId !== account.chainId || canonical.anchor.blockNumber !== old.block.blockNumber ||
+            canonical.anchor.blockHash === old.block.blockHash) throw new ReceiptActivityError("source_inconsistent");
+      }
+      const heads = finalityHeadsToConfirm(this.#store.read(account, hash), candidate);
+      for (const head of heads) {
+        const canonical = await this.#dependencies.chain.reads.resolveBlock(context,{kind:"number",blockNumber:head.blockNumber});
+        if (canonical.anchor.blockHash !== head.blockHash || canonical.anchor.blockNumber !== head.blockNumber ||
+            canonical.anchor.chainId !== head.chainId || canonical.anchor.blockTimestamp !== head.blockTimestamp) {
+          throw new ReceiptActivityError("source_inconsistent");
+        }
+      }
+      this.#assertOpen();
+      if (context.signal.aborted) throw new ReceiptActivityError("request_aborted");
+      committed = this.#store.commitInspection({account,transactionHash:hash,basis,inspection:candidate,receivedAt,recovery,confirmedHeads:heads,
+        ...(scanRevision === undefined ? {} : {scanRevision})},this.#dependencies.chain.clock);
+      if (committed.released && recovery) this.#failedHashes.delete(recovery.generation);
+      if (committed.scanChanged) throw new ReceiptActivityError("state_conflict");
+      if (committed.foreignSender && scanRevision === undefined) throw new ReceiptActivityError("source_inconsistent");
+    },observeStatus);
+    if (!committed) throw new ReceiptActivityError("internal_error");
+    return {inspection, committed};
   }
 
   async inspectWalletTransaction(input: ReceivedWalletTransaction, signal: AbortSignal): Promise<void> {
@@ -77,32 +157,19 @@ export class ReceiptActivity implements TransactionReceiptAdmissionPort {
     const account = evmAccountIdentitySchema.parse(accountInput);
     const hash = parseHash32(hashInput);
     return this.#run(signal, async (currentSignal) => {
-      let latest = this.#store.read(account, hash);
-      let persisted = latest !== null;
-      const receivedAt = this.#dependencies.chain.clock.now();
+      let observation: ReceiptQueryResult["observation"] = null;
       try {
-        await this.#dependencies.chain.chainInvocations.run(currentSignal, async (context) => {
-          await this.#dependencies.chain.reads.resolveBlock(context, { kind: "latest" });
+        await this.#dependencies.chain.chainInvocations.run(currentSignal, async context => {
+          await this.#dependencies.chain.reads.resolveBlock(context,{kind:"latest"});
           for (;;) {
-            const reference = latest?.origin.kind === "wallet" ? latest.origin.reference : null;
-            const result = await this.#inspector.inspect({ account, transactionHash: hash, reference }, context, (inspection) => {
-              this.#assertOpen();
-              if (context.signal.aborted) throw new ReceiptActivityError("request_aborted");
-              if (!persisted && (inspection.data.status === "included" || inspection.data.status === "pending") &&
-                  inspection.data.actualSender !== account.address) throw new ReceiptActivityError("source_inconsistent");
-              const candidate = recordReceiptInspection(latest, { account, transactionHash: hash }, receivedAt, inspection);
-              // An arbitrary missing user hash is not a new unresolved Wallet
-              // dependency. A Wallet-returned hash is retained before this read.
-              if (persisted || inspection.data.status !== "not_found") { this.#store.write(candidate); persisted = true; }
-              latest = candidate;
-            });
-            if (result.data.status === "included" || result.data.status === "reorged") break;
-            await delay(receiptActivityLimits.pollingMilliseconds, undefined, { signal: context.signal, ref: false });
+            const {inspection} = await this.#inspectOnce(account,hash,context,status => {observation = status;});
+            if (inspection.data.status === "included" || inspection.data.status === "reorged") break;
+            await delay(receiptActivityLimits.pollingMilliseconds,undefined,{signal:context.signal,ref:false});
           }
         });
-        return Object.freeze({ status: "observed" as const, record: latest });
+        return {status:"observed" as const, observation, record:this.get(account,hash)};
       } catch (error) {
-        return Object.freeze({ status: "unavailable" as const, record: latest, failure: normalizeReceiptActivityFailure(error, currentSignal) });
+        return {status:"unavailable" as const, observation, record:this.get(account,hash), failure:normalizeReceiptActivityFailure(error,currentSignal)};
       }
     });
   }
@@ -133,40 +200,49 @@ export class ReceiptActivity implements TransactionReceiptAdmissionPort {
         assertRevision();
         emit({kind: "begin", account, revision: expectedRevision, block: block.anchor,
           source: this.#dependencies.chain.transactions.observationAuthority, confirmedNonce: parseUnsignedDecimal(nonce.confirmed)});
-        let cursor: Hash32 | null = null;
-        for (;;) {
+        const generation = this.#store.readSendHold(account);
+        const recoveryHash = generation === null ? undefined : this.#failedHashes.get(generation)?.transactionHash;
+        for (const {hash, record} of this.#candidates(account, recoveryHash, assertRevision)) {
           assertRevision();
-          const page = this.#store.listReconciliation(account, cursor, receiptActivityLimits.pageSize);
+          if (!record && hash !== recoveryHash) throw new ReceiptActivityError("runtime_state_unavailable");
+          const {inspection,committed} = await this.#inspectOnce(account,hash,context,() => {},expectedRevision);
+          expectedRevision = committed.revision;
           assertRevision();
-          for (const record of page) {
-            if (cursor !== null && record.transactionHash <= cursor) throw new ReceiptActivityError("runtime_state_unavailable");
-            if (record.account.chainId !== account.chainId || record.account.address !== account.address) throw new ReceiptActivityError("runtime_state_unavailable");
-            const input = {account, transactionHash: record.transactionHash,
-              reference: record.origin.kind === "wallet" ? record.origin.reference : null};
-            const result = await this.#inspector.inspect(input, context, inspection => {
-              this.#assertOpen();
-              if (context.signal.aborted) throw new ReceiptActivityError("request_aborted");
-              assertRevision();
-              expectedRevision = this.#store.write(recordReceiptInspection(this.#store.read(account, record.transactionHash),
-                input, record.receivedAt, inspection), expectedRevision);
-            });
-            assertRevision();
-            cursor = record.transactionHash;
-            const observed = result.data.status === "pending" || result.data.status === "included"
-              ? {sender: result.data.actualSender, nonce: result.data.nonce} : record.observedTransaction;
-            if (observed !== null && (observed.sender !== account.address || BigInt(observed.nonce) < BigInt(nonce.confirmed))) continue;
-            if (result.data.status === "pending") emit({kind: "dependency", value: {
-              status: "pending", transactionHash: record.transactionHash, nonce: result.data.nonce}});
-            else if (result.data.status !== "included") emit({kind: "dependency", value: {
-              status: result.data.status === "not_found" ? "not_found" : "unavailable",
-              transactionHash: record.transactionHash, nonce: observed?.nonce ?? null}});
-          }
-          if (page.length < receiptActivityLimits.pageSize) break;
+          const data = inspection.data;
+          const observed = data.status === "pending" || data.status === "included"
+            ? {sender: data.actualSender, nonce: data.nonce} : record?.observedTransaction;
+          if (observed && (observed.sender !== account.address || BigInt(observed.nonce) < BigInt(nonce.confirmed))) continue;
+          if (data.status === "pending") emit({kind: "dependency", value: {status: "pending", transactionHash: hash, nonce: data.nonce}});
+          else if (data.status !== "included") emit({kind: "dependency", value: {
+            status: data.status === "not_found" ? "not_found" : "unavailable", transactionHash: hash, nonce: observed?.nonce ?? null}});
         }
         assertRevision();
         emit({kind: "complete", account, revision: expectedRevision});
       });
     });
+  }
+
+  // Merge the one live unrecorded hash into the indexed pages in key order.
+  *#candidates(account: EvmAccountIdentity, missing: Hash32 | undefined, check: () => void): Generator<{hash: Hash32; record: TransactionLedgerRecord | null}> {
+    let cursor: Hash32 | null = null;
+    for (;;) {
+      check();
+      const page = this.#store.listReconciliation(account, cursor, receiptActivityLimits.pageSize);
+      check();
+      for (const record of page) {
+        const hash = record.transactionHash;
+        if ((cursor !== null && hash <= cursor) || record.account.chainId !== account.chainId ||
+            record.account.address !== account.address) throw new ReceiptActivityError("runtime_state_unavailable");
+        if (missing !== undefined && missing <= hash) {
+          if (missing !== hash) yield {hash: missing, record: this.#store.read(account, missing)};
+          missing = undefined;
+        }
+        yield {hash, record};
+        cursor = hash;
+      }
+      if (page.length < receiptActivityLimits.pageSize) break;
+    }
+    if (missing !== undefined) yield {hash: missing, record: this.#store.read(account, missing)};
   }
 
   #assertOpen(): void { if (this.#closed) throw new ReceiptActivityError("runtime_state_unavailable"); }
@@ -188,6 +264,7 @@ export class ReceiptActivity implements TransactionReceiptAdmissionPort {
     if (this.#closing !== undefined) return this.#closing;
     this.#closed = true;
     this.#reservations.clear();
+    this.#failedHashes.clear();
     for (const controller of this.#controllers) controller.abort();
     this.#closing = Promise.allSettled([...this.#calls]).then(() => undefined);
     return this.#closing;

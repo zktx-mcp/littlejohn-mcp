@@ -2549,6 +2549,19 @@ export const verifyPackagedIntegration = async (prepared) => {
     const appMcp = await startNpxMcp(prepared, environment, true);
     mcpClients.push(appMcp);
     await assertPackagedReadApp(appMcp, prepared, fakeRpc);
+    for (const [capabilityId, input] of [
+      ["activity.list_transactions", {account:activity.structuredContent.account,cursor:null}],
+      ["activity.get_transaction", {account:activity.structuredContent.account,transactionHash:"0x"+"ab".repeat(32)}],
+    ]) {
+      const created = await appMcp.callTool("presentation_start_read", {capabilityId,input});
+      const reference = created._meta?.["littlejohn/presentation-card"];
+      const page = await waitFor(async () => (await callOperationTool(appMcp,"presentation_get_card",reference)).structuredContent,
+        value => value?.state?.record?.preparationState !== "pending","Packaged activity snapshot");
+      const descriptor = page?.display?.resource?.descriptor;
+      if (descriptor?.contractId !== capabilityId || descriptor.contractVersion !== "2") {
+        throw new TypeError("Packaged Activity card lost its installed ledger contract.");
+      }
+    }
     const chainStatus = await callSemanticRead(firstMcp, "read_get_chain_status");
     if (
       chainStatus.structuredContent?.data?.chainId !== expectedChainId ||

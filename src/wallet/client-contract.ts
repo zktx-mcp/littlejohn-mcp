@@ -1,7 +1,7 @@
 import type { EvmChainId } from "../evm/identities.js";
 import type { WalletSessionSource } from "../runtime/source-identity.js";
 import type { WalletPeerRefusalCode, WalletQrMatrix } from "./contracts.js";
-import type { WalletRequestInput, WalletRequestAttempt } from "./request-contract.js";
+import type { WalletRequestInput, WalletRequestAttempt, WalletRequestPort } from "./request-contract.js";
 
 export interface WalletConnectNamespaceSnapshot {
   readonly chains?: readonly string[];
@@ -118,18 +118,17 @@ export const isWalletConnectClientError = (
 export const clientError = (code: WalletConnectClientErrorCode): WalletConnectClientError =>
   new WalletConnectClientError(code);
 
-export interface WalletConnectClientPort {
+export interface WalletConnectClientPort extends WalletRequestPort {
   observe(signal?: AbortSignal): Promise<WalletConnectStableObservation>;
   startConnection(): Promise<WalletConnectConnectionAttemptPort>;
   containPendingConnectionState(): Promise<void>;
   disconnectSession(sessionSourceId: string): Promise<void>;
-  startRequest(input: WalletRequestInput): Promise<WalletRequestAttempt>;
-  hasPendingRequest(): boolean;
   activate(listener: (event: WalletConnectClientEvent) => void): WalletConnectClientActivation;
   contain(): Promise<void>;
 }
 
 
-export interface WalletConnectLocalClientPort extends Omit<WalletConnectClientPort, "observe"> {
+export interface WalletConnectLocalClientPort extends Omit<WalletConnectClientPort, "observe" | "startRequest"> {
+  startRequest(input: WalletRequestInput): Promise<WalletRequestAttempt>;
   observe(): WalletConnectStableObservation;
 }

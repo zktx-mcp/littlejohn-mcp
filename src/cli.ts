@@ -899,6 +899,7 @@ export const runCli = async (
     (readExitCode !== undefined && readExitCode !== 0) ||
     (tokenExitCode !== undefined && tokenExitCode !== 0) ||
     (marketExitCode !== undefined && marketExitCode !== 0) ||
+    (exchangeExitCode !== undefined && exchangeExitCode !== 0) ||
     (signingExitCode !== undefined && signingExitCode !== 0) ||
     (runtimeCommandExitCode !== undefined && runtimeCommandExitCode !== 0);
   const retainDependentCleanupFailure = (): void => {

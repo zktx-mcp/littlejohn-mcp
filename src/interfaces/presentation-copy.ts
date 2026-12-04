@@ -29,7 +29,7 @@ export const presentationCopy = Object.freeze({
     approvalDetails: "Approval details", warnings: "Warnings", dataLimits: "Data limits",
     robinhoodAssetStatus: "Robinhood asset status", networkFee: "Gas fee (receipt)", maximumNetworkFee: "Maximum network fee", estimatedNetworkFee: "Estimated network fee", poolFee: "Pool fee",
     recipient: "Recipient", spender: "Spender", gasLimit: "Gas limit", maximumFeePerGas: "Maximum fee per gas",
-    priorityFeeLimit: "Priority fee limit", nonce: "Nonce", transactionHash: "Transaction hash", replacesTransaction: "Replaces transaction",
+    priorityFeeLimit: "Priority fee limit", nonce: "Nonce", transactionHash: "Transaction hash", hashNotRecorded: "The transaction hash could not be saved to local activity.", replacesTransaction: "Replaces transaction",
     dataToSign: "Data to sign", messageBytes: "Message bytes", signingMethod: "Signing method", networkBinding: "Network binding", signature: "Signature",
     requestCheck: "Request check", effectCheck: "Effect check", networkConfirmation: "Network confirmation",
     sent: "Sent", received: "Received", approvedAmount: "Approved amount", approvalExpires: "Approval expires",
@@ -104,6 +104,8 @@ export const presentationCopy = Object.freeze({
 } as const);
 export const visibilityText = (included: boolean): string => included ? "Shown" : "Hidden";
 export const networkText = (chainId: string): string => chainId === productChainId ? "Robinhood Chain" : chainId === ethereumMainnetId ? "Ethereum Mainnet" : `Unsupported network (${chainId})`;
+export const unavailableExchangeTitle = (context: {requestedChainId: string; requestedAction: "swap" | "replace_fees"}): string =>
+  networkText(context.requestedChainId) + " · " + (context.requestedAction === "swap" ? "Swap review unavailable" : "Fee replacement unavailable");
 export const requestedWalletNetworks = (review: Extract<WalletReview, {kind: "connect"}>): readonly string[] =>
   [review.target.chainId, ...(review.decision.additionalChains ?? [])];
 
@@ -237,6 +239,10 @@ const failureMessages: Readonly<Record<string, string>> = Object.freeze({
   factory_identity_mismatch: "The token or contract identity could not be verified.", token_identity_mismatch: "The token or contract identity could not be verified.", token_code_missing: "The token or contract identity could not be verified.",
   ...Object.fromEntries(["result_too_large", "payload_too_large", "presentation_capacity_exceeded", "review_capacity_exceeded", "exchange_capacity_exceeded", "pool_candidate_response_too_large", "official_asset_response_too_large"].map(code => [code, `This request or result is larger than ${productDisplayName} can handle.`])),
   exchange_asset_not_active: "The selected token is not in the active official market list.",
+  exchange_chain_action_unsupported: "This action is unavailable on the requested network.",
+  exchange_send_on_hold: "Sending is on hold until the previous wallet request can be reconciled.",
+  exchange_transaction_unobserved: "Inspect the previous wallet transaction before starting another request.",
+  exchange_execution_reverted: "The transaction reverted during the gas estimate.",
   exchange_conditions_unmet: "The current exchange does not meet your requested conditions.", exchange_replacement_unavailable: "An eligible pending transaction could not be confirmed for replacement.", exchange_contract_unavailable: "A required exchange contract could not be verified.", exchange_pool_unsupported: "This pool is not supported for this exchange.",
 });
 const categoryMessages = {

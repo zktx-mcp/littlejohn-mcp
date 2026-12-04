@@ -1,4 +1,4 @@
-import { readTransactionContractFacts } from "./contract-reads.js";
+import { estimateExchangeGasLimit, readTransactionContractFacts } from "./contract-reads.js";
 import { observeFeeReplacement } from "./fee-replacement.js";
 import { readPendingReplacement } from "./pending-transaction.js";
 import { assertHigherReplacementFees } from "./replacement-contract.js";
@@ -30,7 +30,7 @@ import { exchangeLimits } from "./limits.js";
 import { requestReviewLimits } from "./request-limits.js";
 import type { ExchangeReviewMaterial } from "./material-port.js";
 import { createReviewedRequestReference } from "./request-reference.js";
-import { parseExchangeRequest, resolveExchangeIntent } from "./exchange.js";
+import { parseExchangeRequest, resolveExchangeIntent, isExecutableExchangeCommand } from "./exchange.js";
 import { ExchangeError, createExchangeFailure, exchangeErrorRegistry, exchangeFailureCode } from "./errors.js";
 import {
   admitExchangeObservation, exchangeObservationStateSchema, exchangeSemanticCommitment, exchangeQuoteSatisfiesConditions,
@@ -73,7 +73,7 @@ const captureExchange = async (
 ): Promise<PreparedExchange | ApplicationFailure> => {
   const request = parseExchangeRequest(input.request);
   let captured: Awaited<ReturnType<typeof captureTransactionSession>>;
-  try { captured = await captureTransactionSession(dependencies, request.account, input.actionExpiresAt, signal, permission); }
+  try { captured = await captureTransactionSession(dependencies, request.chainId ?? productChainId, request.account, input.actionExpiresAt, signal, permission); }
   catch (error) {
     const code = exchangeFailureCode(error);
     if (code !== undefined) return createExchangeFailure(code);
@@ -161,10 +161,8 @@ const captureExchange = async (
             type: "2", accessList: [], chainId: productChainId, from: account.address,
             to: native.to, value: native.value, data: native.data, nonce: nonce.confirmed, ...intent.fees,
           });
-          const estimate = await transactions.estimateGas(chainContext, block, proposed);
-          const gasLimit = previous?.request.gasLimit ?? request.gasLimit ?? estimate;
-          if (BigInt(estimate) > BigInt(gasLimit)) throw new ExchangeError("exchange_conditions_unmet");
-          if (BigInt(nativeBalance) < BigInt(gasLimit) * BigInt(intent.fees.maxFeePerGas)) throw new ExchangeError("exchange_conditions_unmet");
+          const gasLimit = await estimateExchangeGasLimit(transactions, chainContext, block, proposed, nativeBalance,
+            previous?.request.gasLimit ?? request.gasLimit);
           const unsigned = admitDynamicFeeTransactionRequest({ ...proposed, gasLimit });
           if (utf8ByteLength(canonicalJsonStringify(captureCanonicalJson(unsigned))) > exchangeLimits.privateRequestUtf8Bytes) {
             throw new ExchangeError("exchange_capacity_exceeded");
@@ -227,7 +225,9 @@ export const observeExchange = (
   input: ExchangeObservationInput,
   signal: AbortSignal,
   permission: WalletBoundAccountReference,
-): Promise<PreparedExchange | ApplicationFailure> => "kind" in input.request
+): Promise<PreparedExchange | ApplicationFailure> => !isExecutableExchangeCommand(input.request)
+  ? Promise.resolve(createExchangeFailure("exchange_chain_action_unsupported"))
+  : "kind" in input.request
   ? observeFeeReplacement(dependencies, input, signal, permission)
   : captureExchange(dependencies, input, signal, permission);
 

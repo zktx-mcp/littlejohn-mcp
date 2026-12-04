@@ -12,6 +12,8 @@ export const receivedWalletTransactionSchema = jsonObject({
   receivedAt: utcTimestampSchema,
 }).strict();
 export type ReceivedWalletTransaction = z.infer<typeof receivedWalletTransactionSchema>;
+export const walletHashAdmissionSchema = receivedWalletTransactionSchema.extend({receivedAt: utcTimestampSchema.nullable()});
+export type WalletHashAdmission = z.infer<typeof walletHashAdmissionSchema>;
 
 // This is the complete dependency observation for a new command, not a ledger
 // record or a value from which a consumer reconstructs one. Included transactions
@@ -40,9 +42,12 @@ export interface TransactionReceiptAdmissionPort {
   reserveWalletTransaction(): WalletReceiptReservation;
   // Releasing an already consumed/released reservation is harmless.
   releaseWalletTransaction(reservation: WalletReceiptReservation): void;
-  // The hash/reference pair is either committed together or the call throws.
+  sendHold(account: EvmAccountIdentity): "clear" | "known_hash" | "unresolved";
+  acquireWalletSend(reservation: WalletReceiptReservation, account: EvmAccountIdentity, revision: string): void;
+  finishWithoutHash(reservation: WalletReceiptReservation): void;
+  // The hash/reference pair and release of this generation commit together.
   // This method never performs a chain lookup or another wallet request.
-  recordWalletTransaction(reservation: WalletReceiptReservation, value: ReceivedWalletTransaction): void;
+  recordWalletTransaction(reservation: WalletReceiptReservation, value: WalletHashAdmission): ReceivedWalletTransaction;
   // The initial lookup belongs to the original still-waiting command. It
   // publishes the owner's canonical observation; consumers read that record
   // through Activity, never reconstruct it from a Wallet outcome.

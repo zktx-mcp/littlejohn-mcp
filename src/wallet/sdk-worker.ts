@@ -29,6 +29,7 @@ export const runWalletSdkWorker = (
   let client: WalletConnectLocalClientPort | undefined;
   let connection: { id: number; attempt: WalletConnectConnectionAttemptPort } | undefined;
   let closing = false;
+  const hashDeliveries = new Set<Promise<void>>();
   const executing = new Set<string>();
   const controller = new AbortController();
   const scope = createResourceOwnershipScope();
@@ -38,13 +39,24 @@ export const runWalletSdkWorker = (
     controller.abort();
     // Retain the SDK's SQLite owner until the direct entry terminates the OS
     // process. SDK close/IPC acknowledgement cannot make the lease reusable.
-    void Promise.resolve().then(() => client?.contain()).finally(() => terminate(code)).catch(() => terminate(1));
+    void (async () => {
+      let exitCode = code;
+      try { await client?.contain(); } catch { exitCode = 1; }
+      // Flush hashes already accepted from the SDK up to process exit. An
+      // unanswered request does not keep the child alive, and signing stays private.
+      try { while (hashDeliveries.size) await Promise.all([...hashDeliveries]); }
+      catch { exitCode = 1; }
+      terminate(exitCode);
+    })();
   };
   const sender = createWalletWorkerSender((message, done) => channel.send(message, done), () => stop(1));
   const emit = (message: WorkerOutput): Promise<void> => {
-    if (generation === undefined || closing) return Promise.resolve();
+    const hasHash = (message.kind === "response" || message.kind === "settlement") && message.outcome.status === "hash_returned";
+    if (generation === undefined || (closing && !hasHash)) return Promise.resolve();
     try { const sent = sender.send(workerMessageSchema, { version: "1", generation, ...message });
-      void sent.catch(() => stop(1)); return sent;
+      if (hasHash) hashDeliveries.add(sent);
+      void sent.then(() => hashDeliveries.delete(sent), () => { hashDeliveries.delete(sent); stop(1); });
+      return sent;
     } catch { stop(1); return Promise.resolve(); }
   };
   const session = (value: WalletConnectSessionSnapshot): WalletWorkerSession => {

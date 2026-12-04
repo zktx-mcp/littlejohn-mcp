@@ -1,17 +1,18 @@
+import {createEvidenceObservationId, createEvidenceSourceRecordDigest, createEvidenceReplayBinder, createEvidenceReplayLayout} from "../core/client.js";
+import {createEvmEvidenceSchemaSet} from "../evm/evidence.js";
 import {createEvmCapabilitySuccessSchema} from "../evm/capability.js";
 import { z } from "zod";
 import { canonicalJsonStringify, captureCanonicalJson, createEvidenceFactIdentityDeclaration, createEvidenceObservationTargetDeclaration, createExactConclusionIdentityDeclaration, hash32Schema, jsonObject, parseCapabilitySuccess, staticScopeExclusionSchema, utcTimestampSchema, utf8ByteLength, getCapabilityDefinitionSnapshot, type CapabilitySuccess, type EvidenceReplayBinder, type ObservationExpectation, type ObservationReference } from "../core/client.js";
 import { createEvmEvidenceReplayDefinition } from "../evm/evidence-replay.js";
 import {defineEvmReadCapability} from "../evm/capability.js";
-import {evmAccountIdentitySchema, evmAddressSchema} from "../evm/identities.js";
+import {evmAccountIdentitySchema, evmAddressSchema, sameEvmAccountIdentity} from "../evm/identities.js";
 import {uint256DecimalSchema} from "../evm/amounts.js";
 import { reviewedRequestReferenceSchema } from "../review/request-reference.js";
 import { nativeAssetUnitFor } from "../registry/native-asset.js";
-import { receiptActivityFailureCodes } from "./errors.js";
-import { ReceiptActivityError } from "./errors.js";
+import { receiptActivityFailureCodes, ReceiptActivityError } from "./errors.js";
 import type { ReceivedWalletTransaction } from "./admission.js";
 import {
-  receiptInspectionDataSchema, receiptInspectionInputSchema, receiptQuantityClaim, receiptUnitClaim,
+  receiptInspectionDataSchema, receiptInspectionInputSchema, receiptExecutionFacts, receiptLogFacts, receiptQuantityClaim, receiptUnitClaim, receiptFinalityClaimSchema, receiptFinalityClaim,
   type ReceiptInspectionData, type ReceiptInspectionInput,
 } from "./data.js";
 import { receiptActivityLimits } from "./limits.js";
@@ -26,6 +27,12 @@ const target = (name: string, sourceClass: "chain_rpc" | "official_document", pu
 const quantity = target("receipt_facts", "chain_rpc", "transaction");
 const units = target("receipt_token_units", "chain_rpc");
 const native = target("receipt_native_units", "official_document");
+const transfers = target("receipt_native_transfers", "chain_rpc");
+const finalityTarget = target("receipt_finality", "chain_rpc");
+const observationTargets = () => [quantity, units, native, transfers, finalityTarget].map(entry => entry.declaration);
+const layout = createEvidenceReplayLayout(definition, observationTargets());
+const finalitySlot = createEvidenceReplayBinder(definition, layout).bind(finalityTarget.declaration);
+
 const exclusions = [
   { id: "wallet_private_state", message: "Chain lookup does not reveal Wallet-only signing or queue state." },
   { id: "whole_block_deltas", message: "End-of-block balances and allowances are not transaction-attributable deltas." },
@@ -39,7 +46,11 @@ const declaration = (_input: ReceiptInspectionInput, data: ReceiptInspectionData
     block: data.status === "included" ? data.block : undefined,
     id: data.status === "included" ? data.quantityObservationId : undefined },
     ...(data.status !== "included" ? [] : [
+      ...(data.finality.status === "unavailable" ? [] : [{target: finalityTarget, value: captureCanonicalJson(receiptFinalityClaim(data)),
+        block: data.block, id: data.finalityObservationId}]),
       ...(data.unitsObservationId === null ? [] : [{ target: units, value: receiptUnitClaim(data), block: data.block, id: data.unitsObservationId }]),
+      ...(data.nativeSwap?.transfers ? [{target: transfers, value: captureCanonicalJson(data.nativeSwap.transfers),
+        block: data.block, id: data.nativeTransferObservationId}] : []),
       { target: native, value: captureCanonicalJson(nativeAssetUnitFor(data.block.chainId)), block: undefined, id: data.nativeUnitsObservationId },
     ]),
   ];
@@ -47,7 +58,7 @@ const declaration = (_input: ReceiptInspectionInput, data: ReceiptInspectionData
     const bound = binder.bind(entry.target.declaration);
     expectations.push({ slot: bound.slot, claims: [{ role: bound.roles.value, value: entry.value,
       ...(entry.block === undefined ? {} : { chainAnchor: entry.block }) }] });
-    if (entry.id !== undefined) references.push({ observationId: entry.id, slot: bound.slot, role: bound.roles.value });
+    if (entry.id != null) references.push({ observationId: entry.id, slot: bound.slot, role: bound.roles.value });
     return { fact: entry.target.fact, outcome: "observed" as const, observationSlots: [bound.slot], requiredObservationSlots: [bound.slot], minimumObservationCount: 1 };
   });
   return { observationExpectations: expectations, observationReferences: references,
@@ -56,11 +67,11 @@ const declaration = (_input: ReceiptInspectionInput, data: ReceiptInspectionData
       freshnessRuleId: data.status === "included" ? "chain_anchor_exact" as const : "pending_transaction_observed" as const }], warningRequirements: [] };
 };
 export const receiptInspectionEvidence = Object.freeze({
-  definition, quantity, units, native,
-  observationTargets: () => [quantity.declaration, units.declaration, native.declaration], declaration, staticScopeExclusions: exclusions,
+  definition, quantity, units, native, transfers, finalityTarget,
+  observationTargets, declaration, staticScopeExclusions: exclusions,
 });
 export const receiptInspectionCapability = defineEvmReadCapability<ReceiptInspectionInput, ReceiptInspectionData>({
-  capabilityId: "transaction.receipt", contractVersion: "1", inputSchema: receiptInspectionInputSchema,
+  capabilityId: "transaction.receipt", contractVersion: "2", inputSchema: receiptInspectionInputSchema,
   dataSchema: receiptInspectionDataSchema, failureCodes: receiptActivityFailureCodes, evidence: receiptInspectionEvidence,
   validateIntrinsicData(data, context) {
     receiptInspectionDataSchema.parse(data);
@@ -82,24 +93,45 @@ export const receiptInspectionCapability = defineEvmReadCapability<ReceiptInspec
   },
 });
 
-export const receiptInspectionSuccessSchema = createEvmCapabilitySuccessSchema(getCapabilityDefinitionSnapshot(receiptInspectionCapability).capabilityId, "1", receiptInspectionDataSchema);
+export const receiptInspectionSuccessSchema = createEvmCapabilitySuccessSchema(getCapabilityDefinitionSnapshot(receiptInspectionCapability).capabilityId, "2", receiptInspectionDataSchema);
 export type ReceiptInspectionSuccess = CapabilitySuccess<ReceiptInspectionData>;
 export const admitReceiptInspection = (input: ReceiptInspectionInput, value: unknown): ReceiptInspectionSuccess =>
   parseCapabilitySuccess(receiptInspectionCapability, input, value);
 
+const sameRecordValue = (a: unknown, b: unknown): boolean => canonicalJsonStringify(captureCanonicalJson(a)) === canonicalJsonStringify(captureCanonicalJson(b));
+
+const finalityUpdateSchema = jsonObject({claim:receiptFinalityClaimSchema, source:createEvmEvidenceSchemaSet().evidenceSource})
+  .strict().superRefine(({claim,source}, context) => {
+    const {recordDigest, ...sourceRecord} = source;
+    if (source.sourceClass !== "chain_rpc" || source.purpose !== "receipt_finality" ||
+        !sameRecordValue(source.chainAnchor ?? null, claim.block) ||
+        source.observationId !== createEvidenceObservationId(definition,layout,{slot:finalitySlot.slot,
+          sourceId:source.reference.sourceId, observedAt:source.observedAt, chainAnchor:claim.block, invocationId:source.invocationId}) ||
+        recordDigest !== createEvidenceSourceRecordDigest(definition,layout,finalitySlot.slot,sourceRecord,[
+          {role:finalitySlot.roles.value, value:captureCanonicalJson(claim),chainAnchor:claim.block},
+        ])) context.addIssue({code:"custom", message:"Finality proof differs from its original observation."});
+  });
+export type ReceiptFinalityUpdate = z.infer<typeof finalityUpdateSchema>;
+
 export const transactionLedgerRecordSchema = jsonObject({
   account: evmAccountIdentitySchema, transactionHash: hash32Schema,
   origin: z.discriminatedUnion("kind", [
-    jsonObject({ kind: z.literal("wallet"), reference: reviewedRequestReferenceSchema }).strict(),
+    jsonObject({ kind: z.literal("wallet"), reference: reviewedRequestReferenceSchema, walletHashReceivedAt:utcTimestampSchema }).strict(),
+    jsonObject({ kind: z.literal("wallet_recovered"), walletHashReceivedAt:utcTimestampSchema.nullable(), recoveredAt:utcTimestampSchema }).strict(),
     jsonObject({ kind: z.literal("user_lookup") }).strict(),
   ]),
   receivedAt: utcTimestampSchema,
   observedTransaction: jsonObject({ sender: evmAddressSchema, nonce: uint256DecimalSchema }).strict().nullable(),
   inspection: receiptInspectionSuccessSchema.nullable(),
+  finalityUpdate: finalityUpdateSchema.nullable(),
 }).strict().superRefine((value, context) => {
   const reference = value.origin.kind === "wallet" ? value.origin.reference : null;
   if (reference !== null && canonicalJsonStringify(captureCanonicalJson(reference.account)) !== canonicalJsonStringify(captureCanonicalJson(value.account))) {
     context.addIssue({ code: "custom", message: "Stored transaction has another request account." });
+  }
+  if (value.origin.kind === "wallet_recovered" && (value.observedTransaction?.sender !== value.account.address ||
+      (value.origin.walletHashReceivedAt !== null && value.origin.walletHashReceivedAt > value.origin.recoveredAt))) {
+    context.addIssue({code:"custom", message:"Wallet recovery requires an observed sender and a valid recovery time."});
   }
   if (value.inspection !== null) {
     const data = value.inspection.data;
@@ -111,50 +143,177 @@ export const transactionLedgerRecordSchema = jsonObject({
     try { admitReceiptInspection({ account: value.account, transactionHash: value.transactionHash, reference: inspectedReference }, value.inspection); }
     catch { context.addIssue({ code: "custom", message: "Stored receipt evidence is invalid." }); }
   }
+  if (value.finalityUpdate) {
+    const data = value.inspection?.data, claim = value.finalityUpdate.claim;
+    if (data?.status !== "included" || claim.transactionHash !== data.transactionHash || !sameRecordValue(claim.account,data.account) ||
+        !sameRecordValue(claim.block,data.block) || claim.actualRequestCommitment !== data.actualRequestCommitment) {
+      context.addIssue({code:"custom",message:"Finality update belongs to another inclusion."});
+    } else {
+      const embedded = inspectionFinality(value.inspection);
+      try {
+        if (embedded?.source.invocationId === value.finalityUpdate.source.invocationId ||
+            strongerFinality(embedded,value.finalityUpdate) !== value.finalityUpdate) {
+          context.addIssue({code:"custom",message:"Separate finality must advance the retained receipt observation."});
+        }
+      } catch { context.addIssue({code:"custom",message:"Inconsistent finality heads."}); }
+    }
+  }
   if (utf8ByteLength(canonicalJsonStringify(captureCanonicalJson(value))) > receiptActivityLimits.recordUtf8Bytes) {
     context.addIssue({ code: "custom", message: "Transaction ledger record exceeds its byte boundary." });
   }
 });
 export type TransactionLedgerRecord = Omit<z.infer<typeof transactionLedgerRecordSchema>, "inspection"> & { readonly inspection: ReceiptInspectionSuccess | null };
-const sameRecordValue = (a: unknown, b: unknown) => canonicalJsonStringify(captureCanonicalJson(a)) === canonicalJsonStringify(captureCanonicalJson(b));
+
 
 export const assertLedgerTransition = (previous: TransactionLedgerRecord | null, next: TransactionLedgerRecord): void => {
   if (previous === null) return;
   if (!sameRecordValue(previous.account, next.account) || previous.transactionHash !== next.transactionHash ||
       previous.receivedAt !== next.receivedAt ||
       (previous.origin.kind === "wallet" && !sameRecordValue(previous.origin, next.origin)) ||
+      (previous.origin.kind === "wallet_recovered" && next.origin.kind !== "wallet" && !sameRecordValue(previous.origin,next.origin)) ||
       (previous.observedTransaction !== null && !sameRecordValue(previous.observedTransaction, next.observedTransaction))) {
     throw new ReceiptActivityError("source_inconsistent");
   }
 };
 
 export const recordReceivedWalletHash = (value: ReceivedWalletTransaction, previous: TransactionLedgerRecord | null): TransactionLedgerRecord => {
-  const next = transactionLedgerRecordSchema.parse({
-    account: value.reference.account, transactionHash: value.transactionHash, origin: { kind: "wallet", reference: value.reference },
+  const next = admitLedgerWrite({
+    account: value.reference.account, transactionHash: value.transactionHash, origin: previous?.origin.kind === "wallet" ? {...previous.origin, reference:value.reference}
+      : {kind:"wallet", reference:value.reference, walletHashReceivedAt:value.receivedAt},
     receivedAt: previous?.receivedAt ?? value.receivedAt, observedTransaction: previous?.observedTransaction ?? null,
-    inspection: previous?.inspection ?? null,
+    inspection: previous?.inspection ?? null, finalityUpdate: previous?.finalityUpdate ?? null,
   });
   assertLedgerTransition(previous, next);
   return next;
 };
 
-export const recordReceiptInspection = (
-  previous: TransactionLedgerRecord | null,
-  input: Pick<ReceiptInspectionInput, "account" | "transactionHash">,
-  receivedAt: z.infer<typeof utcTimestampSchema>,
-  inspection: ReceiptInspectionSuccess,
-): TransactionLedgerRecord => {
-  const data = inspection.data;
-  const next = transactionLedgerRecordSchema.parse({
-    ...(previous ?? { ...input, receivedAt, origin: { kind: "user_lookup" } }), inspection,
-    observedTransaction: data.status === "included" || data.status === "pending"
-      ? { sender: data.actualSender, nonce: data.nonce } : previous?.observedTransaction ?? null,
-  });
-  assertLedgerTransition(previous, next);
-  const oldData = previous?.inspection?.data;
-  if (oldData?.status === "included" && oldData.metadataComplete && data.status === "included" && !data.metadataComplete &&
-      oldData.block.blockHash === data.block.blockHash && oldData.actualRequestCommitment === data.actualRequestCommitment) return previous!;
-  return next;
+function admitLedgerWrite(input: unknown): TransactionLedgerRecord {
+  const captured = captureCanonicalJson(input);
+  if (utf8ByteLength(canonicalJsonStringify(captured)) > receiptActivityLimits.recordUtf8Bytes) throw new ReceiptActivityError("result_too_large");
+  return transactionLedgerRecordSchema.parse(captured);
+}
+
+export const inspectionFinality = (inspection: ReceiptInspectionSuccess | null): ReceiptFinalityUpdate | null => {
+  const data = inspection?.data;
+  if (!inspection || data?.status !== "included" || !data.finalityObservationId) return null;
+  const source = inspection.evidence.sources.find(entry => entry.observationId === data.finalityObservationId);
+  if (!source) throw new ReceiptActivityError("source_inconsistent");
+  return {claim:receiptFinalityClaim(data), source};
+};
+export const ledgerFinality = (record: TransactionLedgerRecord) => record.finalityUpdate ?? inspectionFinality(record.inspection);
+
+// The inclusion is already pinned by the receipt read. Each other distinct
+// height in a competing pair needs its own canonical block observation.
+export function finalityHeadsToConfirm(previous: TransactionLedgerRecord | null, next: ReceiptInspectionSuccess) {
+  const prior = previous && ledgerFinality(previous);
+  const candidate = inspectionFinality(next);
+  if (!prior || !candidate || !sameRecordValue(prior.claim.block, candidate.claim.block)) return [];
+  if (!sameRecordValue(prior.claim.account, candidate.claim.account) ||
+      prior.claim.transactionHash !== candidate.claim.transactionHash ||
+      prior.claim.actualRequestCommitment !== candidate.claim.actualRequestCommitment) {
+    throw new ReceiptActivityError("source_inconsistent");
+  }
+  const priorHead = prior.claim.finality.head;
+  const nextHead = candidate.claim.finality.head;
+  if (priorHead.blockNumber === nextHead.blockNumber) {
+    if (!sameRecordValue(priorHead, nextHead)) throw new ReceiptActivityError("source_inconsistent");
+    return [];
+  }
+  return [priorHead, nextHead].filter(head => !sameRecordValue(head, candidate.claim.block));
+}
+
+function strongerFinality(a: ReceiptFinalityUpdate | null, b: ReceiptFinalityUpdate | null) {
+  if (!a || !b) return a ?? b;
+  const first = a.claim.finality, second = b.claim.finality;
+  if (first.head.blockNumber === second.head.blockNumber && !sameRecordValue(first.head,second.head)) throw new ReceiptActivityError("source_inconsistent");
+  const rank = {included:0, safe:1, finalized:2};
+  if (rank[first.status] !== rank[second.status]) return rank[first.status] > rank[second.status] ? a : b;
+  return BigInt(first.head.blockNumber) >= BigInt(second.head.blockNumber) ? a : b;
+}
+
+type OriginRecovery = Extract<TransactionLedgerRecord["origin"], {kind:"wallet_recovered"}>;
+export interface LedgerInspectionInput {
+  readonly account: ReceiptInspectionInput["account"];
+  readonly transactionHash: ReceiptInspectionInput["transactionHash"];
+  readonly basis: TransactionLedgerRecord | null;
+  readonly inspection: ReceiptInspectionSuccess;
+  readonly receivedAt: ReceivedWalletTransaction["receivedAt"];
+  readonly recovery: {generation:string; walletHashReceivedAt: OriginRecovery["walletHashReceivedAt"]} | null;
+  readonly confirmedHeads: readonly ReceiptFinalityUpdate["claim"]["block"][];
+  readonly scanRevision?: string;
+}
+export interface LedgerInspectionCommit {
+  readonly record: TransactionLedgerRecord | null;
+  readonly revision: string;
+  readonly scanChanged: boolean;
+  readonly released: boolean;
+  readonly foreignSender: boolean;
+}
+
+function inclusionIdentity(record: TransactionLedgerRecord | null) {
+  const data = record?.inspection?.data;
+  if (data?.status === "included") return data.block;
+  if (data?.status === "reorged") return {reorged:data.canonicalBlock};
+  return null;
+}
+export const recordReceiptInspection = (stored: TransactionLedgerRecord | null, input: LedgerInspectionInput,
+  matchedHold: LedgerInspectionInput["recovery"], clock: {now(): OriginRecovery["recoveredAt"]}): Pick<LedgerInspectionCommit, "record" | "foreignSender"> => {
+  const next = input.inspection, data = next.data;
+  const previous = stored && sameEvmAccountIdentity(stored.account, input.account) ? stored : null;
+  const old = previous?.inspection?.data;
+
+  // Observed sender and nonce belong to the chain/hash, regardless of which account recorded it.
+  if (data.status === "included" || data.status === "pending") {
+    const identity = stored?.observedTransaction;
+    if (identity && (identity.sender !== data.actualSender || identity.nonce !== data.nonce)) {
+      throw new ReceiptActivityError("source_inconsistent");
+    }
+    if (data.actualSender !== input.account.address && (!previous || matchedHold)) {
+      return {record:previous, foreignSender:true};
+    }
+  }
+  if (!previous && (data.status === "not_found" || (input.scanRevision !== undefined && data.status === "reorged"))) {
+    return {record:null, foreignSender:false};
+  }
+  if (stored && !previous) throw new ReceiptActivityError("state_conflict");
+  let body = next;
+  let finalityUpdate: ReceiptFinalityUpdate | null = null;
+  if (previous?.inspection && old?.status === "included" && (data.status === "pending" || data.status === "not_found")) {
+    body = previous.inspection;
+    finalityUpdate = previous.finalityUpdate;
+  } else if (previous?.inspection && old?.status === "included" && data.status === "included" && old.block.blockHash === data.block.blockHash) {
+    if (!sameRecordValue(receiptExecutionFacts(old),receiptExecutionFacts(data)) ||
+        (old.eventCoverage === "complete" && data.eventCoverage === "complete" && !sameRecordValue(receiptLogFacts(old),receiptLogFacts(data))) ||
+        (old.nativeSwap?.transfers && data.nativeSwap?.transfers && !sameRecordValue(old.nativeSwap.transfers,data.nativeSwap.transfers))) {
+      throw new ReceiptActivityError("source_inconsistent");
+    }
+    const requiredHeads = finalityHeadsToConfirm(previous, next);
+    if (requiredHeads.some(head => !input.confirmedHeads.some(confirmed => sameRecordValue(confirmed, head)))) throw new ReceiptActivityError("state_conflict");
+    const oldMismatch = old.nativeSwap?.transfers && old.effectComparison === "mismatched";
+    if ((oldMismatch && data.effectComparison !== "mismatched") ||
+        (old.effectComparison !== "unavailable" && data.effectComparison === "unavailable") ||
+        (old.metadataComplete && !data.metadataComplete && data.effectComparison !== "mismatched") ||
+        (old.requestComparison !== "unavailable" && data.requestComparison === "unavailable")) body = previous.inspection;
+    const own = inspectionFinality(body);
+    const best = strongerFinality(own, strongerFinality(ledgerFinality(previous),inspectionFinality(next)));
+    if (best && best.source.observationId !== own?.source.observationId) finalityUpdate = best;
+  } else if ((data.status === "included" || data.status === "reorged") &&
+      !sameRecordValue(inclusionIdentity(input.basis),inclusionIdentity(previous))) {
+    // A different inclusion was committed while the RPC was in flight.
+    throw new ReceiptActivityError("state_conflict");
+  } else if (old?.status === "included" && data.status === "reorged" &&
+      (old.block.blockNumber !== data.canonicalBlock.blockNumber || old.block.blockHash === data.canonicalBlock.blockHash)) {
+    throw new ReceiptActivityError("state_conflict");
+  } else if (previous?.inspection && old?.status === "reorged" && (data.status === "not_found" || data.status === "pending")) {
+    body = previous.inspection;
+  }
+  const origin = previous && previous.origin.kind !== "user_lookup" ? previous.origin :
+    matchedHold ? {kind:"wallet_recovered", walletHashReceivedAt:matchedHold.walletHashReceivedAt, recoveredAt:clock.now()} :
+      {kind:"user_lookup"};
+  const record = admitLedgerWrite({account:input.account, transactionHash:input.transactionHash, origin,
+    receivedAt:previous?.receivedAt ?? input.receivedAt, inspection:body, finalityUpdate,
+    observedTransaction:data.status === "included" || data.status === "pending" ? {sender:data.actualSender, nonce:data.nonce} : previous?.observedTransaction ?? null});
+  return {record, foreignSender:false};
 };
 export interface TransactionLedgerStore {
   read(account: z.infer<typeof evmAccountIdentitySchema>, hash: z.infer<typeof hash32Schema>): TransactionLedgerRecord | null;
@@ -163,5 +322,9 @@ export interface TransactionLedgerStore {
   // Indexed candidates only; canonical rows are admitted before returning them.
   listReconciliation(account: z.infer<typeof evmAccountIdentitySchema>, cursor: z.infer<typeof hash32Schema> | null,
     limit: number): readonly TransactionLedgerRecord[];
-  write(value: TransactionLedgerRecord, expectedRevision?: string): string;
+  readSendHold(account: TransactionLedgerRecord["account"]): string | null;
+  acquireSendHold(account: TransactionLedgerRecord["account"], expectedRevision: string): string;
+  releaseSendHold(account: TransactionLedgerRecord["account"], generation: string): void;
+  commitInspection(input: LedgerInspectionInput, clock: {now(): ReceivedWalletTransaction["receivedAt"]}): LedgerInspectionCommit;
+  write(value: TransactionLedgerRecord, expectedRevision?: string, releaseGeneration?: string): string;
 }

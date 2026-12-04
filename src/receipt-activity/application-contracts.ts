@@ -27,18 +27,18 @@ type ContractDefinition<Input, Output> = ApplicationContract<Input, Record<strin
   applicationContract: ApplicationContract<Input, Record<string, never>, Output>;
 }>;
 
-const define = <Input, Output>(id: string, inputSchema: ZodType<Input>, successSchema: ZodType<Output>,
+const define = <Input, Output>(id: string, contractVersion: "1" | "2", inputSchema: ZodType<Input>, successSchema: ZodType<Output>,
   validatePublicSuccess: (input: Input, value: Output) => void): ContractDefinition<Input, Output> => {
-  const applicationContract = defineApplicationContract({ contractVersion: "1", inputSchema, successSchema,
+  const applicationContract = defineApplicationContract({ contractVersion, inputSchema, successSchema,
     internalContextSchema: jsonObject({}).strict(), errorRegistry: receiptActivityErrorRegistry,
     failureCodes: receiptActivityFailureCodes, validatePublicSuccess });
   return Object.freeze({ capabilityId: capabilityIdSchema.parse(id), ...applicationContract, applicationContract });
 };
 export const receiptApplicationContracts = Object.freeze({
-  get: define("activity.get_transaction", subject, transactionLedgerRecordSchema.nullable(), (input, value) => {
+  get: define("activity.get_transaction", "2", subject, transactionLedgerRecordSchema.nullable(), (input, value) => {
     if (value !== null && (!sameEvmAccountIdentity(input.account, value.account) || input.transactionHash !== value.transactionHash)) throw new TypeError("Activity transaction identity changed.");
   }),
-  list: define("activity.list_transactions", listInput, listResult, (input, value) => {
+  list: define("activity.list_transactions", "2", listInput, listResult, (input, value) => {
     if (!sameEvmAccountIdentity(input.account, value.account) || value.records.some((record, index) =>
       !sameEvmAccountIdentity(record.account, input.account) || (index > 0 && record.transactionHash <= value.records[index - 1]!.transactionHash) ||
       (input.cursor !== null && record.transactionHash <= input.cursor.after)) ||
@@ -46,7 +46,7 @@ export const receiptApplicationContracts = Object.freeze({
       throw new TypeError("Activity page or continuation changed its subject or order.");
     }
   }),
-  inspect: define("activity.inspect_transaction", subject, receiptQueryAcknowledgementSchema, (input, value) => {
+  inspect: define("activity.inspect_transaction", "1", subject, receiptQueryAcknowledgementSchema, (input, value) => {
     if (!sameEvmAccountIdentity(input.account, value.account) || input.transactionHash !== value.transactionHash) throw new TypeError("Transaction lookup identity changed.");
   }),
 });

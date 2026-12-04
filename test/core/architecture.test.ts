@@ -560,7 +560,7 @@ const readCapabilityConstructionViolations = (program: ts.Program): readonly str
       versionProperty !== undefined &&
       ts.isPropertyAssignment(versionProperty) &&
       ts.isStringLiteral(versionProperty.initializer) &&
-      versionProperty.initializer.text === (capabilityName === "uniswapV4PoolsCapability" ? "2" : "1");
+      versionProperty.initializer.text === (capabilityName === "uniswapV4PoolsCapability" || capabilityName === "receiptInspectionCapability" ? "2" : "1");
   };
   const inspectCall = (file: ts.SourceFile, call: ts.CallExpression): void => {
     const owner = resolve(file.fileName);

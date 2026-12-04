@@ -71,7 +71,7 @@ export const assertPresentationSource = (entry: PresentationContractEntry, resul
 
 interface ApplicationPresentationContract<Input, Result> {
   readonly capabilityId: string;
-  readonly contractVersion: "1";
+  readonly contractVersion: "1" | "2";
   readonly inputSchema: ZodType<Input>;
   readonly applicationContract: Readonly<{
     readonly errorRegistry: ApplicationErrorRegistry;

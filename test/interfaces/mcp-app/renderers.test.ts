@@ -105,6 +105,24 @@ describe("Wallet decision and result meaning", () => {
   });
 
   it.each([
+    ["exchange_send_on_hold", "Sending is on hold until the previous wallet request can be reconciled.",
+      "Sending on this network and account is on hold. The previous wallet handoff has not been reconciled."],
+    ["exchange_transaction_unobserved", "Inspect the previous wallet transaction before starting another request.",
+      "A wallet hash has no observed sender and nonce. Inspect the original hash on its network and account before sending another request."],
+    ["exchange_execution_reverted", "The transaction reverted during the gas estimate.",
+      "The reviewed call reverted during gas estimation."],
+  ] as const)("keeps the actionable reason and exact error in exchange text and cards (%s)", (code, summary, reason) => {
+    const failure = createApplicationFailure(exchangeErrorRegistry, code);
+    const review = exchangeReviewSchema.parse({state:"refresh_required", operationId:Buffer.alloc(32,4).toString("base64url"), failure});
+    const outputs = [transactionSectionsText(exchangeReviewSections(review)), renderApplicationFailure(failure).textContent,
+      renderPresentation(presentationContracts.transactionReview,captureCanonicalJson(review)).node.textContent];
+    for (const text of outputs) {
+      expect(text).toContain(summary);
+      expect(text).toContain(code);
+      expect(text).toContain(reason);
+    }
+  });
+  it.each([
     {path: "/amount", field: '"/amount"'},
     {path: "/amount\u001b[31m\u202e", field: '"/amount\\u001b[31m\\u202e"'},
   ])("preserves input issues in application and Review details and shared text ($field)", ({path, field}) => {
@@ -265,7 +283,7 @@ describe("chain identity on saved results", () => {
     const cases = [
       [presentationContracts.activityTransaction, {account, transactionHash}, null],
       [presentationContracts.activityTransaction, {account, transactionHash},
-        {account, transactionHash, origin: {kind: "user_lookup"}, receivedAt: "2026-07-21T00:00:00.000Z", observedTransaction: null, inspection: null}],
+        {account, transactionHash, origin: {kind: "user_lookup"}, receivedAt: "2026-07-21T00:00:00.000Z", observedTransaction: null, inspection: null, finalityUpdate:null}],
       [presentationContracts.activityTransactions, {account, cursor: null}, {account, records: [], nextCursor: null}],
       [presentationContracts.tokenSelections, {account: {kind: "address", address}, chainId}, {account, selections: [], nextCursor: null}],
     ] as const;

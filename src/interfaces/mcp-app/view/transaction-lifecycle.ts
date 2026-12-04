@@ -1,4 +1,3 @@
-import { presentationCopy as copy, statusCopy } from "../../presentation-copy.js";
 import type {EvmAccountIdentity} from "../../../evm/identities.js";
 import { receiptApplicationContracts } from "../../../receipt-activity/application-contracts.js";
 import { operationToolInputEvidence } from "../contracts.js";
@@ -7,7 +6,7 @@ import { admitExchangeConfirmationResult } from "../../../review/application-con
 import { activityToolContracts } from "../../exchange-tool-contracts.js";
 import { exchangeReviewSections, transactionRecordSections } from "../../exchange-presentation.js";
 import type { PresentationViewApp } from "./lifecycle.js";
-import { replaceOperationRegion, presentTerminalResult, renderStatus, renderTransactionSections, renderReadFailure } from "./renderers.js";
+import { replaceOperationRegion, presentTerminalResult, renderWalletTransactionOutcome, renderTransactionSections, renderReadFailure } from "./renderers.js";
 
 export const mountTransactionResult = (
   app: PresentationViewApp, account: EvmAccountIdentity, operationId: string, value: unknown,
@@ -15,17 +14,9 @@ export const mountTransactionResult = (
 ): Promise<void> => {
   const result = admitExchangeConfirmationResult(operationId, value);
   if (result.kind === "wallet_result") {
-    const state = result.outcome.status === "wallet_rejected" ? statusCopy.rejected : statusCopy[result.outcome.status];
-    if (result.outcome.status === "delivery_unknown") replaceOperationRegion(article, renderStatus(state));
-    else {
-      const node = renderStatus(state);
-      if (result.outcome.status === "hash_returned") {
-        const hash = document.createElement("p"); hash.className = "field-value";
-        hash.textContent = `${copy.label.transactionHash}: ${result.outcome.transactionHash}`;
-        node.append(hash);
-      }
-      presentTerminalResult(article, node);
-    }
+    const node = renderWalletTransactionOutcome(result.outcome);
+    if (result.outcome.status === "delivery_unknown") replaceOperationRegion(article, node);
+    else presentTerminalResult(article, node);
   } else presentTerminalResult(article, renderTransactionSections(exchangeReviewSections(result.review)));
   if (result.kind === "wallet_result" && result.outcome.status === "hash_returned" && result.outcome.recording === "recorded") {
     const input = { account, transactionHash: result.outcome.transactionHash };

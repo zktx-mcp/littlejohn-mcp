@@ -8,7 +8,7 @@ import type { SigningCodec } from "../chain/signing-port.js";
 import { verifyDataSignature } from "../intelligence/signature-verification.js";
 import { createOperationId } from "../runtime/operation-id.js";
 import type { ActiveWalletReadPort } from "../wallet/coordinator.js";
-import type { WalletRequestPort, WalletRequestAttempt } from "../wallet/request-contract.js";
+import type { WalletSigningRequestPort, WalletRequestAttempt } from "../wallet/request-contract.js";
 import type { RequestReviewMaterialStore } from "./material-port.js";
 import {
   signingCommandSchema, signingReviewSchema, signingDirectDecisionSchema, signingResponseContext,
@@ -25,7 +25,7 @@ interface SigningDependencies {
   readonly activeWallet: ActiveWalletReadPort;
   readonly codec: SigningCodec;
   readonly materials: RequestReviewMaterialStore;
-  readonly wallet: WalletRequestPort;
+  readonly wallet: WalletSigningRequestPort;
 }
 interface ResponseAuthority {
   readonly context: SigningResponseContext;

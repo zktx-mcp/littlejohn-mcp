@@ -1,3 +1,9 @@
+import {transactionAttempt} from "../wallet/transaction-attempt-fixture.js";
+import {createBoundedRpcRequester, canonicalBlockReference} from "../../src/chain/rpc.js";
+import {parseExchangeCliCommand} from "../../src/interfaces/cli-exchange.js";
+import {ethereumEthUsdcPool} from "../../src/protocols/uniswap-v4/client.js";
+import {ethereumMainnetId, productChainId} from "../../src/registry/client.js";
+import {activeWalletFixturePort} from "../wallet/account-fixture.js";
 import { describe, expect, it, vi } from "vitest";
 import {ObservationAuthorityRegistry, createCanonicalClock, createCapabilityInvocationAuthority, createObservationAuthority, createObservationAuthorityIssuer, parseHash32, parseHexBytes, parseUnsignedDecimal, parseUtcTimestamp, sourceReferenceSchema} from "../../src/core/index.js";
 import {chainAnchorSchema} from "../../src/evm/primitives.js";
@@ -9,7 +15,7 @@ import {requiredErc8056ObservationSchema} from "../../src/evm/token-standards.js
 import {walletConnectionDataSchema} from "../../src/wallet/connection-contract.js";
 import { createChainInvocationLifecycle, createEvmAbiCodec } from "../../src/chain/index.js";
 import { normalizeRpcTransaction } from "../../src/chain/normalization.js";
-import { serializeDynamicFeeRequest } from "../../src/chain/transaction-reads.js";
+import { serializeDynamicFeeCall, serializeDynamicFeeRequest } from "../../src/chain/transaction-reads.js";
 import {
   assertCommittedOfficialAssetSnapshot, officialAssetSnapshotRevisionSchema, officialAssetSourceDefinition,
   stockFactoryAdmissionManifest, stockFactoryVerificationSchema,
@@ -39,6 +45,7 @@ const coordinatorFixture = (kind: "swap" | "erc20_approval" | "permit2_approval"
   const reservations = new Set<WalletReceiptReservation>();
   let pending = false;
   let respond: ((value: WalletTransactionResponse) => void) | undefined;
+  let settle: ((value: WalletTransactionResponse) => void) | undefined;
   let notifySent!: () => void;
   const sent = new Promise<"sent">((done) => { notifySent = () => done("sent"); });
   const wallet: WalletRequestPort = {
@@ -48,8 +55,9 @@ const coordinatorFixture = (kind: "swap" | "erc20_approval" | "permit2_approval"
       pending = true;
       trace.push("wallet-request");
       notifySent();
-      const response = new Promise<WalletTransactionResponse>((done) => { respond = (value) => { pending = false; done(value); }; });
-      return { response, settlement: response };
+      const response = new Promise<WalletTransactionResponse>((done) => { respond = done; });
+      const settlement = new Promise<WalletTransactionResponse>((done) => { settle = value => { pending = false; done(value); }; });
+      return transactionAttempt(test.deps.clock, response, settlement);
     }),
   };
   const receipts: TransactionReceiptAdmissionPort = {
@@ -57,7 +65,9 @@ const coordinatorFixture = (kind: "swap" | "erc20_approval" | "permit2_approval"
     releaseWalletTransaction: (value) => { reservations.delete(value); },
     recordWalletTransaction: vi.fn((reservation, value) => {
       if (!reservations.delete(reservation)) throw new Error("Missing receipt reservation.");
-      trace.push("record-hash"); recorded.push(value);
+      if (value.receivedAt === null) throw new Error("No receipt time.");
+      const timed = {...value, receivedAt: value.receivedAt};
+      trace.push("record-hash"); recorded.push(timed); return timed;
     }),
     inspectWalletTransaction: vi.fn(async () => { trace.push("inspect-receipt"); }),
     reconcileAccount: async (account, signal, observe) => {
@@ -68,17 +78,98 @@ const coordinatorFixture = (kind: "swap" | "erc20_approval" | "permit2_approval"
         observe({kind: "complete", account, revision: "0"});
       });
     },
+    sendHold: () => "clear",
+    acquireWalletSend: () => {},
+    finishWithoutHash: () => {},
     currentRevision: () => "0",
   };
   const coordinator = new ExchangeCoordinator({ preparation: test.deps, materials, wallet, receipts });
   return { ...test, coordinator, materials, wallet, receipts, recorded, reservations, trace,
-    reply(value: WalletTransactionResponse) { if (respond === undefined) throw new Error("No Wallet request."); respond(value); },
+    reply(value: WalletTransactionResponse) { if (respond === undefined) throw new Error("No Wallet request."); respond(value); settle!(value); },
+    endDelivery(value: WalletTransactionResponse) { respond!(value); },
+    finishSdk(value: WalletTransactionResponse) { settle!(value); },
     async sent(result: Promise<unknown>) { expect(await Promise.race([sent, result.then(() => "finished")])).toBe("sent"); },
-    async dispose() { await coordinator.close(); await test.close(); },
+    async dispose() {
+      respond?.({status: "delivery_unknown", reason: "shutdown"});
+      settle?.({status: "delivery_unknown", reason: "shutdown"});
+      await coordinator.close(); await test.close();
+    },
   };
 };
 
 describe("shared direct exchange flow", () => {
+  it("rejects an unsupported network before resolving the account or reserving a review", async () => {
+    const test = coordinatorFixture();
+    const resolve = vi.fn(test.deps.activeWallet.resolveAccount);
+    const reserve = vi.fn(test.materials.reserve);
+    const coordinator = new ExchangeCoordinator({preparation:{...test.deps, activeWallet:{...test.deps.activeWallet, resolveAccount:resolve}},
+      materials:{...test.materials, reserve}, wallet:test.wallet, receipts:test.receipts});
+    const command = parseExchangeCliCommand(["exchange","start","--chain",ethereumMainnetId,"--active","--direction","buy","--pool",ethereumEthUsdcPool.poolId,
+      "--basis","sent","--input","1","--input-relation","equal","--output","1","--output-relation","at_least",
+      "--max-fee","10","--priority-fee","1","--deadline","2026-09-08T00:04:00.000Z"]);
+    if (command.kind !== "start") throw new Error("Expected exchange command.");
+    try {
+      expect(await coordinator.start(command.input, new AbortController().signal))
+        .toMatchObject({state:"blocked", request:command.input, failure:{error:{code:"exchange_chain_action_unsupported"}}});
+      expect(resolve).not.toHaveBeenCalled();
+      expect(reserve).not.toHaveBeenCalled();
+      expect(test.wallet.startRequest).not.toHaveBeenCalled();
+    } finally {await coordinator.close(); await test.dispose();}
+  });
+
+  it.each(["method", "account"] as const)("checks the bound %s again between the direct grant and dispatch", async change => {
+    const test = coordinatorFixture();
+    const signal = new AbortController().signal;
+    try {
+      const initial = await test.deps.activeWallet.resolveAccount({chainId:productChainId,requiredMethods:["eth_sendTransaction"]});
+      let revoked = false;
+      const activeWallet = activeWalletFixturePort(() => ({...initial,connection:walletConnectionDataSchema.parse({
+        ...initial.connection,namespaces:[
+          {key:ethereumMainnetId,accounts:[ethereumMainnetId+":"+initial.account.address],methods:["eth_sendTransaction"],events:[...walletSessionRequirements.requiredEvents]},
+          {key:productChainId, accounts:[productChainId+":"+(revoked && change==="account" ? "0x"+"99".repeat(20) : initial.account.address)],
+            methods:[revoked && change==="method" ? "personal_sign" : "eth_sendTransaction"],events:[...walletSessionRequirements.requiredEvents]},
+        ]})}));
+      const coordinator = new ExchangeCoordinator({preparation:{...test.deps,activeWallet},materials:test.materials,wallet:test.wallet,receipts:test.receipts});
+      try {
+        const review = await coordinator.start({...test.input.request,chainId:productChainId},signal);
+        if (review.state !== "ready_for_wallet_review") throw new Error("Expected ready review.");
+        const dispatch = await coordinator.prepareConfirm({review,initiatedBy:"cli"},signal);
+        revoked = true;
+        expect(await dispatch.execute()).toMatchObject({kind:"wallet_result",outcome:{status:"not_sent"}});
+        expect(test.wallet.startRequest).not.toHaveBeenCalled();
+        expect(test.reservations.size).toBe(0);
+        dispatch.discard();
+      } finally {await coordinator.close();}
+    } finally {await test.dispose();}
+  });
+  it.each([[3, "exchange_execution_reverted"], [-32000, "chain_response_unavailable"]] as const)(
+    "preserves the cause of an estimateGas failure (%i)", async (code, expected) => {
+      const test = coordinatorFixture();
+      const rpc = createBoundedRpcRequester({url:"https://fixture.invalid", fetch:async (_url, init) => {
+        const request = JSON.parse(String(init?.body)) as {id:string;method:string};
+        expect(request.method).toBe("eth_estimateGas");
+        return new Response(JSON.stringify({jsonrpc:"2.0",id:request.id,error:{
+          code,message:"fixture gas failure",...(code===3 ? {data:"0x"} : {}),
+        }}));
+      }});
+      const estimate = vi.spyOn(test.deps.transactions,"estimateGas").mockImplementation(async (context, block, call) => {
+        await rpc.request("eth_estimateGas",[serializeDynamicFeeCall(call),canonicalBlockReference(block.anchor.blockHash)],context.signal);
+        throw new Error("The gas fixture should have rejected.");
+      });
+      try {
+        const request = {...test.input.request, gasLimit:parseUnsignedDecimal("100000")};
+        const balance = vi.spyOn(test.deps.transactions, "balance").mockResolvedValue("999999");
+        const short = await test.coordinator.start(request,new AbortController().signal);
+        expect(short).toMatchObject({state:"blocked",failure:{error:{code:"exchange_conditions_unmet"}}});
+        expect(estimate).not.toHaveBeenCalled();
+        balance.mockResolvedValue("1000000");
+        const decision = await test.coordinator.start(request,new AbortController().signal);
+        expect(decision).toMatchObject({state:"blocked",failure:{error:{code:expected}}});
+        expect(estimate).toHaveBeenCalledOnce();
+        expect(test.simulate).not.toHaveBeenCalled();
+        expect(test.wallet.startRequest).not.toHaveBeenCalled();
+      } finally {await test.dispose();}
+    });
   it("rechecks active listing at direct confirmation and blocks new Reviews for the same inactive deployment", async () => {
     const test = coordinatorFixture();
     try {
@@ -273,6 +364,51 @@ describe("shared direct exchange flow", () => {
       expect(test.reservations.size).toBe(0);
       expect(test.wallet.startRequest).toHaveBeenCalledTimes(1);
     } finally { await test.dispose(); }
+  });
+
+  it("keeps receipt ownership after unknown delivery and during shutdown until the original SDK settles", async () => {
+    const test = coordinatorFixture();
+    const signal = new AbortController().signal;
+    try {
+      const review = await test.coordinator.start(test.input.request, signal);
+      if (review.state !== "ready_for_wallet_review") throw new Error("Expected a ready review.");
+      const delivery = test.coordinator.confirm({review, initiatedBy:"cli"}, signal);
+      await test.sent(delivery);
+      test.endDelivery({status:"delivery_unknown", reason:"request_expired"});
+      expect(await delivery).toEqual({kind:"wallet_result",outcome:{status:"delivery_unknown"}});
+      let closed = false;
+      const stopping = test.coordinator.close().then(() => { closed = true; });
+      await new Promise<void>(done => setImmediate(done));
+      expect(closed).toBe(false);
+      expect(test.reservations.size).toBe(1);
+      const hash = parseHash32("0x" + "ed".repeat(32));
+      test.finishSdk({status:"hash_returned", transactionHash:hash});
+      await stopping;
+      expect(test.recorded).toMatchObject([{transactionHash:hash, reference:{account:test.permission.account,
+        walletRequestCommitment:review.observation.data.walletRequestCommitment}}]);
+      expect(test.reservations.size).toBe(0);
+      expect(test.wallet.startRequest).toHaveBeenCalledOnce();
+      expect(test.receipts.inspectWalletTransaction).not.toHaveBeenCalled();
+    } finally {await test.dispose();}
+  });
+
+  it("retains the hash on a storage failure without retrying on the duplicate settlement", async () => {
+    const test = coordinatorFixture();
+    const signal = new AbortController().signal;
+    try {
+      const review = await test.coordinator.start(test.input.request, signal);
+      if (review.state !== "ready_for_wallet_review") throw new Error("Expected a ready review.");
+      vi.mocked(test.receipts.recordWalletTransaction).mockImplementation(() => {throw new Error("disk write failed");});
+      const delivery = test.coordinator.confirm({review, initiatedBy:"cli"}, signal);
+      await test.sent(delivery);
+      const hash = parseHash32("0x" + "ec".repeat(32));
+      test.reply({status:"hash_returned", transactionHash:hash});
+      expect(await delivery).toMatchObject({kind:"wallet_result",outcome:{transactionHash:hash,recording:"failed",lookup:"not_started"}});
+      await test.coordinator.close();
+      expect(test.receipts.recordWalletTransaction).toHaveBeenCalledOnce();
+      expect(test.receipts.inspectWalletTransaction).not.toHaveBeenCalled();
+      expect(test.reservations.size).toBe(0);
+    } finally {await test.dispose();}
   });
 
   it("ends local waiting and records a later original hash without starting RPC work", async () => {

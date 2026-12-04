@@ -15,15 +15,17 @@ const indexedAddress = (word: string | undefined): EvmAddress => {
 export interface UniswapV4EventLog { readonly address: EvmAddress; readonly topics: readonly Hash32[]; readonly data: HexBytes }
 
 export const createUniswapV4EventDecoder = (codec: EvmAbiCodec) => Object.freeze({
-  swap(log: UniswapV4EventLog) {
-    if (log.address !== uniswapV4ContractAddresses.poolManager || log.topics[0] !== uniswapV4SwapTopic) return null;
+  swap(log: UniswapV4EventLog, poolManager = uniswapV4ContractAddresses.poolManager) {
+    if (log.address !== poolManager || log.topics[0] !== uniswapV4SwapTopic) return null;
     if (log.topics.length !== 3) throw new TypeError("Invalid V4 Swap topics.");
-    codec.decodeParameters([{ type: "int128" }, { type: "int128" }, { type: "uint160" },
+    const [amount0, amount1] = codec.decodeParameters([{ type: "int128" }, { type: "int128" }, { type: "uint160" },
       { type: "uint128" }, { type: "int24" }, { type: "uint24" }], log.data);
-    return Object.freeze({ poolId: log.topics[1]!, sender: indexedAddress(log.topics[2]) });
+    if (typeof amount0 !== "bigint" || typeof amount1 !== "bigint") throw new TypeError("Invalid V4 Swap amounts.");
+    return Object.freeze({ poolId: log.topics[1]!, sender: indexedAddress(log.topics[2]),
+      amount0: amount0.toString(), amount1: amount1.toString() });
   },
-  approval(log: UniswapV4EventLog) {
-    if (log.address !== uniswapV4ContractAddresses.permit2 || log.topics[0] !== permitApprovalTopic) return null;
+  approval(log: UniswapV4EventLog, permit2 = uniswapV4ContractAddresses.permit2) {
+    if (log.address !== permit2 || log.topics[0] !== permitApprovalTopic) return null;
     if (log.topics.length !== 4) throw new TypeError("Invalid Permit2 Approval topics.");
     const [amount, expiration] = codec.decodeParameters([{ type: "uint160" }, { type: "uint48" }], log.data);
     if (typeof amount !== "bigint" || amount < 0n || amount >= 1n << 160n ||

@@ -111,3 +111,5 @@ export type { ChainStatusInput, ChainStatusData, AddressInspectInput, AddressIns
 
 export { createConfiguredChainEvidenceFragment } from "./evidence-fragments.js";
 export type { ConfiguredChainEvidenceFragment } from "./evidence-fragments.js";
+
+export {isRpcExecutionRevertedError} from "./rpc.js";

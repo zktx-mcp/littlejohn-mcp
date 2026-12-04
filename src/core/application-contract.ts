@@ -13,13 +13,13 @@ import { deepFreezeValue } from "./immutability.js";
 
 declare const applicationContractType: unique symbol;
 
-export interface ApplicationContract<PublicInput, InternalContext, Success> {
+export interface ApplicationContract<PublicInput, InternalContext, Success, Version extends "1" | "2" = "1" | "2"> {
   readonly [applicationContractType]: {
     readonly publicInput: PublicInput;
     readonly internalContext: InternalContext;
     readonly success: Success;
   };
-  readonly contractVersion: "1";
+  readonly contractVersion: Version;
   readonly errorRegistry: ApplicationErrorRegistry;
   readonly inputSchema: ZodType<PublicInput>;
   readonly successSchema: ZodType<Success>;
@@ -72,8 +72,8 @@ export const admitApplicationInput = <Owner extends ApplicationInputOwner>(
   }
 };
 
-export const defineApplicationContract = <PublicInput, InternalContext, Success>(options: Readonly<{
-  contractVersion: "1";
+export const defineApplicationContract = <PublicInput, InternalContext, Success, Version extends "1" | "2" = "1">(options: Readonly<{
+  contractVersion: Version;
   inputSchema: ZodType<PublicInput>;
   correlationInputSchema?: ZodType<PublicInput>;
   successSchema: ZodType<Success>;
@@ -86,7 +86,7 @@ export const defineApplicationContract = <PublicInput, InternalContext, Success>
     internalContext: InternalContext,
     success: Success,
   ) => void;
-}>): ApplicationContract<PublicInput, InternalContext, Success> => {
+}>): ApplicationContract<PublicInput, InternalContext, Success, Version> => {
   assertApplicationErrorRegistry(options.errorRegistry);
   const failureCodes = Object.freeze([...options.failureCodes].sort());
   if (
@@ -143,5 +143,5 @@ export const defineApplicationContract = <PublicInput, InternalContext, Success>
         return createApplicationFailure(options.errorRegistry, "internal_error");
       }
     },
-  }) as ApplicationContract<PublicInput, InternalContext, Success>;
+  }) as ApplicationContract<PublicInput, InternalContext, Success, Version>;
 };

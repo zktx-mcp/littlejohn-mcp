@@ -7,7 +7,7 @@ import {createApplicationLifecycle} from "../../runtime/application-lifecycle.js
 import type {PresentationSnapshotRecord, PresentationSnapshotStore, ReviewPresentationSource} from "../../runtime/presentation-snapshot.js";
 import {operationToolResultEvidence, createPresentationSnapshotResource, createWalletOperationQrMetadata} from "./contracts.js";
 import {admitCardRecord, admitCardActionDelivery, cardIdInputSchema, cardOpeningSchema, cardReadReferenceSchema,
-  cardReadStartContract, cardDecisionStartContract, assertCardPresentationSource, admitCardSourceResult, cardReferenceContract, cardState, isCardInputTransition,
+  matchesReadCardSnapshot, currentReadCardEntry, cardReadStartContract, cardDecisionStartContract, assertCardPresentationSource, admitCardSourceResult, cardReferenceContract, cardState, isCardInputTransition,
   cardPresentationDeliverySchema, type CardOutcome, type CardRecord, type DecisionCardRecord, type ReadCardRecord,
   type CardReadInput, type CardCreationResult, type CardDecisionStartInput,
   type PresentationCardStore, type CardPresentation, type CardPresentationDelivery, type CardActionDelivery} from "./card-contract.js";
@@ -125,7 +125,7 @@ export class PresentationCardApplication {
     return this.#track(async () => {
       this.#assertOpen(signal);
       const request = cardReadStartContract.parseNormalizedInput(input);
-      const entry = presentationContractRegistry.requireIdentity(request.capabilityId, "1");
+      const entry = currentReadCardEntry(request.capabilityId);
       const command = entry.parseNormalizedInput(request.input);
       const permit = this.dependencies.work.reserveRead(utf8ByteLength(canonicalJsonStringify(command)));
       let handedOff = false;
@@ -136,7 +136,7 @@ export class PresentationCardApplication {
       try {
         this.#assertOpen(signal);
         record = this.dependencies.store.commitCreation(reservation.reservation, {
-          cardId: reservation.cardId, kind: "read", contractVersion: "1", contractId: entry.contractId,
+          cardId: reservation.cardId, kind: "read", contractVersion: entry.contractVersion, contractId: entry.contractId,
           inputDigest: digest(command), snapshotId: null, preparationState: "pending", outcome: null,
         }, undefined, undefined, undefined) as ReadCardRecord;
       } catch (error) {
@@ -155,7 +155,7 @@ export class PresentationCardApplication {
           if (call.controller.signal.aborted) this.#failRead(current, this.#accepting ? "request_aborted" : "runtime_state_unavailable");
           else if (typeof result === "object" && result !== null && "ok" in result && result.ok === false) {
             this.#failRead(current, entry.parseFailure(result).error.code);
-          } else this.dependencies.store.completeRead(current, {contractId: entry.contractId, contractVersion: "1",
+          } else this.dependencies.store.completeRead(current, {contractId: entry.contractId, contractVersion: entry.contractVersion,
             normalizedInput: command, admittedResult: entry.parseResult(command, result)});
         } catch (error) {
           try {const current = this.#read(record.cardId); if (current.kind === "read" && current.preparationState === "pending") this.#failRead(current, this.#failureCode(error));}
@@ -421,7 +421,7 @@ export class PresentationCardApplication {
     if (record.kind === "preparing") return this.#delivery({state: cardState(record), display: {kind: "summary"}, actions});
     if (record.kind === "read") {
       if (record.preparationState === "completed") {
-        if (snapshot === undefined) throw new CardError("presentation_inconsistent");
+        if (snapshot === undefined || !matchesReadCardSnapshot(record, snapshot, snapshot.inputDigest)) throw new CardError("presentation_inconsistent");
         return this.#delivery({state: cardState(record), display: {kind: "snapshot", resource: this.#resource(snapshot)}, actions});
       }
       return this.#delivery({state: cardState(record), display: {kind: "summary"}, actions});
@@ -521,7 +521,9 @@ export class PresentationCardApplication {
   }
   #snapshot(id: string): PresentationSnapshotRecord {
     const result = this.dependencies.snapshots.read(id);
-    if (result.status !== "available") throw new CardError("runtime_state_unavailable");
+    if (result.status !== "available") {
+      throw new CardError(result.reason === "snapshot_inconsistent" ? "presentation_inconsistent" : "runtime_state_unavailable");
+    }
     return result.value;
   }
   #resource(record: PresentationSnapshotRecord, source: import("./contracts.js").PresentationSource = {kind: "sqlite"}) {

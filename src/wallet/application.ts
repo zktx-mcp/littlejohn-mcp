@@ -20,10 +20,10 @@ import {
   type ActiveWalletReadPort,
   type WalletCoordinatorPort,
 } from "./coordinator.js";
-import type { WalletConnectClientPort } from "./client-contract.js";
+import { isWalletConnectClientError, type WalletConnectClientPort } from "./client-contract.js";
 import { WalletSdkWorkerClient } from "./worker-client.js";
 import { runtimeReleased } from "../runtime/shutdown.js";
-import type { WalletRequestPort } from "./request-contract.js";
+import type { WalletRequestPort, WalletRequestInput, WalletRequestAttempt, WalletTransactionAttempt } from "./request-contract.js";
 
 const walletInternalAvailability = Object.freeze({
   overall: "internal" as const,
@@ -112,6 +112,18 @@ export const createWalletOwnerApplicationFactory = (
         } catch (error) {rejectShutdown(error);}
         return shutdownWork;
       };
+      function startRequest(input: Extract<WalletRequestInput, {kind: "transaction"}>): Promise<WalletTransactionAttempt>;
+      function startRequest(input: WalletRequestInput): Promise<WalletRequestAttempt>;
+      async function startRequest(input: WalletRequestInput): Promise<WalletRequestAttempt> {
+        if (input.kind !== "transaction") return client.startRequest(input);
+        try { return await client.startRequest(input); }
+        catch (error) {
+          if (!isWalletConnectClientError(error) || error.code !== "local_admission") throw error;
+          const refused = Promise.resolve({status: "not_sent" as const});
+          return Object.freeze({response: refused, settlement: refused, firstHash: Promise.resolve(null),
+            originalOutcomes: () => ({response: null, settlement: null})} satisfies WalletTransactionAttempt);
+        }
+      }
       const application = Object.freeze({
         routes: context.routes,
         supportManifest: extendWalletSupportManifest(context.supportManifest),
@@ -120,7 +132,7 @@ export const createWalletOwnerApplicationFactory = (
         walletOperations: createdCoordinator as WalletManagementPort,
         walletRequests: Object.freeze({
           hasPendingRequest: () => client.hasPendingRequest(),
-          startRequest: (input: Parameters<WalletRequestPort["startRequest"]>[0]) => client.startRequest(input),
+          startRequest,
         }),
         shutdown,
         close: async (): Promise<void> => { await shutdown(); },

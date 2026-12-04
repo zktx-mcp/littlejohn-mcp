@@ -87,7 +87,7 @@ export const createReviewApplication = (input: Readonly<{
         const request = receiptApplicationContracts.inspect.parseInput(value);
         const result = await activityFor(request.account.chainId).inspect(request.account, request.transactionHash, signal);
         return receiptApplicationContracts.inspect.parsePublicSuccess(request, { ...request,
-          status: result.status, observation: result.record?.inspection?.data.status ?? null,
+          status: result.status, observation: result.observation,
           recorded: activityFor(request.account.chainId).get(request.account, request.transactionHash) !== null,
           failure: result.status === "unavailable" ? result.failure : null,
         });

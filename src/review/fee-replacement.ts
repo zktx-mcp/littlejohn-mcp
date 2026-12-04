@@ -1,13 +1,13 @@
 import {CapabilityBindingRegistry, CapabilityRegistry, bindCapability, canonicalJsonStringify, captureCanonicalJson, deepFreezeValue, parseUtcTimestamp, type ApplicationFailure} from "../core/index.js";
 import {admitDynamicFeeTransactionRequest, dynamicFeeRequestCommitment, type DynamicFeeTransactionRequest} from "../evm/transaction-request.js";
 import {evmAccountIdentitySchema} from "../evm/identities.js";
-import {productUsdgAsset} from "../registry/client.js";
+import {productChainId, productUsdgAsset} from "../registry/client.js";
 import { createErc20CallEncoder, decodeAbiBooleanResult, decodeAbiUint256Result, normalizePinnedEvmReadFailure } from "../chain/index.js";
 import { isActiveOfficialAsset, findOfficialAssetMember, projectOfficialAssetSnapshotEvidence } from "../registry/index.js";
 import { isContractAnalysisTargetNotFoundError } from "../intelligence/contract-analysis.js";
 import { uniswapV4ContractAddresses } from "../protocols/uniswap-v4/client.js";
 import { uniswapV4ConditionContracts } from "../protocols/uniswap-v4/contract-profile.js";
-import { readTransactionContractFacts } from "./contract-reads.js";
+import { estimateExchangeGasLimit, readTransactionContractFacts } from "./contract-reads.js";
 import { captureTransactionSession } from "./session.js";
 import { readPendingReplacement } from "./pending-transaction.js";
 import { feeReplacementRequestSchema } from "./exchange.js";
@@ -30,7 +30,7 @@ export const observeFeeReplacement = async (
 ): Promise<PreparedExchange | ApplicationFailure> => {
   const request = feeReplacementRequestSchema.parse(input.request);
   let captured: Awaited<ReturnType<typeof captureTransactionSession>>;
-  try { captured = await captureTransactionSession(dependencies, request.account, input.actionExpiresAt, signal, permission); }
+  try { captured = await captureTransactionSession(dependencies, request.chainId ?? productChainId, request.account, input.actionExpiresAt, signal, permission); }
   catch (error) {
     const code = exchangeFailureCode(error);
     if (code !== undefined) return createExchangeFailure(code);
@@ -93,10 +93,7 @@ export const observeFeeReplacement = async (
           const selected = await readTransactionContractFacts(reads, chainContext, block, uniswapV4ConditionContracts(conditions));
           const unsigned = admitDynamicFeeTransactionRequest({ ...pending.request, ...request.fees });
           const { gasLimit, ...callWithoutGas } = unsigned;
-          const estimate = await transactions.estimateGas(chainContext, block, callWithoutGas);
-          if (BigInt(estimate) > BigInt(gasLimit) || BigInt(nativeBalance) < BigInt(gasLimit) * BigInt(unsigned.maxFeePerGas)) {
-            throw new ExchangeError("exchange_conditions_unmet");
-          }
+          await estimateExchangeGasLimit(transactions, chainContext, block, callWithoutGas, nativeBalance, gasLimit);
           const simulation = await transactions.simulate(chainContext, block, unsigned);
           if (simulation.status !== "returned" || (conditions.kind === "erc20_approval" && !decodeAbiBooleanResult(simulation.data))) {
             throw new ExchangeError("exchange_conditions_unmet");

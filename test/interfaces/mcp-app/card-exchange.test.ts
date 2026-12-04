@@ -1,3 +1,4 @@
+import {transactionAttempt} from "../../wallet/transaction-attempt-fixture.js";
 import {checkPrivateDiscard} from "./private-discard-check.js";
 import {PresentationWorkBudget} from "../../../src/interfaces/presentation-work.js";
 import Database from "better-sqlite3";
@@ -23,7 +24,7 @@ const setup = async (blocked = false) => {
   const response = new Promise<WalletRequestResponse>((resolve) => { reply = resolve; });
   let sent!: () => void;
   const started = new Promise<void>((resolve) => { sent = resolve; });
-  const request = vi.fn(async () => { sent(); return { response, settlement: response }; });
+  const request = vi.fn(async () => { sent(); return transactionAttempt(base.deps.clock, response); });
   const readTransaction = vi.fn(base.transactions.readTransaction);
   const transactions = { ...base.transactions, readTransaction, ...(blocked ? { balance: async () => "0" } : {}) };
   const application = createReviewApplication({ preparation: { ...base.deps, transactions },

@@ -1310,7 +1310,7 @@ The product schema persists local profile and runtime-owner identity, trusted
 chain configuration, official-asset snapshots, verified contracts and token inspections,
 durable account identity and the current secret-free Wallet connection
 projection, account token-selection state, immutable
-presentation snapshots, exact Wallet/Token operations, and received-hash
+presentation snapshots, exact Wallet/Token operations, account send holds, and received-hash
 transaction accounting. The exact table names and
 their SQL relationships are read from the SQLite schema owner, not maintained
 as an independent documentation contract.
@@ -1971,6 +1971,14 @@ Review may be read until its owner releases it; an expired or consumed artifact
 cannot be reconstructed for replay. The App presentation contract must identify
 this memory source explicitly, with no SQLite fallback.
 
+Exchange checks its requested chain and action before reading Wallet state. Exchange deployment availability
+is defined by [Protocol Adapters](PROTOCOL_ADAPTERS.md). A blocked transaction card
+retains the requested chain and action for subsequent views. A supported
+request fixes the Wallet permission for the selected account and method.
+The Ethereum receipt comparison can consume deployment-specific decoded terms
+and a transaction- and block-bound observation of native transfers. Runtime has
+no Ethereum execution profile or internal-transfer source installed.
+
 Wallet owns the request continuation and the SDK's private protocol state.
 Local wait termination and SDK request settlement are separate events. Request
 and message bodies must remain volatile and be retired at their owning lifetime;
@@ -1979,16 +1987,49 @@ Only restoration state survives owner restart. No pending transaction is resent
 or queried merely because an owner starts.
 
 Review produces the immutable versioned request-comparison reference before
-Wallet handoff. Receipt/Activity admits a returned hash and that reference into
-one atomic ledger record; there is no pre-send transaction row. Its persistence
-port accepts no complete Review, calldata, signed serialization or signature.
-A user-supplied hash cannot supply or manufacture a reviewed-request reference.
-The ledger and stored read views have no port to issue a Wallet request.
+Wallet handoff. Receipt/Activity owns the account send hold in the profile's
+product SQLite database. Its exact key is chain and account, and each
+acquisition has a fresh opaque generation. It contains no transaction data or
+executable authority. Review checks the hold and ledger revision synchronously
+before publishing a Review and issuing a grant. Immediately before Wallet
+dispatch it acquires the hold conditional on that same ledger revision and
+the absence of another hold. The volatile receipt reservation remains separate.
+
+Receipt/Activity commits the returned hash and comparison reference, the ledger
+revision and release of that exact generation in one transaction. An unobserved
+committed hash remains subject to normal reconciliation. A failed write leaves
+the preceding hold intact. The live owner can correlate the failed hash with
+its generation during an explicit inspection or transaction command. After
+independent sender and nonce observation it transfers the dependency to the
+ledger atomically, or releases the hold when that sender excludes a conflict.
+A successor with no such correlation retains the hold. An unrelated ledger
+row, user-supplied hash, card outcome, elapsed time or restart cannot clear it.
+An attested non-send or final rejection can release its own generation. Otherwise
+a hashless completion requires both original hashless notifications for the same
+request. A replacement response and child termination provide no such proof.
+The parent hands the first correlated transaction hash to Receipt/Activity even
+after the public wait closes. It supplies the UTC observed on first receipt when
+available. An unavailable time leaves the hash correlated with the live hold;
+no timed ledger entry or automatic lookup is created. A successor retains the
+unresolved hold. Review compares a timed hash with its original wait deadline;
+processing time cannot change its arrival classification. The SDK lane remains occupied until settlement or
+confirmed child termination. Shutdown drains both handoffs before closing the
+receipt owner and database. Retention follows the
+[transaction material and result lifetime](TRANSACTION_POLICY.md#transaction-material-and-result-lifetime).
 
 Receipt/Activity owns explicit bounded reconciliation and its canonical actual
 result. Runtime owns its SQLite storage; interfaces consume the admitted result
 rather than reconstructing it from a summary or requesting domain effects during
 presentation. Numeric storage and waiting bounds belong to `NUMERIC_POLICY.md`.
+
+Explicit inspection and account reconciliation use the same SQLite transition.
+It reads the row by chain and transaction hash and compares the newly observed
+sender and nonce with any independently recorded identity before releasing a hold.
+Only the row's owner can update it. Public reads remain scoped to the requested
+account. A correlated recovery records its time and releases the matching hold
+in the same commit. An intervening account revision invalidates
+the scan even when the individual observation commits. Size admission covers the
+merged row before changing the ledger, candidate index or hold.
 
 The ledger writer atomically increments its account's signed-64 revision with
 every actual canonical row change; identical bytes do not increment it. Missing

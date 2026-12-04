@@ -68,14 +68,16 @@ export const parseExchangeCliCommand = (args: readonly string[]): ExchangeCliCom
     const address = take("--address"), active = take("--active");
     if ((address === undefined) === (active === undefined)) invalid();
     const account = address === undefined ? { kind: "active_wallet" } : { kind: "address", address };
+    const chainId = take("--chain");
+    const stockTokenAddress = command === "start" ? take("--stock-token") : undefined;
     const fees = { maxFeePerGas: take("--max-fee"), maxPriorityFeePerGas: take("--priority-fee") };
     const input = command === "replace-fees" ? { kind: "replace_fees", account, fees, transactionHash: positionals.shift() } : {
-      account, stockTokenAddress: take("--stock-token"), direction: take("--direction"), poolId: take("--pool"),
+      account, ...(stockTokenAddress === undefined ? {} : {stockTokenAddress}), direction: take("--direction"), poolId: take("--pool"),
       conditions: { basis: take("--basis"), inputRelation: take("--input-relation"), inputAmount: take("--input"), outputRelation: take("--output-relation"), outputAmount: take("--output") },
       fees, deadline: take("--deadline"), ...(() => { const gasLimit = take("--gas-limit"), replaces = take("--replaces");
         return { ...(gasLimit === undefined ? {} : { gasLimit }), ...(replaces === undefined ? {} : { replaces }) }; })(),
     };
-    result = { kind: "start", input: exchangeCommandSchema.parse(input), json: false };
+    result = { kind: "start", input: exchangeCommandSchema.parse({...input, ...(chainId === undefined ? {} : {chainId})}), json: false };
   } else if (domain === "activity" && (command === "get" || command === "inspect" || command === "list")) {
     const account = evmAccountIdentitySchema.parse({ chainId: take("--chain") ?? productChainId, address: parseEvmAddressInput(take("--address")) });
     if (command === "list") {
@@ -138,7 +140,8 @@ export const runExchangeCliCommand = async (runtime: RuntimeDispatchPort, client
       if ("status" in decided) { output.writeError(`${walletOutcomeText({ status: "delivery_unknown" })}\n`); return deliveryUnknownCliExitCode; }
       if (!decided.ok) return showFailure(decided.failure);
       output.writeOutput(`${decided.value.kind === "wallet_result" ? walletOutcomeText(decided.value.outcome) : transactionSectionsText(exchangeReviewSections(decided.value.review))}\n`);
-      if (decided.value.kind === "wallet_result" && decided.value.outcome.status === "hash_returned" && decided.value.outcome.recording === "recorded") {
+      if (decided.value.kind === "wallet_result" && decided.value.outcome.status === "hash_returned") {
+        if (decided.value.outcome.recording === "failed") return receiptActivityInterfaceErrorMappings.get("runtime_state_unavailable").cliExitCode;
         await showStoredResult(account, decided.value.outcome.transactionHash);
       }
       return decided.value.kind === "review" ? 2 : decided.value.outcome.status === "delivery_unknown" ? deliveryUnknownCliExitCode : 0;
@@ -176,8 +179,19 @@ export const runExchangeCliCommand = async (runtime: RuntimeDispatchPort, client
     const result = await client.invoke(activityBindings.inspect.identity, command.input, output.interruptSignal);
     if ("status" in result) return deliveryUnknownCliExitCode;
     if (!result.ok) return showFailure(result.failure);
-    print(result.value, `Result query: ${result.value.status}; observed ${result.value.observation ?? "no result"}. Ledger ${result.value.recorded ? "recorded" : "not recorded"}. Use activity get to read the complete record.`);
-    if (!command.json && result.value.recorded) await showStoredResult(command.input.account, command.input.transactionHash);
+    const acknowledgement = result.value;
+    if (command.json) {
+      output.writeOutput(`${canonicalJsonStringify(captureCanonicalJson(acknowledgement))}\n`);
+    } else {
+      output.writeOutput(`This lookup: ${acknowledgement.status}. Observed: ${acknowledgement.observation ?? "no result"}.\n`);
+      if (acknowledgement.failure) output.writeError(`${failureText(acknowledgement.failure)}\n`);
+      if (acknowledgement.recorded) {
+        output.writeOutput("A ledger entry existed when the lookup returned.\nCurrent stored record:\n");
+        await showStoredResult(command.input.account, command.input.transactionHash);
+      } else {
+        output.writeOutput("No ledger entry existed when the lookup returned.\n");
+      }
+    }
     return result.value.status === "unavailable" ? 4 : 0;
   }
   const binding = command.kind === "list" ? activityBindings.list : activityBindings.get;

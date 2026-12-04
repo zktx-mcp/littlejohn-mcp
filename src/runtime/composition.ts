@@ -779,12 +779,9 @@ export const composeOwnerApplicationStages = async <ActiveWallet extends object,
             shutdownWork = Promise.resolve().then(async () => {
                 const walletShutdown = wallet.shutdown();
                 let dependentFailure: unknown;
-                try {
-                    await dependentApplications.close();
-                }
-                catch (error) {
-                    dependentFailure = error;
-                }
+                // Review may be draining the last Wallet settlement. A worker
+                // containment failure must still reach the process owner.
+                const drained = dependentApplications.close().catch((error: unknown) => { dependentFailure = error; });
                 let outcome: RuntimeShutdownOutcome;
                 try {
                     outcome = await walletShutdown;
@@ -795,10 +792,12 @@ export const composeOwnerApplicationStages = async <ActiveWallet extends object,
                     }
                     throw error;
                 }
+                if (outcome.kind === "process_terminal") {
+                    if (dependentFailure !== undefined) throw requireProcessTermination(dependentFailure);
+                    return outcome;
+                }
+                await drained;
                 if (dependentFailure !== undefined) {
-                    if (outcome.kind === "process_terminal") {
-                        throw requireProcessTermination(dependentFailure);
-                    }
                     throw dependentFailure;
                 }
                 if (outcome.kind === "released") {

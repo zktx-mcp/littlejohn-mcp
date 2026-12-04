@@ -1,3 +1,5 @@
+import {createNativeReceiptFixture} from "../../receipt-activity/native-swap-fixture.js";
+import {ReceiptActivity} from "../../../src/receipt-activity/application.js";
 import {ethereumHistoryFixture, ethereumHistoryInput, outsideEthereumHistoryPublication} from "../ethereum-history-fixture.js";
 import {admitSnapshotRecord} from "../../../src/interfaces/mcp-app/snapshot-record.js";
 import {formatImmutableReadResult} from "../../../src/interfaces/immutable-read-contracts.js";
@@ -24,7 +26,7 @@ import { PresentationCardApplication } from "../../../src/interfaces/mcp-app/car
 import { signingReviewSchema } from "../../../src/review/signing-contracts.js";
 import type { CardDomains } from "../../../src/interfaces/mcp-app/card-sources.js";
 import type { DecisionCardRecord as CardRecord, PresentationCardStore } from "../../../src/interfaces/mcp-app/card-contract.js";
-import { cardReferenceContract, cardControlContracts, cardReadStartContract } from "../../../src/interfaces/mcp-app/card-contract.js";
+import { cardReferenceContract, cardControlContracts, cardReadStartContract, cardPresentationSchema } from "../../../src/interfaces/mcp-app/card-contract.js";
 import {tokenCatalogApplicationContracts} from "../../../src/token-catalog/contracts.js";
 import { createPresentationSnapshot } from "../../../src/runtime/presentation-snapshot-server.js";
 import { descriptorForPresentationSnapshot } from "../../../src/interfaces/mcp-app/contracts.js";
@@ -756,6 +758,118 @@ describe("backend card state", () => {
     expect(withoutDetails.presentation.display).toEqual({ kind: "summary" });
     expect(withoutDetails.presentation.actions).toEqual([]);
     } finally {releaseReply(); if (pending !== undefined) await Promise.allSettled([pending]);}
+  });
+});
+
+describe("activity snapshots from the installed ledger contract", () => {
+  it("preserves the storage corruption reason on an offline card opening and exact snapshot read", async () => {
+    const test = await setup();
+    const execute = vi.fn(async () => null);
+    const app = new PresentationCardApplication({...test.dependencies,readExecution:{execute}});
+    const publish = async (byte:string) => {
+      const card = await app.startRead({capabilityId:"activity.get_transaction",input:{
+        account:{chainId:"eip155:1",address:"0x" + "46".repeat(20)},transactionHash:"0x" + byte.repeat(32)}},test.owner.signal);
+      await vi.waitFor(()=>expect(test.database.presentationCardStore().read(card.cardId)).toMatchObject({preparationState:"completed"}));
+      const {display} = (await app.open(anotherOpening(card))).presentation;
+      if (display.kind !== "snapshot") throw new Error("Missing saved snapshot");
+      return {card,display,id:display.resource.descriptor.snapshotId};
+    };
+    try {
+      const damaged = await publish("11"), healthy = await publish("22");
+      expect(damaged.id).not.toBe(healthy.id);
+      await app.close();
+      test.database.close();
+      const raw = new Database(test.path);
+      try {
+        expect(raw.prepare("UPDATE presentation_snapshot SET contract_version='1' WHERE snapshot_id=?").run(damaged.id).changes).toBe(1);
+      } finally {raw.close();}
+      const db = await ProductDatabase.open(test.path,parseUtcTimestamp(test.dependencies.clock.now()));
+      const offline = new PresentationCardApplication({...test.dependencies,store:db.presentationCardStore(),
+        snapshots:db.presentationSnapshotStore(),readExecution:{execute:unexpected}});
+      try {
+        expect(db.presentationSnapshotStore().read(damaged.id)).toMatchObject({status:"unavailable",reason:"snapshot_inconsistent"});
+        const rejection = {failure:{error:{code:"presentation_inconsistent"}}};
+        await expect(offline.open(anotherOpening(damaged.card))).rejects.toMatchObject(rejection);
+        await expect(offline.get({kind:"snapshot",snapshotId:damaged.id})).rejects.toMatchObject(rejection);
+        expect((await offline.open(anotherOpening(healthy.card))).presentation.display).toEqual(healthy.display);
+        expect(execute).toHaveBeenCalledTimes(2);
+        expect(test.signing.startRequest).not.toHaveBeenCalled();
+      } finally {await offline.close();db.close();}
+    } finally {await app.close();}
+  });
+
+  it("reopens the original and advanced receipts and pages offline by their own snapshot IDs", async () => {
+    const f = await createNativeReceiptFixture({name:"partial refund",direction:"input",settlement:7,final:2,result:"mismatched"});
+    const test = await setup();
+    const read = vi.spyOn(f.scope.chain.transactions,"readTransaction");
+    const received = parseUtcTimestamp("2026-09-08T00:00:10.000Z");
+    const finalized = parseUtcTimestamp("2026-09-08T00:00:25.000Z");
+    const readTransfers = f.profile.readTransfers.bind(f.profile);
+    vi.spyOn(f.profile,"readTransfers").mockImplementation(async (...args) => {
+      const report = await readTransfers(...args);
+      f.fixture.setTime(received);
+      return report;
+    });
+    const first = new ReceiptActivity({...f.scope,chain:{...f.scope.chain,transactions:{...f.scope.chain.transactions,
+      finality:async()=>{f.fixture.setTime(finalized);return {status:"included",head:f.previousBlock};}}}},f.fixture.database.transactionLedgerStore());
+    const second = new ReceiptActivity({...f.scope,nativeSwapProfile:{...f.profile,readTransfers:async()=>null}},f.fixture.database.transactionLedgerStore());
+    const execute = vi.fn(async ({capabilityId}:{capabilityId:string}) => captureCanonicalJson(
+      capabilityId === "activity.get_transaction" ? f.activity.get(f.account,f.hash) : f.activity.list(f.account)));
+    const app = new PresentationCardApplication({...test.dependencies,readExecution:{execute}});
+    const publish = async (updated:boolean) => {
+      const cards = [];
+      for (const list of [false,true]) {
+        const capabilityId = list ? "activity.list_transactions" : "activity.get_transaction";
+        const created = await app.startRead({capabilityId,input:list ? {account:f.account,cursor:null} : {account:f.account,transactionHash:f.hash}},test.owner.signal);
+        await vi.waitFor(()=>expect(test.database.presentationCardStore().read(created.cardId)).toMatchObject({preparationState:"completed",contractVersion:"2"}));
+        const {display} = (await app.open(anotherOpening(created))).presentation;
+        if (display.kind !== "snapshot") throw new Error("Missing activity snapshot");
+        const snapshot = test.database.presentationSnapshotStore().read(display.resource.descriptor.snapshotId);
+        if (snapshot.status !== "available") throw new Error("Missing stored receipt");
+        const expected = {inspection:{data:{effectComparison:"mismatched",finality:{status:"included"}},evidence:{sources:expect.arrayContaining([
+          expect.objectContaining({purpose:"receipt_native_transfers",observedAt:received}),
+          expect.objectContaining({purpose:"receipt_finality",observedAt:finalized}),
+        ])}},finalityUpdate:updated ?
+          {claim:{finality:{status:"finalized"}},source:{purpose:"receipt_finality"}} : null};
+        expect(admitSnapshotRecord(snapshot.value).admittedResult).toMatchObject(list ? {records:[expected]} : expected);
+        cards.push({created,display});
+      }
+      return cards;
+    };
+    try {
+      expect((await first.inspect(f.account,f.hash,test.owner.signal)).status).toBe("observed");
+      const before = await publish(false);
+      expect((await second.inspect(f.account,f.hash,test.owner.signal)).status).toBe("observed");
+      const after = await publish(true);
+      await app.close();test.database.close();await f.fixture.reopen();
+      const db = await ProductDatabase.open(test.path,parseUtcTimestamp(test.dependencies.clock.now()));
+      const offline = new PresentationCardApplication({...test.dependencies,store:db.presentationCardStore(),snapshots:db.presentationSnapshotStore(),readExecution:{execute:unexpected}});
+      try {
+        for (const {created,display} of [...before,...after]) expect((await offline.open(anotherOpening(created))).presentation.display).toEqual(display);
+        const {created} = before[0]!;
+        const saved = (await offline.open(anotherOpening(created))).presentation;
+        expect(cardPresentationSchema.safeParse(saved).success).toBe(true);
+        expect(cardPresentationSchema.safeParse({...saved,state:{...saved.state,record:{...saved.state.record,contractVersion:"1"}}}).success).toBe(false);
+        const raw = new Database(test.path);
+        try {
+          const changed = raw.prepare("UPDATE presentation_card SET record_json=replace(record_json,?,?) WHERE card_id=?")
+            .run('"contractVersion":"2"', '"contractVersion":"1"', created.cardId);
+          expect(changed.changes).toBe(1);
+        } finally {raw.close();}
+        await offline.close();
+        db.close();
+        const reopened = await ProductDatabase.open(test.path,parseUtcTimestamp(test.dependencies.clock.now()));
+        const newView = new PresentationCardApplication({...test.dependencies,store:reopened.presentationCardStore(),
+          snapshots:reopened.presentationSnapshotStore(),readExecution:{execute:unexpected}});
+        try {
+          await expect(newView.open(anotherOpening(created))).rejects.toMatchObject({failure:{error:{code:"presentation_inconsistent"}}});
+          expect((await newView.open(anotherOpening(after[0]!.created))).presentation.display).toEqual(after[0]!.display);
+        } finally {await newView.close();reopened.close();}
+        expect(execute).toHaveBeenCalledTimes(4);
+        expect(test.signing.startRequest).toHaveBeenCalledTimes(0);
+        expect(read).toHaveBeenCalledTimes(2);
+      } finally {await offline.close();db.close();}
+    } finally {await app.close();await first.close();await second.close();await f.close();}
   });
 });
 

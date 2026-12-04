@@ -1,10 +1,11 @@
+import {transactionAttempt} from "../wallet/transaction-attempt-fixture.js";
 import { createSigningCodec } from "../../src/chain/evm-standard.js";
 import { mkdtemp, chmod, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import Database from "better-sqlite3";
 import { describe, expect, it, vi } from "vitest";
-import {canonicalJsonStringify, captureCanonicalJson, parseHash32, parseHexBytes} from "../../src/core/index.js";
+import {canonicalJsonStringify, captureCanonicalJson, parseUnsignedDecimal, parseHash32, parseHexBytes} from "../../src/core/index.js";
 import {evmChainIdSchema, parseEvmAddress} from "../../src/evm/identities.js";
 import {keccak256FromUtf8} from "../../src/evm/keccak256.js";
 import { normalizeIncludedTransaction, normalizeRpcTransaction } from "../../src/chain/normalization.js";
@@ -19,7 +20,7 @@ import { createExchangeFixture } from "../review/fixture.js";
 import { uniswapV4ContractAddresses } from "../../src/protocols/uniswap-v4/client.js";
 
 import type {TransactionDependencyEvent} from "../../src/receipt-activity/admission.js";
-import { createReceiptFixture as fixture } from "./fixture.js";
+import { createReceiptFixture as fixture, reserveFixtureSend } from "./fixture.js";
 const reconcile = async (test: Awaited<ReturnType<typeof fixture>>) => {
   const events: TransactionDependencyEvent[] = [];
   await test.activity.reconcileAccount(test.reference.account, new AbortController().signal, event => events.push(event));
@@ -135,7 +136,7 @@ describe("transaction ledger and receipt process", () => {
   });
   it("hands the same command through Review, one Wallet request, the ledger and its public read contract", async () => {
     const test = await fixture();
-    const request = vi.fn(async () => (() => { const response = Promise.resolve({ status: "hash_returned" as const, transactionHash: test.hash }); return { response, settlement: response }; })());
+    const request = vi.fn(async () => transactionAttempt(test.deps.clock, Promise.resolve({status:"hash_returned",transactionHash:test.hash})));
     const app = createReviewApplication({ preparation: { ...test.deps, transactions: test.transactions },
       receiptInvocationPorts: test.invocationPorts, nativeUnitAuthority: test.nativeUnitAuthority,
       codec: test.codec, signingCodec: createSigningCodec(), walletRequests: { hasPendingRequest: () => false, startRequest: request },
@@ -155,6 +156,152 @@ describe("transaction ledger and receipt process", () => {
       expect(app.activity.list({ account: test.reference.account, cursor: null }).records).toEqual([record]);
     } finally { await app.close(); await test.close(); }
   });
+  it("records a settlement-only hash exactly once in SQLite after public delivery ended", async () => {
+    const test = await fixture();
+    let settle!: (outcome: {status:"hash_returned";transactionHash:typeof test.hash}) => void;
+    const settlement = new Promise<{status:"hash_returned";transactionHash:typeof test.hash}>(resolve => {settle = resolve;});
+    const send = vi.fn(async () => transactionAttempt(test.deps.clock, Promise.resolve({status:"delivery_unknown",reason:"request_expired"}), settlement));
+    const ledger = test.database.transactionLedgerStore();
+    const write = vi.fn(ledger.write.bind(ledger));
+    const readTransaction = vi.spyOn(test.transactions, "readTransaction");
+    const app = createReviewApplication({preparation:{...test.deps,transactions:test.transactions},
+      receiptInvocationPorts:test.invocationPorts,nativeUnitAuthority:test.nativeUnitAuthority,codec:test.codec,signingCodec:createSigningCodec(),
+      walletRequests:{hasPendingRequest:()=>false,startRequest:send},ledger:{...ledger,write}});
+    try {
+      const signal = new AbortController().signal;
+      const review = await app.exchange.start(test.input.request,signal);
+      if (review.state !== "ready_for_wallet_review") throw new Error("Expected a ready review.");
+      expect(await app.exchange.confirm({review,initiatedBy:"cli"},signal))
+        .toEqual({kind:"wallet_result",outcome:{status:"delivery_unknown"}});
+      expect(write).not.toHaveBeenCalled();
+      const closing = app.close();
+      settle({status:"hash_returned",transactionHash:test.hash});
+      await closing;
+      expect(send).toHaveBeenCalledOnce();
+      expect(write).toHaveBeenCalledOnce();
+      expect(readTransaction).not.toHaveBeenCalled();
+      await test.reopen();
+      expect(test.activity.get(test.reference.account,test.hash)).toMatchObject({
+        transactionHash:test.hash,origin:{kind:"wallet",reference:{account:test.reference.account,
+          walletRequestCommitment:review.observation.data.walletRequestCommitment}},inspection:null,observedTransaction:null});
+    } finally {settle({status:"hash_returned",transactionHash:test.hash}); await app.close(); await test.close();}
+  });
+  it("blocks an unobserved wallet hash, then permits replacement of an independently observed same-nonce transaction", async () => {
+    const test = await fixture();
+    const send = vi.fn(async (): Promise<never> => { throw new Error("Unexpected wallet handoff"); });
+    const app = createReviewApplication({preparation:{...test.deps,transactions:test.transactions}, receiptInvocationPorts:test.invocationPorts,
+      nativeUnitAuthority:test.nativeUnitAuthority, codec:test.codec, signingCodec:createSigningCodec(),
+      walletRequests:{hasPendingRequest:()=>false,startRequest:send},ledger:test.database.transactionLedgerStore()});
+    const signal = new AbortController().signal;
+    const candidate = parseHash32("0x" + "91".repeat(32));
+    const pending = (hash: typeof candidate) => ({status:"pending" as const, transaction:normalizeRpcTransaction({
+      ...test.tx, hash, blockHash:null,blockNumber:null,transactionIndex:null},test.reference.account.chainId)});
+    let oldVisible = false;
+    vi.spyOn(test.transactions, "readTransaction").mockImplementation(async (_context, hash) =>
+      hash === candidate || oldVisible && hash === test.hash ? pending(hash) : {status:"not_found"});
+    try {
+      test.receive();
+      const replace = {kind:"replace_fees" as const, account:test.input.request.account, transactionHash:candidate,
+        fees:{maxFeePerGas:test.original.privateRequest.maxFeePerGas,maxPriorityFeePerGas:test.original.privateRequest.maxPriorityFeePerGas}};
+      const command = {...replace,fees:{maxFeePerGas:parseUnsignedDecimal("11"),maxPriorityFeePerGas:parseUnsignedDecimal("2")}};
+      for (const request of [test.input.request, command]) {
+        expect(await app.exchange.start(request,signal)).toMatchObject({state:"blocked",failure:{error:{code:"exchange_transaction_unobserved"}}});
+      }
+      oldVisible = true;
+      await reconcile(test);
+      expect(test.activity.get(test.reference.account,test.hash)?.observedTransaction).toEqual({sender:test.reference.account.address,nonce:"1"});
+      oldVisible = false;
+      const review = await app.exchange.start(command,signal);
+      expect(review.state).toBe("ready_for_wallet_review");
+      if (review.state !== "ready_for_wallet_review") throw new Error("Expected an eligible replacement.");
+      // Another wallet hash appears before direct confirmation. Its sender and nonce are still unknown.
+      test.activity.recordWalletTransaction(reserveFixtureSend(test.activity, test.reference.account),{reference:test.reference,
+        transactionHash:parseHash32("0x"+"93".repeat(32)),receivedAt:test.deps.clock.now()});
+      await expect(app.exchange.confirm({review,initiatedBy:"cli"},signal)).rejects.toThrow("no observed sender and nonce");
+      expect(send).not.toHaveBeenCalled();
+    } finally {await app.close(); await test.close();}
+  });
+  it.each(["matching", "conflicting"] as const)("reconciles a held hash recorded by another account with a %s nonce", async variant => {
+    const test = await fixture();
+    const ledger = test.database.transactionLedgerStore();
+    const caller = test.reference.account;
+    const other = {...caller, address:parseEvmAddress("0x" + "46".repeat(20))};
+    const signal = new AbortController().signal;
+    const walletRequest = vi.fn(async () => transactionAttempt(test.deps.clock,
+      Promise.resolve({status:"hash_returned", transactionHash:test.hash})));
+    const app = createReviewApplication({preparation:{...test.deps, transactions:test.transactions},
+      receiptInvocationPorts:test.invocationPorts, nativeUnitAuthority:test.nativeUnitAuthority, codec:test.codec,
+      signingCodec:createSigningCodec(), walletRequests:{hasPendingRequest:()=>false, startRequest:walletRequest}, ledger});
+    const sql = new Database(test.path);
+    const key = {account:caller, transactionHash:test.hash};
+    const saved = () => ({
+      row:sql.prepare("SELECT account_address,record_json,reconciliation_candidate FROM transaction_ledger WHERE chain_id=? AND transaction_hash=?")
+        .get(caller.chainId, test.hash),
+      callerRevision:ledger.revision(caller), otherRevision:ledger.revision(other),
+    });
+    try {
+      const included = normalizeIncludedTransaction({...test.tx, from:other.address},
+        {...test.receipt, from:other.address, logs:[]}, test.block, other.chainId);
+      const read = vi.spyOn(test.transactions,"readTransaction").mockResolvedValue({status:"included", value:included});
+      expect(await app.activity.inspect({...key,account:other},signal)).toMatchObject({status:"observed", recorded:true});
+      const original = saved();
+      const review = await app.exchange.start(test.input.request,signal);
+      if (review.state !== "ready_for_wallet_review") throw new Error("Expected an eligible initial review");
+      expect(await app.exchange.confirm({review,initiatedBy:"cli"},signal)).toMatchObject({
+        kind:"wallet_result",outcome:{transactionHash:test.hash,recording:"failed",lookup:"not_started"}});
+      const generation = ledger.readSendHold(caller);
+      expect(generation).not.toBeNull();
+      expect(saved()).toEqual(original);
+
+      const fresh = normalizeRpcTransaction({...test.tx,from:other.address,nonce:variant === "matching" ? test.tx.nonce : "0x18",
+        blockHash:null,blockNumber:null,transactionIndex:null},caller.chainId);
+      read.mockResolvedValue({status:"pending",transaction:fresh});
+      const events: string[] = [];
+      const reconcileAccount = ReceiptActivity.prototype.reconcileAccount;
+      vi.spyOn(ReceiptActivity.prototype,"reconcileAccount").mockImplementation(function (this: ReceiptActivity, account, abort, observe) {
+        return reconcileAccount.call(this,account,abort,event=>{events.push(event.kind);observe(event);});
+      });
+      const next = await app.exchange.start(test.input.request,signal);
+      if (variant === "matching") {
+        expect(next.state).toBe("ready_for_wallet_review");
+        expect(events).toEqual(["begin","complete"]);
+      } else {
+        expect(next).toMatchObject({state:"blocked",failure:{error:{code:"source_inconsistent"}}});
+        expect(events).toEqual(["begin"]);
+      }
+      const expectedHold = variant === "matching" ? null : generation;
+      expect(ledger.readSendHold(caller)).toBe(expectedHold);
+      expect(await app.activity.inspect(key,signal)).toMatchObject({status:"unavailable",recorded:false,
+        observation:"pending",failure:{error:{code:"source_inconsistent"}}});
+      expect(ledger.readSendHold(caller)).toBe(expectedHold);
+      expect(app.activity.get(key)).toBeNull();
+      expect(app.activity.list({account:caller,cursor:null}).records).toEqual([]);
+      expect(saved()).toEqual(original);
+      expect(walletRequest).toHaveBeenCalledTimes(1);
+    } finally {sql.close();await app.close();await test.close();}
+  });
+
+  it("preserves a wallet hash's owner and the independent receipt of a different sender", async () => {
+    const test = await fixture();
+    const owner = test.reference.account;
+    const actual = {...owner,address:parseEvmAddress("0x" + "46".repeat(20))};
+    const signal = new AbortController().signal;
+    try {
+      test.receive();
+      const hashOnly = test.activity.get(owner,test.hash);
+      const included = normalizeIncludedTransaction({...test.tx,from:actual.address},
+        {...test.receipt,from:actual.address,logs:[]},test.block,owner.chainId);
+      vi.spyOn(test.transactions,"readTransaction").mockResolvedValue({status:"included",value:included});
+      expect(await test.activity.inspect(actual,test.hash,signal)).toMatchObject({
+        status:"unavailable",record:null,failure:{error:{code:"state_conflict"}}});
+      expect(test.activity.get(owner,test.hash)).toEqual(hashOnly);
+      expect(await test.activity.inspect(owner,test.hash,signal)).toMatchObject({status:"observed",record:{
+        account:owner,origin:{kind:"wallet"},observedTransaction:{sender:actual.address},
+        inspection:{data:{status:"included",requestComparison:"mismatched"}}}});
+      expect(test.activity.get(actual,test.hash)).toBeNull();
+    } finally {await test.close();}
+  });
+
   it("reads stored Ethereum activity without an Ethereum reader and preserves a hash's original account", async () => {
     const test = await fixture();
     const ethereum = evmChainIdSchema.parse("eip155:1");
@@ -235,7 +382,7 @@ describe("transaction ledger and receipt process", () => {
       raw.pragma("ignore_check_constraints = ON");
       raw.prepare("UPDATE transaction_ledger SET record_json=?").run(oversized);
       const {chainId, address} = test.reference.account;
-      const args = [chainId, test.hash, address, address];
+      const args = [chainId, test.hash, address];
       const guarded = raw.prepare(query).get(...args) as { recordJson: unknown; recordJsonByteLength: number };
       expect(guarded.recordJson).toBeNull();
       expect(guarded.recordJsonByteLength).toBe(Buffer.byteLength(oversized));
@@ -274,7 +421,7 @@ describe("transaction ledger and receipt process", () => {
       expect(result.record?.inspection?.data).toMatchObject({ status: "included", execution: "success",
         requestComparison: change === "request" ? "mismatched" : "matched",
         effectComparison: change === "request" ? "unavailable" : "mismatched" });
-      expect(result.record?.origin).toEqual({ kind: "wallet", reference: test.reference });
+      expect(result.record?.origin).toEqual({ kind: "wallet", reference: test.reference, walletHashReceivedAt:test.deps.clock.now() });
       expect(test.activity.list(test.reference.account).records).toHaveLength(1);
     } finally { await test.close(); }
   });
@@ -284,7 +431,7 @@ describe("transaction ledger and receipt process", () => {
     try {
       test.receive();
       const before = test.activity.get(test.reference.account, test.hash)!;
-      const reservation = test.activity.reserveWalletTransaction();
+      const reservation = reserveFixtureSend(test.activity, test.reference.account);
       expect(() => test.activity.recordWalletTransaction(reservation, { transactionHash: test.hash, receivedAt: test.deps.clock.now(),
         reference: { ...test.reference, walletRequestCommitment: parseHash32(`0x${"cd".repeat(32)}`) } })).toThrow();
       test.activity.releaseWalletTransaction(reservation);

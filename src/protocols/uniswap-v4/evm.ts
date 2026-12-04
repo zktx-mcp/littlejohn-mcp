@@ -308,11 +308,11 @@ export const createUniswapV4Evm = (codec: EvmAbiCodec) => {
       const [amount, quoteGasEstimate] = codec.decodeParameters([{ type: "uint256" }, { type: "uint256" }], data);
       return Object.freeze({ amount: scalar(amount).toString(10), quoteGasEstimate: scalar(quoteGasEstimate).toString(10) });
     },
-    erc20Allowance(account: EvmAddress): HexBytes {
-      return codec.encodeErc20("allowance", [address(account), addresses.permit2]);
+    erc20Allowance(account: EvmAddress, spender = addresses.permit2): HexBytes {
+      return codec.encodeErc20("allowance", [address(account), spender]);
     },
-    permitAllowance(account: EvmAddress, token: EvmAddress): HexBytes {
-      return codec.encodeFunction(permitAbi, "allowance", [address(account), address(token), addresses.router]);
+    permitAllowance(account: EvmAddress, token: EvmAddress, spender = addresses.router): HexBytes {
+      return codec.encodeFunction(permitAbi, "allowance", [address(account), address(token), spender]);
     },
     decodePermitAllowance(data: HexBytes) {
       const [amount, expiration, nonce] = codec.decodeParameters(permitAbi[1].outputs, data);

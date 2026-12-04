@@ -520,7 +520,13 @@ corroborate state but cannot stand for transaction-attributable movements.
 
 An observed hash, inclusion, execution status, finality, request comparison and
 effect comparison are separate facts. Finality uses observed canonical tags,
-never elapsed time. Missing hashes and an advanced nonce do not identify an
+never elapsed time. A stronger finality observation may accompany a retained
+receipt for the same account, hash, inclusion and request commitment. Its
+original RPC source, observation time, anchor and claim must replay against the
+original observation ID and source digest. Each effect retains its original
+receipt evidence. A recovered wallet hash carries the first receipt UTC when
+known and the time of actual recovery. A missing first UTC remains unknown.
+Missing hashes and an advanced nonce do not identify an
 unknown replacement or establish success of a particular hash. Request and effect
 verification requirements remain owned by
 [Transaction Policy](TRANSACTION_POLICY.md#broadcast-and-receipt).

@@ -58,8 +58,8 @@ export const activityBindings = Object.freeze({
 });
 
 export const exchangeCliIdentities = Object.freeze([
-  { domain: "exchange", command: "start", argumentSyntax: "(--address <address> | --active) --stock-token <address> --direction <buy|sell> --pool <pool-id> --basis <sent|received> --input <token-units> --input-relation <equal|at_most> --output <token-units> --output-relation <equal|at_least> --max-fee <wei-per-gas> --priority-fee <wei-per-gas> --deadline <UTC-time> [--gas-limit <gas>] [--replaces <hash>]" },
-  { domain: "exchange", command: "replace-fees", argumentSyntax: "<transaction-hash> (--address <address> | --active) --max-fee <wei-per-gas> --priority-fee <wei-per-gas>" },
+  { domain: "exchange", command: "start", argumentSyntax: "(--address <address> | --active) ([--chain eip155:4663] --stock-token <address> | --chain eip155:1) --direction <buy|sell> --pool <pool-id> --basis <sent|received> --input <token-units> --input-relation <equal|at_most> --output <token-units> --output-relation <equal|at_least> --max-fee <wei-per-gas> --priority-fee <wei-per-gas> --deadline <UTC-time> [--gas-limit <gas>] [--replaces <hash>]" },
+  { domain: "exchange", command: "replace-fees", argumentSyntax: "<transaction-hash> (--address <address> | --active) [--chain <chain-id>] --max-fee <wei-per-gas> --priority-fee <wei-per-gas>" },
   { domain: "exchange", command: "get-review", argumentSyntax: "<operation-id> [--json]" },
   { domain: "exchange", command: "cancel-review", argumentSyntax: "<operation-id> [--json]" },
   { domain: "activity", command: "get", argumentSyntax: "<transaction-hash> --address <address> [--chain <chain-id>] [--json]" },

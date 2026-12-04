@@ -13,25 +13,25 @@ import {
   type TransactionReceiptAdmissionPort, type WalletReceiptReservation,
 } from "../receipt-activity/admission.js";
 import { normalizeReceiptActivityFailure } from "../receipt-activity/operation-error.js";
-import type { WalletRequestAttempt, WalletTransactionInput, WalletRequestPort } from "../wallet/request-contract.js";
+import type { WalletTransactionAttempt, WalletTransactionInput, WalletRequestPort } from "../wallet/request-contract.js";
 import {
   createReadyExchangeReview, exchangeDirectDecisionSchema, exchangeReviewSchema,
   type ExchangeDirectDecision, type ExchangeReview, type ReadyExchangeReview,
 } from "./contracts.js";
 import { createExchangeFailure, ExchangeError, exchangeFailureCode, exchangeErrorRegistry } from "./errors.js";
-import { exchangeCommandSchema, type ExchangeCommand } from "./exchange.js";
+import { exchangeCommandSchema, isExecutableExchangeCommand, type ExchangeCommand } from "./exchange.js";
 import { requestReviewLimits } from "./request-limits.js";
 import type { RequestReviewMaterialStore } from "./material-port.js";
 import { observeExchange, revalidateExchange, type ExchangePreparationDependencies } from "./preparation.js";
+import { resolveTransactionAccount } from "./session.js";
 import { observeExchangeResponse, type ExchangeResponse } from "./response.js";
 
 interface DependencyObservation {
   readonly account: EvmAccountIdentity;
   readonly revision: string;
   readonly any: boolean;
-  readonly unknownNonce: boolean;
-  readonly pendingMaximum: bigint | null;
-  readonly otherMaximum: bigint | null;
+  readonly observedMaximum: bigint | null;
+
 }
 interface AdmittedHandoff {
   readonly ledgerRevision: string;
@@ -73,6 +73,9 @@ export class ExchangeCoordinator {
       const { preparation, materials } = this.#dependencies;
       const operationId = createOperationId();
       const createdAt = preparation.clock.now();
+      if (!isExecutableExchangeCommand(request)) return deepFreezeValue(exchangeReviewSchema.parse({
+        state: "blocked", operationId, createdAt, request, failure: createExchangeFailure("exchange_chain_action_unsupported"),
+      }));
       const target = await this.#account(request, currentSignal);
       const expiresAt = parseUtcTimestamp([...( "kind" in request ? [] : [request.deadline]), target.expiresAt, addUtcMilliseconds(createdAt, requestReviewLimits.reviewLifetimeMilliseconds)]
         .sort()[0]!);
@@ -274,7 +277,8 @@ export class ExchangeCoordinator {
   }
 
   #send(admitted: AdmittedHandoff, signal: AbortSignal): Promise<ExchangeConfirmationResult> {
-    let attempt: Promise<WalletRequestAttempt>;
+    const {receipts, wallet} = this.#dependencies;
+    let request: WalletTransactionInput & {kind: "transaction"};
     try {
       this.#assertOpen(signal);
       this.#dependencies.preparation.activeWallet.assertBoundAccountCurrent(admitted.permission);
@@ -282,18 +286,22 @@ export class ExchangeCoordinator {
       const consumed = this.#dependencies.materials.takePrepared(admitted.preparedMaterial);
       if (consumed.kind !== "transaction" || consumed.reference.walletRequestCommitment !== admitted.reference.walletRequestCommitment ||
           !sameEvmAccountIdentity(consumed.reference.account, admitted.reference.account)) throw new ExchangeError("state_conflict");
-      attempt = this.#dependencies.wallet.startRequest({kind: "transaction", request: consumed.request, reference: consumed.reference,
-        sessionSourceId: admitted.sessionSourceId, sendExpiresAt: admitted.sendExpiresAt});
+      request = {kind: "transaction", request: consumed.request, reference: consumed.reference,
+        sessionSourceId: admitted.sessionSourceId, sendExpiresAt: admitted.sendExpiresAt};
+      receipts.acquireWalletSend(admitted.reservation, admitted.reference.account, admitted.ledgerRevision);
     } catch {
       this.#dependencies.materials.discardPrepared(admitted.preparedMaterial);
       this.#dependencies.receipts.releaseWalletTransaction(admitted.reservation);
       return Promise.resolve(Object.freeze({kind: "wallet_result" as const, outcome: {status: "not_sent" as const}}));
     }
+    let attempt: Promise<WalletTransactionAttempt>;
+    try { attempt = wallet.startRequest(request); }
+    catch (error) { attempt = Promise.reject(error); }
     return this.#observe(attempt, admitted.reference, admitted.reservation, admitted.localExpiresAt, signal);
   }
 
   #observe(
-    attempt: Promise<WalletRequestAttempt>, reference: WalletTransactionInput["reference"],
+    attempt: Promise<WalletTransactionAttempt>, reference: WalletTransactionInput["reference"],
     reservation: WalletReceiptReservation, expiresAt: string, signal: AbortSignal,
   ): Promise<ExchangeConfirmationResult> {
     return attempt.then((value) => {
@@ -304,22 +312,23 @@ export class ExchangeCoordinator {
       if (this.#closed) response.close();
       return response.result.then((outcome) => Object.freeze({ kind: "wallet_result" as const, outcome }));
     }, () => {
+      // The transport gave no proof that dispatch was refused locally.
       this.#dependencies.receipts.releaseWalletTransaction(reservation);
-      return Object.freeze({ kind: "wallet_result" as const, outcome: { status: "not_sent" as const } });
+      return Object.freeze({kind: "wallet_result" as const, outcome: {status: "delivery_unknown" as const}});
     });
   }
 
   async #account(request: ExchangeCommand, signal: AbortSignal): Promise<Readonly<{ account: EvmAccountIdentity; expiresAt: string; permission: WalletBoundAccountReference }>> {
-    const current = await this.#dependencies.preparation.activeWallet.resolveAccount({chainId: productChainId, requiredMethods: ["eth_sendTransaction"]}, signal);
+    const chainId = request.chainId ?? productChainId;
+    const current = await resolveTransactionAccount(this.#dependencies.preparation, chainId, request.account, signal);
     this.#assertOpen(signal);
-    if (current.connection.status !== "connected" || current.sessionSource === undefined) throw new ExchangeError("wallet_not_connected");
     const account = current.account;
-    if (request.account.kind === "address" && request.account.address !== account.address) throw new ExchangeError("wallet_session_unusable");
     return { account, expiresAt: current.connection.expiresAt, permission: current.permission };
   }
 
   async #reconcile(account: EvmAccountIdentity, signal: AbortSignal, replacing: boolean): Promise<DependencyObservation> {
     if (this.#dependencies.wallet.hasPendingRequest()) throw new ExchangeError("state_conflict");
+    if (this.#dependencies.receipts.sendHold(account) === "unresolved") throw new ExchangeError("exchange_send_on_hold");
     let began = false;
     let complete = false;
     let revision: string | undefined;
@@ -327,8 +336,8 @@ export class ExchangeCoordinator {
     let lastHash: string | undefined;
     let any = false;
     let unknownNonce = false;
-    let pendingMaximum: bigint | null = null;
-    let otherMaximum: bigint | null = null;
+    let observedMaximum: bigint | null = null;
+    let unavailable = false;
     try {
       await this.#dependencies.receipts.reconcileAccount(account, signal, raw => {
         this.#assertOpen(signal);
@@ -350,8 +359,14 @@ export class ExchangeCoordinator {
             lastHash = entry.transactionHash;
             any = true;
             if (entry.nonce === null) unknownNonce = true;
-            else if (entry.status === "pending") pendingMaximum = pendingMaximum === null || BigInt(entry.nonce) > pendingMaximum ? BigInt(entry.nonce) : pendingMaximum;
-            else otherMaximum = otherMaximum === null || BigInt(entry.nonce) > otherMaximum ? BigInt(entry.nonce) : otherMaximum;
+            else if (entry.status === "unavailable") unavailable = true;
+            else {
+              // Reconciliation already observed this account and nonce. A
+              // missing predecessor at the replacement's nonce is not an
+              // additional spend; the target itself must still be read pending.
+              const nonce = BigInt(entry.nonce);
+              if (observedMaximum === null || nonce > observedMaximum) observedMaximum = nonce;
+            }
           }
         }
       });
@@ -360,20 +375,24 @@ export class ExchangeCoordinator {
       throw new ExchangeError(code);
     }
     this.#assertOpen(signal);
-    if (!began || !complete || revision === undefined || (!replacing && any)) throw new ExchangeError("state_conflict");
-    const result = {account, revision, any, unknownNonce, pendingMaximum, otherMaximum};
+    if (!began || !complete || revision === undefined) throw new ExchangeError("state_conflict");
+    if (unknownNonce) throw new ExchangeError("exchange_transaction_unobserved");
+    if (unavailable || (!replacing && any)) throw new ExchangeError("state_conflict");
+    const result = {account, revision, any, observedMaximum};
     this.#assertRevision(result);
     return result;
   }
 
   #assertRevision(result: DependencyObservation): void {
+    const hold = this.#dependencies.receipts.sendHold(result.account);
+    if (hold !== "clear") throw new ExchangeError(hold === "known_hash" ? "exchange_transaction_unobserved" : "exchange_send_on_hold");
     if (this.#dependencies.receipts.currentRevision(result.account) !== result.revision) throw new ExchangeError("state_conflict");
   }
 
   #assertDependencies(result: DependencyObservation, nonce: string, replacing: boolean): void {
-    if ((!replacing && result.any) || (replacing && (result.unknownNonce ||
-      (result.pendingMaximum !== null && result.pendingMaximum > BigInt(nonce)) ||
-      (result.otherMaximum !== null && result.otherMaximum >= BigInt(nonce))))) throw new ExchangeError("state_conflict");
+    if ((!replacing && result.any) || (result.observedMaximum !== null && result.observedMaximum > BigInt(nonce))) {
+      throw new ExchangeError("state_conflict");
+    }
   }
 
   #assertOpen(signal?: AbortSignal): void {
@@ -403,7 +422,11 @@ export class ExchangeCoordinator {
     for (const prepared of this.#prepared) prepared.discard();
     for (const response of this.#responses) response.close();
     this.#dependencies.materials.close();
-    this.#closing = Promise.allSettled([...this.#calls]).then(() => undefined);
+    this.#closing = (async () => {
+      // A pending startRequest can register its response while calls drain.
+      await Promise.allSettled([...this.#calls]);
+      await Promise.all([...this.#responses].map(response => response.settled));
+    })();
     return this.#closing;
   }
 }

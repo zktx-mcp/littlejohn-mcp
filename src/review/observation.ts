@@ -62,7 +62,11 @@ const observationFields = {
 
 const observationWithoutCommitmentSchema = jsonObject(observationFields).strict();
 type ObservationFields = z.infer<typeof observationWithoutCommitmentSchema>;
-export const exchangeQuoteSatisfiesConditions = (intent: ObservationFields["intent"], quote: ObservationFields["quote"]): boolean => {
+type QuoteConditions = Pick<ObservationFields["intent"], "basis" | "inputRelation" | "outputRelation"> & {
+  input: Pick<ObservationFields["intent"]["input"], "raw">;
+  output: Pick<ObservationFields["intent"]["output"], "raw">;
+};
+export const exchangeQuoteSatisfiesConditions = (intent: QuoteConditions, quote: ObservationFields["quote"]): boolean => {
   const bound = BigInt(intent.basis === "sent" ? intent.output.raw : intent.input.raw);
   const amount = BigInt(quote.amount);
   const equal = intent.basis === "sent" ? intent.outputRelation === "equal" : intent.inputRelation === "equal";

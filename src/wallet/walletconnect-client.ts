@@ -721,6 +721,15 @@ const copyQrMatrix = (value: unknown): WalletQrMatrix => {
   return parseWalletQrMatrix({ size, rows });
 };
 
+// Only synchronous operations owned here, before invoking SignClient.request.
+const admitWalletRequest = <T>(input: WalletRequestInput, read: () => T): T => {
+  try { return read(); }
+  catch (error) {
+    if (input.kind === "transaction") throw clientError("local_admission");
+    throw error;
+  }
+};
+
 const observeSdkRequest = (
   work: unknown,
   resource: WalletConnectRequestResources,
@@ -863,14 +872,17 @@ const createProductionSdkFactory = (signClientModule: unknown, relayUrl?: string
           await invoke(disconnect, [{ topic, reason: approvedSessionDisconnectReason }]);
         },
         request: (topic: string, input: WalletRequestInput) => {
-          const call = captureMethod(client, "request");
-          const tracker = getRequestResources();
-          const method = input.kind === "transaction" ? "eth_sendTransaction" : input.context.method;
-          const chainId = input.kind === "transaction" ? input.request.chainId : input.context.account.chainId;
-          const params = input.kind === "transaction" ? [serializeDynamicFeeRequest(input.request)]
-            : input.payload.kind === "personal" ? [personalSigningHex(input.payload), input.context.account.address]
-              : [input.context.account.address, canonicalJsonStringify(captureCanonicalJson({ types: input.payload.types, primaryType: input.payload.primaryType, domain: input.payload.domain, message: input.payload.message }))];
-          const resource = tracker.begin(topic, params);
+          const {call, method, chainId, params, resource} = admitWalletRequest(input, () => {
+            const call = captureMethod(client, "request");
+            const tracker = getRequestResources();
+            const method = input.kind === "transaction" ? "eth_sendTransaction" : input.context.method;
+            const chainId = input.kind === "transaction" ? input.request.chainId : input.context.account.chainId;
+            const params = input.kind === "transaction" ? [serializeDynamicFeeRequest(input.request)]
+              : input.payload.kind === "personal" ? [personalSigningHex(input.payload), input.context.account.address]
+                : [input.context.account.address, canonicalJsonStringify(captureCanonicalJson({ types: input.payload.types, primaryType: input.payload.primaryType, domain: input.payload.domain, message: input.payload.message }))];
+            const resource = tracker.begin(topic, params);
+            return {call, method, chainId, params, resource};
+          });
           if (Date.now() >= Date.parse(input.sendExpiresAt)) {
             resource.finish();
             const response = Promise.resolve(Object.freeze({ status: "not_sent" as const }));
@@ -1307,7 +1319,7 @@ class WalletConnectClient implements WalletConnectLocalClientPort {
       this.#assertCommandAdmission();
       if (this.#activeAttempt !== undefined || this.#activeRequest !== undefined ||
           Date.now() >= Date.parse(admitted.sendExpiresAt)) throw clientError("local_admission");
-      const current = this.observe();
+      const current = admitWalletRequest(admitted, () => this.observe());
       const account = admitted.kind === "transaction" ? admitted.reference.account : admitted.context.account;
       const method = admitted.kind === "transaction" ? "eth_sendTransaction" : admitted.context.method;
       const matches = current.sessions.filter((item) => item.source.sourceId === admitted.sessionSourceId);

@@ -1,3 +1,5 @@
+import {ethereumUsdcDecimals} from "../registry/client.js";
+import {compareNativeSwap, swapAmountsMatch} from "./native-swap.js";
 import type { IncludedReceiptData } from "./data.js";
 
 export const evaluateReceiptEffects = (value: IncludedReceiptData) => {
@@ -6,10 +8,12 @@ export const evaluateReceiptEffects = (value: IncludedReceiptData) => {
   const additionalTokenEffects = value.movements.some((entry) => entry.amount.asset.kind !== "erc20" || !allowed.includes(entry.amount.asset.address));
   const result = (comparison: "matched" | "mismatched" | "unavailable" | "not_executed") => ({ comparison, additionalTokenEffects });
   if (value.execution === "reverted") return result("not_executed");
-  if (value.requestComparison !== "matched" || expected === null || !value.metadataComplete || value.eventCoverage !== "complete" ||
-      value.postState.some((entry) => entry.status !== "observed") ||
-      [...value.movements.map((entry) => entry.amount), ...value.events.flatMap((entry) => entry.kind === "swap" ? [] : [entry.amount])]
-        .some((amount) => amount.decimals.status !== "available")) return result("unavailable");
+  if (value.requestComparison !== "matched" || expected === null || value.eventCoverage !== "complete" ||
+      (value.nativeSwap && !value.nativeSwap.transfers)) return result("unavailable");
+  const completeDetails = value.metadataComplete && value.postState.every(entry => entry.status === "observed") &&
+    [...value.movements.map(entry => entry.amount), ...value.events.flatMap(entry => entry.kind === "swap" ? [] : [entry.amount])]
+      .every(amount => amount.decimals.status === "available");
+  if (!value.nativeSwap && !completeDetails) return result("unavailable");
   if (additionalTokenEffects || value.actualSender !== value.account.address) return result("mismatched");
   if (expected.kind === "swap") {
     const swaps = value.events.filter((entry) => entry.kind === "swap");
@@ -19,8 +23,14 @@ export const evaluateReceiptEffects = (value: IncludedReceiptData) => {
         ? sum + (entry.direction === direction ? BigInt(entry.amount.raw) : -BigInt(entry.amount.raw)) : sum, 0n);
     const paid = delta(expected.tokenIn, "sent");
     const received = delta(expected.tokenOut, "received");
-    return result((expected.input.relation === "equal" ? paid === BigInt(expected.input.amount) : paid >= 0n && paid <= BigInt(expected.input.amount)) &&
-      (expected.output.relation === "equal" ? received === BigInt(expected.output.amount) : received >= BigInt(expected.output.amount)) ? "matched" : "mismatched");
+    if (value.nativeSwap) {
+      const comparison = compareNativeSwap(expected, value.nativeSwap, swaps[0]!.poolDelta, paid, received);
+      if (comparison !== "matched") return result(comparison);
+      const unitsConfirmed = value.postState.every(state => state.status === "observed" && state.balance.decimals.status === "available" &&
+        Number(state.balance.decimals.value) === ethereumUsdcDecimals);
+      return result(completeDetails && unitsConfirmed ? "matched" : "unavailable");
+    }
+    return result(swapAmountsMatch(expected, paid, received) ? "matched" : "mismatched");
   }
   const approvals = value.events.filter((entry) => entry.kind !== "swap");
   if (value.events.some((entry) => entry.kind === "swap") || approvals.length !== 1) return result("mismatched");

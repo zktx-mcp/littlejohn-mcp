@@ -687,7 +687,7 @@ bounds. Equal values do not merge their lifetimes.
 | one receipt query or reconciliation | `90,000` ms | existing Chain whole-invocation bound in `chain/invocation-limits.ts`; one budget for the whole command |
 | sequential receipt poll delay | `2,000` ms | Receipt/Activity; no overlapping polls and no polling outside the originating bounded command |
 | local transaction-response observation | at most `390,000` ms | derived Review maximum plus one Chain invocation; the App consumes the actual remaining Review interval plus that invocation, without renewing Wallet or execution expiry |
-| canonical ledger row | `65,535` UTF-8 bytes | Receipt/Activity; hash/reference and admitted actual results, never a Review or request backup |
+| canonical ledger row | `65,535` UTF-8 bytes | Receipt/Activity checks the complete merged row before writing. One byte over the limit returns non-retryable `result_too_large`. |
 | activity page | `25` complete rows | Receipt/Activity; continuation binds the exact account and preceding hash |
 
 Signing typed integers are canonical decimal strings within the declared signed

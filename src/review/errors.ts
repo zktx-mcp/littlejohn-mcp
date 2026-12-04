@@ -7,10 +7,14 @@ import { receiptActivityFailureCode } from "../receipt-activity/errors.js";
 
 export const exchangeErrorDefinitions = Object.freeze([
   ...requestReviewErrorDefinitions,
+  { code: "exchange_execution_reverted", category: "domain", message: "The reviewed call reverted during gas estimation.", retryable: true },
+  { code: "exchange_send_on_hold", category: "domain", message: "Sending on this network and account is on hold. The previous wallet handoff has not been reconciled.", retryable: false },
+  { code: "exchange_transaction_unobserved", category: "domain", message: "A wallet hash has no observed sender and nonce. Inspect the original hash on its network and account before sending another request.", retryable: true },
   { code: "exchange_replacement_unavailable", category: "domain", message: "The pending transaction or its replacement conditions could not be established.", retryable: true },
   { code: "exchange_conditions_unmet", category: "domain", message: "The current exchange does not satisfy the requested conditions.", retryable: true },
   { code: "exchange_asset_not_active", category: "domain", message: "The selected token is not in the active official market list.", retryable: false },
   { code: "exchange_contract_unavailable", category: "source", message: "A required exchange contract could not be admitted.", retryable: true },
+  { code: "exchange_chain_action_unsupported", category: "domain", message: "This exchange action is unavailable on the requested network.", retryable: false },
   { code: "exchange_pool_unsupported", category: "domain", message: "The selected pool is outside the supported exchange catalog.", retryable: false },
   { code: "exchange_operation_not_found", category: "domain", message: "The exchange operation was not found.", retryable: false },
   { code: "exchange_capacity_exceeded", category: "domain", message: "The exchange exceeds the available bounded capacity.", retryable: false },

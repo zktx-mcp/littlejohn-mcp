@@ -48,7 +48,13 @@ export const createSigningFixture = (codec: SigningCodec = createSigningCodec())
     const response = new Promise<WalletRequestResponse>((resolve) => { reply = resolve; });
     signalSent(); return { response, settlement: response };
   });
-  const wallet = { hasPendingRequest: () => false, startRequest };
+  function dispatch(input: Extract<WalletRequestInput, {kind: "transaction"}>): Promise<never>;
+  function dispatch(input: WalletRequestInput): ReturnType<typeof startRequest>;
+  function dispatch(input: WalletRequestInput) {
+    if (input.kind !== "signing") throw new Error("Unexpected transaction in signing fixture.");
+    return startRequest(input);
+  }
+  const wallet = {hasPendingRequest: () => false, startRequest: dispatch};
   const coordinator = new SigningCoordinator({ clock, activeWallet, codec, materials, wallet });
   return { coordinator, materials, clock, activeWallet, wallet, codec, startRequest, sent, reply: (response: WalletRequestResponse) => reply(response),
     changeSession: () => {source = createSource("B".repeat(42) + "A"); revision = parseUnsignedDecimal("2"); permissionRevision = parseUnsignedDecimal("2");},

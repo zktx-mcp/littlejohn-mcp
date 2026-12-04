@@ -1,9 +1,12 @@
+import {nativeTransferRole, type NativeSwapReceipt} from "../receipt-activity/native-swap.js";
+import type {UniswapV4ExpectedEffect} from "../protocols/uniswap-v4/effects.js";
 import { nativeAssetUnitDefinition, productUsdgAsset } from "../registry/client.js";
 import { formatAmount, type CanonicalAmount } from "../evm/amounts.js";
 import type { ExchangeReview, ReadyExchangeReview } from "../review/contracts.js";
 import type { ExchangeWalletOutcome } from "../review/response-contract.js";
-import type { TransactionLedgerRecord } from "../receipt-activity/contracts.js";
-import { presentationCopy as copy, statusCopy, failureCopy, failureDetailsFields, networkText, amountRelationText, approvalText, approvalExpiryText, type PresentationRole } from "./presentation-copy.js";
+import {ledgerFinality, type TransactionLedgerRecord} from "../receipt-activity/contracts.js";
+import {exchangeRequestContext} from "../review/exchange.js";
+import { unavailableExchangeTitle, presentationCopy as copy, statusCopy, failureCopy, failureDetailsFields, networkText, amountRelationText, approvalText, approvalExpiryText, type PresentationRole } from "./presentation-copy.js";
 
 // Shared human facts. App controls their layout; text consumers use the same
 // values. Neither consumer reconstructs a Review from these sections.
@@ -26,7 +29,9 @@ const reviewAmount = (review: ReadyExchangeReview, address: string, raw: string)
 export const exchangeReviewSections = (review: ExchangeReview): readonly TransactionPresentationSection[] => {
   if (review.state !== "ready_for_wallet_review") {
     const failure = failureCopy(review.failure.error);
-    return [{ title: failure.label, lines: [failure.message] }, {title: copy.label.errorDetails, details: true,
+    const title = review.state === "blocked" && review.failure.error.code === "exchange_chain_action_unsupported"
+      ? unavailableExchangeTitle(exchangeRequestContext(review.request)) : failure.label;
+    return [{ title, lines: [failure.message] }, {title: copy.label.errorDetails, details: true,
       lines: [], fields: failureDetailsFields(review.failure.error)}];
   }
   const data = review.observation.data;
@@ -73,8 +78,23 @@ export const exchangeReviewSections = (review: ExchangeReview): readonly Transac
     ] },
   ];
 };
-export const walletOutcomeText = (value: ExchangeWalletOutcome): string =>
-  (value.status === "wallet_rejected" ? statusCopy.rejected : statusCopy[value.status]).message;
+export const walletOutcomePresentation = (value: ExchangeWalletOutcome) => {
+  const state = value.status === "wallet_rejected" ? statusCopy.rejected : statusCopy[value.status];
+  if (value.status !== "hash_returned") return {state, lines: []};
+  const lookup = {
+    not_started: "Chain lookup was not started.", failed: "Chain lookup did not complete.",
+    completed: "Chain lookup completed. See stored activity for the observed result.",
+  } as const;
+  return {state, lines: [
+    `${copy.label.transactionHash}: ${value.transactionHash}`,
+    value.recording === "failed" ? copy.label.hashNotRecorded : "The hash was recorded in local activity.",
+    lookup[value.lookup],
+  ]};
+};
+export const walletOutcomeText = (value: ExchangeWalletOutcome): string => {
+  const {state, lines} = walletOutcomePresentation(value);
+  return [state.message, ...lines].join("\n");
+};
 const amountText = (amount: CanonicalAmount): string => amount.decimals.status === "available"
   ? `${formatAmount(amount.raw, amount.decimals.value)} ${amount.asset.kind === "native" ? "ETH" : tokenName(amount.asset.address, amount.asset.chainId)}`
   : `${copy.label.amountUnavailable} (${copy.label.rawAmount}: ${amount.raw}; ${amount.asset.kind === "native" ? "ETH" : amount.asset.address})`;
@@ -92,16 +112,34 @@ export const transactionListSections = (page: {account: LedgerSubject["account"]
     fields: [[copy.label.account, page.account.address], [copy.label.network, networkText(page.account.chainId)]],
     lines: [copy.scope.empty, copy.scope.history]}];
 
+const nativeTransferLabels = {
+  settlement: "Pool settlement", refund: "ETH refund", release: "Pool release to Router",
+  payout: "Final ETH payout", direct_payout: "Direct ETH payout from pool", other: "Other ETH movement",
+} as const;
+
+const nativePaymentLines = (reviewed: boolean, swap: Extract<UniswapV4ExpectedEffect, {kind:"swap"}>, payment: NativeSwapReceipt) => [
+  `Transaction value: ${payment.value} wei.`,
+  payment.terms.kind === "prepaid" ? `${reviewed ? "Reviewed" : "Decoded"} refund recipient: ${payment.terms.refundRecipient}.` :
+    `${reviewed ? "Reviewed" : "Decoded"} ETH payout: ${payment.terms.route === "direct" ? "direct" : "via Router"} to ${swap.recipient}.`,
+  ...(payment.transfers ? payment.transfers.transfers.map(leg =>
+    `${nativeTransferLabels[nativeTransferRole(swap, payment.terms, leg)]}: ${leg.from} → ${leg.to}, ${leg.wei} wei.`)
+    : ["Transaction-specific ETH movements are unavailable."]),
+];
+
 export const transactionRecordSections = (record: TransactionLedgerRecord): readonly TransactionPresentationSection[] => {
   const data = record.inspection?.data;
+  const proof = ledgerFinality(record);
   const state = data === undefined ? statusCopy.hash_returned : data.status === "included" ? statusCopy[data.execution] : statusCopy[data.status];
   const result: TransactionPresentationSection[] = [{title: state.label, role: state.role, lines: [state.message],
-    fields: ledgerTargetFields(record),
+    fields: [...ledgerTargetFields(record), ["Record source", {wallet:"Wallet",wallet_recovered:"Recovered wallet hash",user_lookup:"User lookup"}[record.origin.kind]],
+      ["Record received",record.receivedAt], ...(record.origin.kind === "user_lookup" ? [] : [[ "Wallet hash received",record.origin.walletHashReceivedAt ?? "Time unavailable"] as const]),
+      ...(record.origin.kind === "wallet_recovered" ? [["Recovered at",record.origin.recoveredAt] as const] : [])],
     ...(data?.status === "pending" ? {pendingQuery: true} : {})}];
   if (data?.status === "pending") result.push({title: copy.label.transactionDetails, details: true,
     lines: [`${copy.label.nonce}: ${data.nonce}. ${copy.label.requestCheck}: ${copy.comparison[data.requestComparison]}.`]});
   if (data?.status === "included") result.push(
     {title: copy.label.accountAndFees, lines: [
+      ...(data.nativeSwap && data.conditions?.kind === "swap" ? nativePaymentLines(data.requestComparison === "matched", data.conditions, data.nativeSwap) : []),
       ...data.movements.map(entry => `${entry.direction === "sent" ? copy.label.sent : copy.label.received}: ${amountText(entry.amount)}.`),
       `${copy.label.networkFee}: ${amountText(data.fees.amount)}.`,
       ...data.events.flatMap(event => event.kind === "swap" ? [] : [
@@ -111,8 +149,12 @@ export const transactionRecordSections = (record: TransactionLedgerRecord): read
     ]},
     {title: copy.label.dataLimits, lines: [
       `${copy.label.requestCheck}: ${copy.comparison[data.requestComparison]}. ${copy.label.effectCheck}: ${copy.comparison[data.effectComparison]}.`,
-      `${copy.label.networkConfirmation}: ${copy.finality[data.finality.status]}.`,
-      ...(data.finality.status === "safe" ? [copy.scope.safeBlock] : []),
+      `${copy.label.networkConfirmation}: ${copy.finality[proof?.claim.finality.status ?? "unavailable"]}.`,
+      ...(proof ? [`Confirmation head: ${proof.claim.finality.head.blockNumber} (${proof.claim.finality.head.blockHash}).`,
+        `Confirmation observed: ${proof.source.observedAt} · ${proof.source.invocationId}.`] : []),
+      ...(data.nativeTransferObservationId ? record.inspection!.evidence.sources.filter(source => source.observationId === data.nativeTransferObservationId)
+        .map(source => `ETH movements observed: ${source.observedAt} · ${source.invocationId}.`) : []),
+      ...(proof?.claim.finality.status === "safe" ? [copy.scope.safeBlock] : []),
       ...(data.metadataComplete ? [] : ["Token units or post-transaction details are incomplete; known execution and fees remain recorded."]),
       ...(data.additionalTokenEffects ? ["Additional token effects were observed outside the declared action."] : []),
     ]},

@@ -10,6 +10,7 @@ import {evmAccountIdentitySchema} from "../../evm/identities.js";
 import {erc20AssetIdentitySchema} from "../../evm/amounts.js";
 import { exchangeWalletOutcomeSchema } from "../../review/response-contract.js";
 import { signingOutcomeSchema, signingMethodSchema, signingReviewSchema } from "../../review/signing-contracts.js";
+import {exchangeRequestContext} from "../../review/exchange.js";
 import {exchangeReviewSchema} from "../../review/contracts.js";
 import { signingErrorRegistry } from "../../review/signing-errors.js";
 import { exchangeErrorRegistry } from "../../review/errors.js";
@@ -42,6 +43,11 @@ export const cardInputStates = Object.freeze(["input_pending", "input_closed"] a
 export const cardCloseReasons = Object.freeze(["submitted", "expired", "discarded", "invalidated", "owner_lost"] as const);
 export const cardKinds = Object.freeze([...presentationDecisionKinds, "read", "preparing"] as const);
 const immutableReadEntries = presentationContractRegistry.values().filter((entry) => entry.presentationKind === "immutable_result");
+export function currentReadCardEntry(contractId: string) {
+  const entry = immutableReadEntries.find(candidate => candidate.contractId === contractId);
+  if (!entry) throw new TypeError("Unknown immutable read card.");
+  return entry;
+}
 const readInputSchemas = immutableReadEntries.map((entry) => z.object({capabilityId: z.literal(entry.contractId), input: entry.inputSchema}).strict());
 const [firstRead, secondRead, ...otherReads] = readInputSchemas;
 if (firstRead === undefined || secondRead === undefined) throw new TypeError("Read-card registry requires its registered immutable inputs.");
@@ -102,11 +108,13 @@ export const describeCardSource = (kind: PresentationDecisionKind, value: unknow
       context: {account: review.account, method: review.method}};
   }
   const review = exchangeReviewSchema.parse(value);
+  if (review.state === "refresh_required") return null;
   return review.state === "ready_for_wallet_review"
     ? {operationId: review.observation.data.operationId, expiresAt: review.observation.data.actionExpiresAt, outcome: null,
-      context: {account: review.observation.data.intent.account}}
+      context: {account: review.observation.data.intent.account, requestedChainId: review.observation.data.intent.account.chainId,
+        requestedAction: "replacement" in review.observation.data ? "replace_fees" : "swap"}}
     : {operationId: review.operationId, expiresAt: null, outcome: {kind: "review", state: review.state, failureCode: review.failure.error.code},
-      context: {account: null}};
+      context: {account: null, ...exchangeRequestContext(review.request)}};
 };
 
 const decisionRecordShape = {
@@ -127,7 +135,7 @@ const decisionRecordSchema = z.discriminatedUnion("kind", [
     context: z.object({connectionId: walletConnectionIdSchema, chainId: evmChainIdSchema, originalConnectionRevision: walletLocalRevisionSchema}).strict()}).strict(),
   z.object({ ...decisionRecordShape, kind: z.literal("token_selection") }).strict(),
   z.object({ ...decisionRecordShape, kind: z.literal("signing"), context: z.object({ account: evmAccountIdentitySchema, method: signingMethodSchema }).strict() }).strict(),
-  z.object({ ...decisionRecordShape, kind: z.literal("transaction"), context: z.object({ account: evmAccountIdentitySchema.nullable() }).strict() }).strict(),
+  z.object({ ...decisionRecordShape, kind: z.literal("transaction"), context: z.object({account: evmAccountIdentitySchema.nullable(), requestedChainId: evmChainIdSchema, requestedAction: z.enum(["swap", "replace_fees"])}).strict() }).strict(),
 ]).superRefine((value, context) => {
   const durable = value.kind === "wallet" || value.kind === "token_selection" || value.kind === "wallet_selection";
   if ((value.inputState === "input_closed") !== (value.closeReason !== null) ||
@@ -137,6 +145,7 @@ const decisionRecordSchema = z.discriminatedUnion("kind", [
       (value.outcome?.kind === "delivery" && (value.outcome.result.action === "select_account"
         ? value.kind !== "wallet_selection" || value.outcome.result.cardId !== value.cardId
         : !durable || value.outcome.result.operationId !== value.operationId || value.outcome.result.action !== "decide")) ||
+      (value.kind === "transaction" && value.context.account !== null && value.context.account.chainId !== value.context.requestedChainId) ||
       (value.outcome?.kind === "signing" && value.kind !== "signing") ||
       (value.outcome?.kind === "wallet_selection" && (value.kind !== "wallet_selection" || value.outcome.value.connectionId !== value.context.connectionId ||
         value.outcome.value.chainId !== value.context.chainId || value.outcome.value.connectionRevision !== value.context.originalConnectionRevision)) ||
@@ -146,7 +155,7 @@ const decisionRecordSchema = z.discriminatedUnion("kind", [
 });
 export type DecisionCardRecord = z.infer<typeof decisionRecordSchema>;
 export const readCardRecordSchema = z.object({
-  cardId: operationIdSchema, kind: z.literal("read"), contractVersion: z.literal("1"),
+  cardId: operationIdSchema, kind: z.literal("read"), contractVersion: z.enum(["1","2"]),
   contractId: z.enum([...immutableReadEntries.map((entry) => entry.contractId), presentationContracts.walletReview.contractId]), inputDigest: digest, snapshotId: snapshotId.nullable(),
   preparationState: z.enum(["pending", "completed", "failed"]),
   outcome: z.union([
@@ -230,6 +239,11 @@ export const cardReadReferenceSchema = z.union([
   z.object({ kind: z.literal("card"), cardId: operationIdSchema, cardOpenRequestId: operationIdSchema.optional() }).strict(),
   z.object({ kind: z.literal("snapshot"), snapshotId }).strict(),
 ]);
+
+export const matchesReadCardSnapshot = (card: ReadCardRecord,
+  source: Pick<PresentationSnapshotDescriptor, "contractId" | "contractVersion" | "snapshotId">, inputDigest: string): boolean =>
+  card.snapshotId === source.snapshotId && card.contractId === source.contractId &&
+  card.contractVersion === source.contractVersion && card.inputDigest === inputDigest;
 
 export const assertCardPresentationSource = (record: DecisionCardRecord, descriptor: PresentationSnapshotDescriptor): void => {
   const entry = presentationContractRegistry.requireCardKind(record.kind);
@@ -361,11 +375,11 @@ export const cardPresentationSchema = z.object({
     context.addIssue({ code: "custom", message: "An admitted decision source is required for direct input." });
   }
   if (value.display.kind === "snapshot") {
-    const expected = value.state.reference.kind === "snapshot" ? value.state.reference.snapshotId
-      : record?.kind === "read" && record.outcome?.kind === "snapshot" ? record.snapshotId : undefined;
-    if (expected !== value.display.resource.descriptor.snapshotId ||
-        (record?.kind === "read" && (value.display.resource.descriptor.contractId !== record.contractId ||
-          value.display.resource.descriptor.inputSha256 !== record.inputDigest))) {
+    const descriptor = value.display.resource.descriptor;
+    const matches = value.state.reference.kind === "snapshot"
+      ? value.state.reference.snapshotId === descriptor.snapshotId
+      : record?.kind === "read" && record.outcome?.kind === "snapshot" && matchesReadCardSnapshot(record, descriptor, descriptor.inputSha256);
+    if (!matches) {
       context.addIssue({ code: "custom", message: "Completed data differs from its saved read." });
     }
   }

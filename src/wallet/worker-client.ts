@@ -8,7 +8,7 @@ import type { WalletOwnerBootstrapPort } from "../runtime/application-context.js
 import { exportWalletSourceKey, restoreWalletSessionSource } from "../runtime/source-identity.js";
 import { requireProcessTermination } from "../runtime/shutdown.js";
 import { clientError, type WalletConnectClientPort, type WalletConnectClientEvent, type WalletConnectClientActivation, type WalletConnectConnectionAttemptPort, type WalletConnectAttemptOutcome, type WalletConnectStableObservation, type WalletConnectSessionSnapshot, type WalletConnectClientErrorCode } from "./client-contract.js";
-import type { WalletRequestInput, WalletRequestAttempt, WalletRequestResponse } from "./request-contract.js";
+import type { WalletRequestInput, WalletParentAttempt, WalletTransactionAttempt, WalletRequestResponse, ReceivedTransactionHash } from "./request-contract.js";
 import { serializeWalletConnectConfiguration } from "./walletconnect-configuration.js";
 import { walletSdkAcquisitionMilliseconds, walletEffectSettlementMilliseconds, walletSdkPendingEventLimit } from "./session-limits.js";
 import { createWalletWorkerSender, decodeWalletWorkerMessage, workerCommandSchema, workerMessageSchema, type WalletWorkerCommand, type WalletWorkerMessage, type WalletWorkerSession, workerObservationSchema } from "./worker-contract.js";
@@ -31,6 +31,16 @@ const spawnWorker = (entry: URL): ChildProcess => fork(fileURLToPath(entry), [],
   env: { ...(process.env["PATH"] === undefined ? {} : { PATH: process.env["PATH"] }), NODE_ENV: "production" },
 });
 
+interface WorkerRequest {
+  id: number;
+  kind: WalletRequestInput["kind"];
+  firstHash?: Deferred<ReceivedTransactionHash | null>;
+  response: Deferred<WalletRequestResponse>;
+  settlement: Deferred<WalletRequestResponse>;
+  originalResponse: WalletRequestResponse["status"] | null;
+  originalSettlement: WalletRequestResponse["status"] | null;
+}
+
 export class WalletSdkWorkerClient implements WalletConnectClientPort {
   readonly #generation = randomBytes(32).toString("base64url");
   readonly #closed = deferred<void>();
@@ -50,7 +60,7 @@ export class WalletSdkWorkerClient implements WalletConnectClientPort {
   #epoch = 0;
   #observing: Promise<WalletConnectStableObservation> | undefined;
   #connection: { id: number; outcome: Deferred<WalletConnectAttemptOutcome> } | undefined;
-  #request: { id: number; kind: WalletRequestInput["kind"]; response: Deferred<WalletRequestResponse>; settlement: Deferred<WalletRequestResponse>; responded: boolean } | undefined;
+  #request: WorkerRequest | undefined;
   #closeWork: Promise<void> | undefined;
   readonly #acquisitionTimer: ReturnType<typeof setTimeout>;
   readonly #abort: () => void;
@@ -128,14 +138,33 @@ export class WalletSdkWorkerClient implements WalletConnectClientPort {
       if (message.kind === "response" || message.kind === "settlement" || (message.kind === "failure" && this.#request?.id === message.id)) {
         const request = this.#request;
         if (request?.id !== message.id) throw new TypeError();
+        if (message.kind === "failure" && request.kind === "transaction" && message.code !== "local_admission") {
+          // The worker could not establish an attempt or prove non-delivery.
+          // Keep correlation and the lane until an actual settlement or child close.
+          this.#fail();
+          return;
+        }
         const outcome: WalletRequestResponse = message.kind === "failure" ? (message.code === "local_admission" ? { status: "not_sent" } : { status: "delivery_unknown", reason: "sdk_error" }) : message.outcome;
         if (request.kind === "transaction" ? outcome.status === "signature_returned" || outcome.status === "unsupported_signature" : outcome.status === "hash_returned") throw new TypeError();
+        if (message.kind !== "settlement" && request.originalResponse !== null) throw new TypeError();
+        if (outcome.status === "hash_returned" && request.firstHash) {
+          let walletHashReceivedAt: ReceivedTransactionHash["walletHashReceivedAt"] = null;
+          try { walletHashReceivedAt = this.wallet.capabilityAuthority.clock.now(); }
+          catch { /* The admitted hash survives an unavailable receipt time. */ }
+          request.firstHash.resolve(Object.freeze({transactionHash: outcome.transactionHash, walletHashReceivedAt}));
+          delete request.firstHash;
+        }
+        if (message.kind === "response") request.originalResponse = outcome.status;
+        if (message.kind === "settlement") request.originalSettlement = outcome.status;
         if (message.kind !== "settlement") {
-          if (request.responded) throw new TypeError();
-          request.responded = true;
           request.response.resolve(outcome);
         }
-        if (message.kind !== "response") { request.response.resolve(outcome); request.settlement.resolve(outcome); this.#request = undefined; }
+        if (message.kind !== "response") {
+          request.firstHash?.resolve(null);
+          request.response.resolve(outcome);
+          request.settlement.resolve(outcome);
+          this.#request = undefined;
+        }
         return;
       }
       if (message.kind === "failure" && message.id === 1 && this.#state === "acquiring") { this.#fail(); return; }
@@ -176,7 +205,9 @@ export class WalletSdkWorkerClient implements WalletConnectClientPort {
     this.#pending.clear();
     this.#connection?.outcome.resolve({ status: "failed", failure: "sdk" });
     this.#connection = undefined;
-    this.#request?.response.resolve({ status: "delivery_unknown", reason: "sdk_error" });
+    if (this.#request && this.#request.originalResponse === null) {
+      this.#request.response.resolve({ status: "delivery_unknown", reason: "sdk_error" });
+    }
     // The slot is retained until actual close, even after lost IPC or a signal.
     try { this.#child?.kill("SIGKILL"); } catch { /* Retain ownership until close. */ }
   }
@@ -192,6 +223,7 @@ export class WalletSdkWorkerClient implements WalletConnectClientPort {
     const request = this.#request;
     if (request !== undefined) {
       const outcome = { status: "delivery_unknown" as const, reason: "shutdown" as const };
+      request.firstHash?.resolve(null);
       request.response.resolve(outcome); request.settlement.resolve(outcome); this.#request = undefined;
     }
     this.#connection?.outcome.resolve({ status: "failed", failure: "sdk" });
@@ -233,14 +265,21 @@ export class WalletSdkWorkerClient implements WalletConnectClientPort {
   async containPendingConnectionState(): Promise<void> { await this.#command({ kind: "contain_pending" }, "acknowledged"); }
   async disconnectSession(sourceId: string): Promise<void> { await this.#command({ kind: "disconnect", sourceId: fixedIdentifierSchema.parse(sourceId) }, "acknowledged"); }
   hasPendingRequest(): boolean { return this.#request !== undefined; }
-  async startRequest(input: WalletRequestInput): Promise<WalletRequestAttempt> {
+  startRequest(input: Extract<WalletRequestInput, {kind: "transaction"}>): Promise<WalletTransactionAttempt>;
+  startRequest(input: WalletRequestInput): Promise<WalletParentAttempt>;
+  async startRequest(input: WalletRequestInput): Promise<WalletParentAttempt> {
     if (this.#state !== "available" || this.#request !== undefined) throw clientError("local_admission");
     const admitted = walletRequestInputSchema.parse(captureCanonicalJson(input));
-    const request = { id: this.#nextId + 1, kind: admitted.kind, response: deferred<WalletRequestResponse>(), settlement: deferred<WalletRequestResponse>(), responded: false };
+    const firstHash = admitted.kind === "transaction" ? deferred<ReceivedTransactionHash | null>() : undefined;
+    const request: WorkerRequest = {id: this.#nextId + 1, kind: admitted.kind, ...(firstHash && {firstHash}),
+      response: deferred<WalletRequestResponse>(), settlement: deferred<WalletRequestResponse>(),
+      originalResponse: null, originalSettlement: null};
     this.#request = request;
     try { this.#send({ kind: "request", input: admitted }); }
     catch { this.#fail(); }
-    return Object.freeze({ response: request.response.promise, settlement: request.settlement.promise });
+    return Object.freeze({ response: request.response.promise, settlement: request.settlement.promise,
+      ...(firstHash && {firstHash: firstHash.promise}),
+      originalOutcomes: () => ({response: request.originalResponse, settlement: request.originalSettlement}) });
   }
   activate(listener: (event: WalletConnectClientEvent) => void): WalletConnectClientActivation {
     if (this.#activated) throw clientError("local_admission");

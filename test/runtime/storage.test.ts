@@ -1580,6 +1580,7 @@ describe("SQLite product state", () => {
     expect(tableOptions.map(({ name, wr, strict }) => ({ name, wr, strict })).sort((a, b) =>
       a.name.localeCompare(b.name))).toEqual([
       { name: "account", wr: 1, strict: 1 },
+      { name: "account_send_hold", wr: 1, strict: 1 },
       { name: "account_token_selection", wr: 1, strict: 1 },
       { name: "account_token_selection_state", wr: 1, strict: 1 },
       { name: "chain", wr: 1, strict: 1 },

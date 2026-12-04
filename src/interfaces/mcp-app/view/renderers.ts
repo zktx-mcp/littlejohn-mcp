@@ -1,4 +1,4 @@
-import { presentationCopy as copy, statusCopy, connectionCopy, connectionStatusCopy, walletOperationCopy, failureCopy, failureDetailsFields, visibilityText, networkText, requestedWalletNetworks, walletNamespaceAccountFields, robinhoodStatusText, permissionText, tokenTextIssue, freshnessText, coverageText, addressCodeCopy, savedSignatureText, type StatusCopy, type PresentationRole } from "../../presentation-copy.js";
+import { unavailableExchangeTitle, presentationCopy as copy, statusCopy, connectionCopy, connectionStatusCopy, walletOperationCopy, failureCopy, failureDetailsFields, visibilityText, networkText, requestedWalletNetworks, walletNamespaceAccountFields, robinhoodStatusText, permissionText, tokenTextIssue, freshnessText, coverageText, addressCodeCopy, savedSignatureText, type StatusCopy, type PresentationRole } from "../../presentation-copy.js";
 import { projectAccountAssetCollectionView, officialSnapshotStatusText } from "../../account-assets-presentation.js";
 import { selectionTargetFields, selectionAccountFields, tokenReviewPresentation } from "../../token-presentation.js";
 import type { ViewIssue } from "./tool-result.js";
@@ -10,7 +10,7 @@ import type { ApplicationFailure } from "../../../core/client.js";
 import { receiptApplicationContracts } from "../../../receipt-activity/application-contracts.js";
 import { exchangeReviewSections, transactionLookupSections, transactionRecordSections, transactionListSections, type TransactionPresentationSection } from "../../exchange-presentation.js";
 import { signingReviewFields, signingOutcomeText } from "../../signing-presentation.js";
-import { walletOutcomeText } from "../../exchange-presentation.js";
+import { walletOutcomePresentation } from "../../exchange-presentation.js";
 import { cardErrorRegistry, type CardRecord, type CardOperationProjection } from "../card-contract.js";
 import type { SigningOutcome } from "../../../review/signing-contracts.js";
 import {addressInspectCapability, type AddressInspectData} from "../../../chain/read-contracts.js";
@@ -946,6 +946,13 @@ export const renderPresentation = (
   return Object.freeze({ node: article, tradeHistoryChart });
 };
 
+export const renderWalletTransactionOutcome = (outcome: Parameters<typeof walletOutcomePresentation>[0]): HTMLElement => {
+  const {state, lines} = walletOutcomePresentation(outcome);
+  const node = renderStatus(state);
+  for (const line of lines) node.append(element("p", "field-value", line));
+  return node;
+};
+
 export const renderCardStateMessage = (record: CardRecord): HTMLElement => {
   if (record.kind === "preparing") return renderStatus(record.creationState === "creating" ? statusCopy.loading : statusCopy.owner_lost);
   if (record.kind === "read") {
@@ -963,15 +970,21 @@ export const renderCardStateMessage = (record: CardRecord): HTMLElement => {
     const state = outcome.status === "wallet_rejected" ? statusCopy.rejected : statusCopy[outcome.status];
     const node = renderStatus(state); node.append(element("p", "supporting-copy", savedSignatureText)); return node;
   }
-  if (outcome.kind === "transaction") return renderStatus(outcome.result.status === "wallet_rejected" ? statusCopy.rejected : statusCopy[outcome.result.status]);
+  if (outcome.kind === "transaction") return renderWalletTransactionOutcome(outcome.result);
+  if (record.kind === "transaction" && outcome.kind === "review" && outcome.failureCode === "exchange_chain_action_unsupported") {
+    return renderSavedFailure(outcome.failureCode, unavailableExchangeTitle(record.context));
+  }
   if (outcome.kind === "failure" || outcome.kind === "review") return renderSavedFailure(outcome.failureCode);
   if (outcome.kind === "delivery") return renderStatus(statusCopy.actionUnknown);
   if (outcome.kind === "operation") return renderStatus(statusCopy.ended);
   return renderWalletSelectedAccount(outcome.value);
 };
-const renderSavedFailure = (code: string): HTMLElement => {
+const renderSavedFailure = (code: string, title?: string): HTMLElement => {
   const error = cardErrorRegistry.get(code);
-  const node = renderStatus(failureCopy(error)); node.append(renderFailureDetails(error)); return node;
+  const status = failureCopy(error);
+  const node = renderStatus(title === undefined ? status : {...status, label: title});
+  node.append(renderFailureDetails(error));
+  return node;
 };
 
 export const presentCardState = (article: HTMLElement, record: CardRecord): void => {

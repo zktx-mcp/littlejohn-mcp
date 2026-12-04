@@ -1,5 +1,5 @@
 import { z } from "zod";
-import {canonicalJsonStringify, captureCanonicalJson, hash32Schema, jsonObject, fixedIdentifierSchema, utcTimestampSchema, utf8ByteLength} from "../core/client.js";
+import {canonicalJsonStringify, captureCanonicalJson, hash32Schema, jsonObject, fixedIdentifierSchema, utcTimestampSchema, utf8ByteLength, type Hash32, type UtcTimestamp} from "../core/client.js";
 import {dynamicFeeTransactionRequestSchema, type DynamicFeeTransactionRequest} from "../evm/transaction-request.js";
 import { reviewedRequestReferenceSchema, type ReviewedRequestReference } from "../review/request-reference.js";
 import { exchangeLimits } from "../review/limits.js";
@@ -54,12 +54,30 @@ export const walletRequestResponseSchema = z.union([
   jsonObject({ status: z.literal("unsupported_signature") }).strict(),
 ]);
 export type WalletRequestResponse = z.infer<typeof walletRequestResponseSchema>;
+export interface ReceivedTransactionHash {
+  readonly transactionHash: Hash32;
+  readonly walletHashReceivedAt: UtcTimestamp | null;
+}
 export interface WalletRequestAttempt {
   readonly response: Promise<WalletRequestResponse>;
   // The original SDK future, independent of public waiting and payload cleanup.
   readonly settlement: Promise<WalletRequestResponse>;
 }
-export interface WalletRequestPort {
+export interface WalletParentAttempt extends WalletRequestAttempt {
+  // A replaced public response and a child close are never original SDK observations.
+  originalOutcomes(): Readonly<{
+    response: WalletRequestResponse["status"] | null;
+    settlement: WalletRequestResponse["status"] | null;
+  }>;
+}
+export interface WalletTransactionAttempt extends WalletParentAttempt {
+  readonly firstHash: Promise<ReceivedTransactionHash | null>;
+}
+export interface WalletSigningRequestPort {
   hasPendingRequest(): boolean;
+  startRequest(input: Extract<WalletRequestInput, {kind: "signing"}>): Promise<WalletRequestAttempt>;
+}
+export interface WalletRequestPort extends WalletSigningRequestPort {
+  startRequest(input: Extract<WalletRequestInput, {kind: "transaction"}>): Promise<WalletTransactionAttempt>;
   startRequest(input: WalletRequestInput): Promise<WalletRequestAttempt>;
 }

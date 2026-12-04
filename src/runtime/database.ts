@@ -20,13 +20,15 @@ import { createPresentationCardStore } from "./presentation-card-store.js";
 import type { PresentationCardStore } from "../interfaces/mcp-app/card-contract.js";
 import { createPresentationSnapshot } from "./presentation-snapshot-server.js";
 import { randomBytes } from "node:crypto";
+import { createOperationId } from "./operation-id.js";
 import { link, lstat, opendir, unlink } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 
 import Database from "better-sqlite3";
 import { ledgerRevisionSchema, ledgerRevisionMaximum } from "../receipt-activity/admission.js";
+import { ReceiptActivityError } from "../receipt-activity/errors.js";
 import { receiptActivityLimits } from "../receipt-activity/limits.js";
-import { transactionLedgerRecordSchema, assertLedgerTransition, type TransactionLedgerRecord, type TransactionLedgerStore } from "../receipt-activity/contracts.js";
+import { recordReceiptInspection, type LedgerInspectionInput, type LedgerInspectionCommit, transactionLedgerRecordSchema, assertLedgerTransition, type TransactionLedgerRecord, type TransactionLedgerStore } from "../receipt-activity/contracts.js";
 
 import {canonicalJsonStringify, captureCanonicalJson, compareCodePointSequences, isStrictlyOrderedUnique, decodeCanonicalBase64Url, deepFreezeValue, operationIdByteLength, operationIdSchema, parseHash32, parseCapabilityDataAt, parseUtcTimestamp, sha256Bytes, tokenDisplayTextLimits, type CanonicalJson, type UnsignedDecimal, type UtcTimestamp} from "../core/index.js";
 import {erc20AssetIdentitySchema} from "../evm/amounts.js";
@@ -288,6 +290,7 @@ const inspectionDigestField = boundedSqlText("inspection_digest", "inspectionDig
 const selectionInspectionDigestField = boundedSqlText("inspection_digest", "inspectionDigest", 66, true);
 const selectionRevisionField = boundedSqlText("revision", "revision", Math.ceil(tokenCatalogContractLimits.selectionRevisionBytes * 4 / 3));
 const sourceRevisionField = boundedSqlText("revision", "revision", Math.ceil(officialAssetSnapshotRevisionByteLength * 4 / 3));
+const holdGenerationField = boundedSqlText("generation", "generation", Math.ceil(operationIdByteLength * 4 / 3));
 const operationIdField = boundedSqlText("operation_id", "operationId", Math.ceil(operationIdByteLength * 4 / 3));
 const reviewDigestField = boundedSqlText("review_digest", "reviewDigest", 66);
 const walletKindField = boundedSqlText("kind", "kind", maximumUtf8Bytes(walletOperationKinds));
@@ -1813,7 +1816,11 @@ export class ProductDatabase {
       list: (account, cursor, limit) => this.listLedgerRecords(account, cursor, limit),
       revision: (account) => this.readLedgerRevision(account),
       listReconciliation: (account, cursor, limit) => this.listLedgerRecords(account, cursor, limit, true),
-      write: (value, expectedRevision) => this.writeLedgerRecord(value, expectedRevision),
+      readSendHold: (account) => this.readSendHold(account),
+      acquireSendHold: (account, revision) => this.acquireSendHold(account, revision),
+      releaseSendHold: (account, generation) => this.releaseSendHold(account, generation),
+      commitInspection: (input, clock) => this.commitLedgerInspection(input, clock),
+      write: (value, revision, releaseGeneration) => this.writeLedgerRecord(value, revision, releaseGeneration),
     } satisfies TransactionLedgerStore);
   }
 
@@ -1855,23 +1862,23 @@ export class ProductDatabase {
   presentationSnapshotStore(): PresentationSnapshotStore { return this.#presentationSnapshotStore; }
   transactionLedgerStore(): TransactionLedgerStore { return this.#transactionLedgerStore; }
 
-  private readLedgerRecord(accountInput: EvmAccountIdentity, hashInput: Parameters<TransactionLedgerStore["read"]>[1], forWrite = false): TransactionLedgerRecord | null {
+  private findLedgerRecord(chainId: EvmChainId, hash: TransactionLedgerRecord["transactionHash"],
+    visibleTo?: EvmAccountIdentity["address"]): TransactionLedgerRecord | null {
+    const rows = visibleTo === undefined
+      ? this.#database.prepare(`${ledgerSelect} WHERE chain_id = ? AND transaction_hash = ? LIMIT 2`).all(chainId, hash)
+      : this.#database.prepare(`${ledgerSelect} WHERE chain_id = ? AND transaction_hash = ? AND account_address = ? LIMIT 2`)
+          .all(chainId, hash, visibleTo);
+    if (rows.length > 1) throw new Error("Transaction ledger key is duplicated.");
+    return rows.length ? decodeLedgerRow(rows[0] as SqliteRow) : null;
+  }
+
+  private readLedgerRecord(accountInput: EvmAccountIdentity, hashInput: TransactionLedgerRecord["transactionHash"]): TransactionLedgerRecord | null {
     try {
       const account = parseEvmAccountIdentity(accountInput);
       const hash = parseHash32(hashInput);
       return this.#readWithIdentity(() => {
         this.readLedgerRevision(account);
-        const address = forWrite ? null : account.address;
-        const rows = this.#database.prepare(`${ledgerSelect} WHERE chain_id = ? AND transaction_hash = ?
-          AND (? IS NULL OR account_address = ?) LIMIT 2`).all(account.chainId, hash, address, address) as SqliteRow[];
-        if (rows.length > 1) throw new Error("Transaction ledger key is duplicated.");
-        if (rows[0] === undefined) return null;
-        const record = decodeLedgerRow(rows[0]);
-        if (record.account.address !== account.address) {
-          if (forWrite) throw new RuntimeOperationError("state_conflict");
-          return null;
-        }
-        return record;
+        return this.findLedgerRecord(account.chainId, hash, account.address);
       });
     } catch (error) { throw storageError(error); }
   }
@@ -1913,29 +1920,100 @@ export class ProductDatabase {
     } catch (error) { throw storageError(error); }
   }
 
-  private writeLedgerRecord(input: TransactionLedgerRecord, expectedRevision?: string): string {
+  private readSendHold(input: EvmAccountIdentity): string | null {
+    try {
+      const account = evmAccountIdentitySchema.parse(input);
+      return this.#readWithIdentity(() => {
+        const row = this.#database.prepare(`SELECT ${holdGenerationField.projection()} FROM account_send_hold
+          WHERE chain_id = ? AND account_address = ?`).get(account.chainId, account.address) as SqliteRow | undefined;
+        return row === undefined ? null : operationIdSchema.parse(holdGenerationField.read(row));
+      });
+    } catch (error) { throw storageError(error); }
+  }
+
+  private acquireSendHold(input: EvmAccountIdentity, expectedRevision: string): string {
+    try {
+      const account = evmAccountIdentitySchema.parse(input);
+      const expected = ledgerRevisionSchema.parse(expectedRevision);
+      return this.#writeWithIdentity(() => {
+        if (this.readLedgerRevision(account) !== expected || this.readSendHold(account) !== null) {
+          throw new RuntimeOperationError("state_conflict");
+        }
+        const generation = createOperationId();
+        this.#database.prepare("INSERT INTO account_send_hold(chain_id, account_address, generation) VALUES (?, ?, ?)")
+          .run(account.chainId, account.address, generation);
+        return generation;
+      });
+    } catch (error) { throw storageError(error); }
+  }
+
+  private releaseSendHold(input: EvmAccountIdentity, generation: string): void {
+    try {
+      const account = evmAccountIdentitySchema.parse(input);
+      const owner = operationIdSchema.parse(generation);
+      this.#writeWithIdentity(() => {
+        const removed = this.#database.prepare("DELETE FROM account_send_hold WHERE chain_id = ? AND account_address = ? AND generation = ?")
+          .run(account.chainId, account.address, owner);
+        if (removed.changes !== 1) throw new RuntimeOperationError("state_conflict");
+      });
+    } catch (error) { throw storageError(error); }
+  }
+
+  private commitLedgerInspection(input: LedgerInspectionInput, clock: {now(): UtcTimestamp}): LedgerInspectionCommit {
+    try {
+      return this.#writeWithIdentity(() => {
+        const stored = this.findLedgerRecord(input.account.chainId, input.transactionHash);
+        const revision = this.readLedgerRevision(input.account);
+        if (stored && !sameEvmAccountIdentity(stored.account, input.account)) {
+          this.readLedgerRevision(stored.account);
+        }
+        const scanChanged = input.scanRevision !== undefined && input.scanRevision !== revision;
+        const status = input.inspection.data.status;
+        const matchedHold = (status === "pending" || status === "included") && input.recovery &&
+          this.readSendHold(input.account) === input.recovery.generation ? input.recovery : null;
+
+        const {record, foreignSender} = recordReceiptInspection(stored, input, matchedHold, clock);
+        const nextRevision = record && !foreignSender ? this.persistLedgerChange(stored, record, revision) : revision;
+        if (matchedHold) this.releaseSendHold(input.account, matchedHold.generation);
+        return {record, revision:nextRevision, scanChanged, released:matchedHold !== null, foreignSender};
+      });
+    } catch (error) {
+      if (error instanceof ReceiptActivityError) throw error;
+      throw storageError(error);
+    }
+  }
+
+  private writeLedgerRecord(input: TransactionLedgerRecord, expectedRevision?: string, releaseGeneration?: string): string {
     try {
       const captured = transactionLedgerRecordSchema.parse(captureCanonicalJson(input));
       const expected = expectedRevision === undefined ? undefined : ledgerRevisionSchema.parse(expectedRevision);
       return this.#writeWithIdentity(() => {
         const revision = this.readLedgerRevision(captured.account);
         if (expected !== undefined && expected !== revision) throw new RuntimeOperationError("state_conflict");
-        const old = this.readLedgerRecord(captured.account, captured.transactionHash, true);
-        assertLedgerTransition(old, captured);
-        const text = canonicalJsonStringify(captureCanonicalJson(captured));
-        if (old !== null && canonicalJsonStringify(captureCanonicalJson(old)) === text) return revision;
-        const current = BigInt(revision);
-        if (current >= ledgerRevisionMaximum) throw new RuntimeOperationError("runtime_state_unavailable");
-        const next = current + 1n;
-        this.#database.prepare(`INSERT INTO transaction_ledger_revision(chain_id, account_address, revision)
-          VALUES (?, ?, ?) ON CONFLICT(chain_id, account_address) DO UPDATE SET revision = excluded.revision`)
-          .run(captured.account.chainId, captured.account.address, next);
-        this.#database.prepare(`INSERT INTO transaction_ledger (chain_id, transaction_hash, account_address, record_json)
-          VALUES (?, ?, ?, ?) ON CONFLICT (chain_id, transaction_hash) DO UPDATE SET record_json = excluded.record_json`)
-          .run(captured.account.chainId, captured.transactionHash, captured.account.address, text);
-        return next.toString();
+        const old = this.findLedgerRecord(captured.account.chainId, captured.transactionHash);
+        if (old && !sameEvmAccountIdentity(old.account, captured.account)) throw new RuntimeOperationError("state_conflict");
+        const nextRevision = this.persistLedgerChange(old, captured, revision);
+        if (releaseGeneration !== undefined) this.releaseSendHold(captured.account, releaseGeneration);
+        return nextRevision;
       });
     } catch (error) { throw storageError(error); }
+  }
+
+  // Both writers call this inside the transaction that admitted the key and its owner.
+  private persistLedgerChange(previous: TransactionLedgerRecord | null, next: TransactionLedgerRecord, revision: string): string {
+    assertLedgerTransition(previous, next);
+    const text = canonicalJsonStringify(captureCanonicalJson(next));
+    if (previous && canonicalJsonStringify(captureCanonicalJson(previous)) === text) return revision;
+    const current = BigInt(revision);
+    if (current >= ledgerRevisionMaximum) throw new RuntimeOperationError("runtime_state_unavailable");
+    const nextRevision = current + 1n;
+    this.#database.prepare(`INSERT INTO transaction_ledger_revision(chain_id, account_address, revision)
+      VALUES (?, ?, ?) ON CONFLICT(chain_id, account_address) DO UPDATE SET revision = excluded.revision`)
+      .run(next.account.chainId, next.account.address, nextRevision);
+    this.#database.prepare(`INSERT INTO transaction_ledger (chain_id, transaction_hash, account_address, record_json)
+      VALUES (?, ?, ?, ?) ON CONFLICT (chain_id, transaction_hash) DO UPDATE SET record_json = excluded.record_json`)
+      .run(next.account.chainId, next.transactionHash, next.account.address, text);
+    return nextRevision.toString();
   }
 
   close(): void {

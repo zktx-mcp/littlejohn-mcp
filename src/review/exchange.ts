@@ -5,7 +5,7 @@ import {canonicalJsonStringify, canonicalSha256, captureCanonicalJson, deepFreez
 import {evmAccountIdentitySchema, evmAddressSchema, type EvmAccountIdentity} from "../evm/identities.js";
 import {evmAddressInputSchema} from "../evm/address-input.js";
 import {humanTokenAmountSchema, maximumTokenDecimals, canonicalUnsignedDecimalMaximumPattern, parseHumanTokenAmount, uint256DecimalSchema} from "../evm/amounts.js";
-import { productChainId, productUsdgAsset } from "../registry/client.js";
+import { ethereumMainnetId, productChainId, productUsdgAsset } from "../registry/client.js";
 
 import { requestReviewLimits } from "./request-limits.js";
 import { uniswapV4ProtocolId } from "../protocols/uniswap-v4/client.js";
@@ -29,6 +29,7 @@ const inputConditions = jsonObject({
 const outputConditions = inputConditions.extend({ basis: z.literal("received") }).strict();
 
 export const exchangeRequestSchema = jsonObject({
+  chainId: z.literal(productChainId).optional(),
   account: addressTargetSchema,
   stockTokenAddress: evmAddressInputSchema,
   direction: z.enum(["buy", "sell"]),
@@ -45,13 +46,25 @@ export const exchangeRequestSchema = jsonObject({
 export type ExchangeRequest = z.infer<typeof exchangeRequestSchema>;
 
 export const feeReplacementRequestSchema = jsonObject({
+  chainId: z.enum([productChainId, ethereumMainnetId]).optional(),
   kind: z.literal("replace_fees"), account: addressTargetSchema,
   transactionHash: hash32Schema, fees: feeCapsSchema,
 }).strict();
 export type FeeReplacementRequest = z.infer<typeof feeReplacementRequestSchema>;
 
-export const exchangeCommandSchema = z.union([exchangeRequestSchema, feeReplacementRequestSchema]);
+const ethereumExchangeRequestSchema = exchangeRequestSchema.omit({stockTokenAddress: true}).extend({
+  chainId: z.literal(ethereumMainnetId),
+});
+export const exchangeCommandSchema = z.union([exchangeRequestSchema, ethereumExchangeRequestSchema, feeReplacementRequestSchema]);
 export type ExchangeCommand = z.infer<typeof exchangeCommandSchema>;
+
+export const exchangeRequestContext = (command: ExchangeCommand) => ({
+  requestedChainId: command.chainId ?? productChainId,
+  requestedAction: "kind" in command ? command.kind : "swap" as const,
+});
+export const isExecutableExchangeCommand = (command: ExchangeCommand): boolean =>
+  exchangeRequestContext(command).requestedChainId === productChainId;
+
 
 export const parseExchangeRequest = (input: unknown): ExchangeRequest => {
   const value = captureCanonicalJson(input);

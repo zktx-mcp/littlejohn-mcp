@@ -89,6 +89,7 @@ const clientCoreConsumers = new Set([
   "receipt-activity/application-contracts.ts",
   "receipt-activity/contracts.ts",
   "receipt-activity/data.ts",
+  "receipt-activity/native-swap.ts",
   "registry/native-asset.ts",
   "review/action-contracts.ts",
   "review/application-contracts.ts",

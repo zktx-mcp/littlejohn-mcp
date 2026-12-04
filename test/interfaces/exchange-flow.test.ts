@@ -1,3 +1,5 @@
+import {transactionAttempt} from "../wallet/transaction-attempt-fixture.js";
+import Database from "better-sqlite3";
 import {PresentationWorkBudget} from "../../src/interfaces/presentation-work.js";
 import { EventEmitter } from "node:events";
 import { PassThrough, Writable } from "node:stream";
@@ -9,6 +11,11 @@ import { mountCard, createCardOpenRequestId } from "../../src/interfaces/mcp-app
 import { admitPresentationToolResult, readPresentationResource } from "../../src/interfaces/mcp-app/view/lifecycle.js";
 import { signingReviewSchema, type SigningReview } from "../../src/review/signing-contracts.js";
 import { signingSignatureMetadataKey } from "../../src/interfaces/signing-result.js";
+import { ExchangeError } from "../../src/review/errors.js";
+import { exchangeCommandSchema } from "../../src/review/exchange.js";
+import { ethereumEthUsdcPool } from "../../src/protocols/uniswap-v4/client.js";
+import { walletConnectionDataSchema } from "../../src/wallet/connection-contract.js";
+import { activeWalletFixturePort } from "../wallet/account-fixture.js";
 import { exchangeReviewSchema } from "../../src/review/contracts.js";
 import { cardReferenceSchema, presentationCardMetadataKey, cardPresentationDeliverySchema, admitCardActionDelivery, cardActionResponseLimitBytes, cardCreationResultSchema, cardDecisionStartContract, cardPresentationSchema } from "../../src/interfaces/mcp-app/card-contract.js";
 import type { RuntimeOwnerResponsePacket, RuntimeOwnerSession } from "../../src/runtime/owner-session.js";
@@ -32,6 +39,7 @@ import { createSigningCodec } from "../../src/chain/evm-standard.js";
 import { liveReviewPresentationIdentity } from "../../src/interfaces/review-presentation-binding.js";
 import { dirname, resolve } from "node:path";
 import { describe, it, expect, vi } from "vitest";
+import {ChainOperationError} from "../../src/chain/errors.js";
 import { createReceiptFixture } from "../receipt-activity/fixture.js";
 import { createReviewApplication } from "../../src/review/application.js";
 import { FixedHttpOwner } from "../../src/runtime/http-owner.js";
@@ -53,9 +61,10 @@ import { createHash } from "node:crypto";
 import {createPresentationPublicationKeyOwner} from "../../src/runtime/presentation-publication-key.js";
 import {tokenCatalogApplicationContracts} from "../../src/token-catalog/contracts.js";
 
-const fixture = async (signing?: ReturnType<typeof createSigningFixture>, readExecution?: CardReadExecutionPort) => {
-  const base = await createReceiptFixture();
-  const send = vi.fn(async () => (() => { const response = Promise.resolve({ status: "hash_returned" as const, transactionHash: base.hash }); return { response, settlement: response }; })());
+const fixture = async (signing?: ReturnType<typeof createSigningFixture>, readExecution?: CardReadExecutionPort,
+  receiptKind: Parameters<typeof createReceiptFixture>[0] = "swap") => {
+  const base = await createReceiptFixture(receiptKind);
+  const send = vi.fn(async () => transactionAttempt(base.deps.clock, Promise.resolve({status:"hash_returned",transactionHash:base.hash})));
   const clock = signing?.clock ?? base.deps.clock;
   const application = createReviewApplication({ preparation: { ...base.deps, clock, activeWallet: signing?.activeWallet ?? base.deps.activeWallet, transactions: base.transactions },
     receiptInvocationPorts: base.invocationPorts, nativeUnitAuthority: base.nativeUnitAuthority, codec: base.codec, signingCodec: createSigningCodec(),
@@ -493,6 +502,67 @@ describe("card native controls", () => {
 });
 
 describe("exchange interface handoff", () => {
+  it("returns unsupported starts and replacements as HTTP 200 before reading any wallet or chain state", async () => {
+    const test = await fixture();
+    const session = await test.owner.openOwnerSession();
+    const mcp = await connectCardMcp(test);
+    const present = await test.deps.activeWallet.capture();
+    if (present.connection.status !== "connected") throw new Error("Connected fixture required.");
+    const eth = "eip155:1";
+    const dual = walletConnectionDataSchema.parse({...present.connection, namespaces:[...present.connection.namespaces,
+      {key:eth, accounts:[eth + ":" + test.reference.account.address], methods:["eth_sendTransaction"], events:["accountsChanged","chainChanged"]}]});
+    let connection = present.connection as typeof present.connection | typeof dual;
+    const readWallet = vi.fn(() => ({...present, connection}));
+    const wallet = activeWalletFixturePort(readWallet);
+    const resolveAccount = vi.spyOn(test.deps.activeWallet, "resolveAccount").mockImplementation(wallet.resolveAccount);
+    const readBlock = vi.spyOn(test.deps.reads, "resolveBlock");
+    const signal = new AbortController();
+    const base = test.input.request;
+    const commands = [
+      [exchangeCommandSchema.parse({account:base.account, direction:"buy", conditions:{basis:"sent",inputRelation:"equal",inputAmount:"1",outputRelation:"at_least",outputAmount:"1"},
+        chainId:eth, fees:base.fees, poolId:ethereumEthUsdcPool.poolId, deadline:"2026-09-08T00:05:00.000Z"}), "Swap review unavailable"],
+      [exchangeCommandSchema.parse({kind:"replace_fees", chainId:eth, account:base.account, transactionHash:test.hash, fees:base.fees}), "Fee replacement unavailable"],
+    ] as const;
+    const revision = test.activity.currentRevision(test.reference.account);
+    const code = "exchange_chain_action_unsupported";
+    const message = "This exchange action is unavailable on the requested network.";
+    try {
+      for (connection of [walletConnectionDataSchema.parse({status:"disconnected",reason:"no_session"}), present.connection, dual]) {
+        for (const [input] of commands) {
+          expect(await invokeNativeControl(session, exchangeBindings.start.path, captureCanonicalJson(input)))
+            .toMatchObject({state:"blocked",request:input,failure:{error:{code,category:"domain",retryable:false,message}}});
+        }
+      }
+      for (const [input, label] of commands) {
+        const title = "Ethereum Mainnet · " + label;
+        const printed: string[] = [];
+        const write = (line: string) => { printed.push(line); };
+        expect(await runExchangeCliCommand(test.owner, test.client, {kind:"start",input,json:false}, {
+          inputIsTTY:true, outputIsTTY:true, interruptSignal:signal.signal, writeOutput:write, writeError:write,
+          readLine:async () => {throw new Error("Blocked request prompted for confirmation.");},
+        })).toBe(2);
+        const tool = await mcp.client.callTool({name:"exchange_start_review", arguments:input});
+        for (const output of [printed.join(" "), JSON.stringify(tool.content)]) {
+          expect(output).toContain(title);
+          expect(output).toContain(code);
+          expect(output).toContain(message);
+        }
+      }
+      expect(resolveAccount).not.toHaveBeenCalled();
+      expect(readWallet).not.toHaveBeenCalled();
+      expect(readBlock).not.toHaveBeenCalled();
+      expect(test.send).not.toHaveBeenCalled();
+      expect(test.activity.currentRevision(test.reference.account)).toBe(revision);
+      expect(test.activity.sendHold(test.reference.account)).toBe("clear");
+      resolveAccount.mockRejectedValueOnce(new ExchangeError(code));
+      const outer = await session.send({method:"POST",path:exchangeBindings.start.path,body:captureCanonicalJson(base),
+        maximumResponseBytes:internalResponseLimitBytes,responseDeadlineMilliseconds:requestReviewLimits.reviewLifetimeMilliseconds});
+      if (outer.status !== "response_received") throw new Error("HTTP error response required.");
+      expect(outer.response.statusCode).toBe(409);
+      expect(JSON.parse(new TextDecoder().decode(outer.response.bytes))).toMatchObject({code});
+    } finally {signal.abort(); await session.close(); await mcp.close(); await test.closeAll();}
+  });
+
   it("reopens a real MCP signature card from SQLite after its temporary Review is consumed", async () => {
     const signing = createSigningFixture(); const test = await fixture(signing);
     const mcp = await connectCardMcp(test);
@@ -753,6 +823,72 @@ describe("exchange interface handoff", () => {
         body: captureCanonicalJson({ account: test.reference.account, transactionHash: test.hash }) });
       expect(response.body).toMatchObject({ inspection: { data: { execution: "success", requestComparison: "matched", effectComparison: "matched" } } });
     } finally { await mcp.close(); await test.closeAll(); }
+  });
+
+  it("returns the full wallet hash and its failed recording to the original TTY", async () => {
+    const test = await fixture();
+    const raw = new Database(test.path);
+    const output: string[] = [];
+    vi.spyOn(Date, "now").mockImplementation(() => Date.parse(test.deps.clock.now()));
+    try {
+      raw.exec("CREATE TRIGGER refuse_hash BEFORE INSERT ON transaction_ledger BEGIN SELECT RAISE(ABORT,'local ledger fault'); END");
+      const code = await runExchangeCliCommand(test.owner, test.client, {kind:"start",input:test.input.request,json:false}, {
+        inputIsTTY:true, outputIsTTY:true, interruptSignal:new AbortController().signal,
+        writeOutput:text=>output.push(text), writeError:text=>output.push(text), readLine:async()=>"y",
+      });
+      expect(code).not.toBe(0);
+      expect(output.join("\n")).toContain(test.hash);
+      expect(output.join("\n")).toContain("The transaction hash could not be saved to local activity.");
+      expect(output.join("\n")).toContain("Chain lookup was not started.");
+      expect(test.send).toHaveBeenCalledOnce();
+    } finally {raw.close(); await test.closeAll();}
+  });
+
+  it.each(["size", "block", "empty", "previous inclusion"] as const)("reports this inspect failure separately from stored activity (%s)", async mode => {
+    const test = await fixture(undefined,undefined,"erc20_approval");
+    const {account} = test.reference;
+    const input = {account,transactionHash:test.hash};
+    const args = ["activity","inspect",test.hash,"--address",account.address,"--chain",account.chainId];
+    const signal = new AbortController().signal;
+    const output:string[] = [],errors:string[] = [];
+    const terminal = {inputIsTTY:false,outputIsTTY:false,interruptSignal:signal,
+      writeOutput:(text:string)=>output.push(text),writeError:(text:string)=>errors.push(text),readLine:async()=>""};
+    try {
+      if (mode !== "empty") test.receive();
+      if (mode === "previous inclusion") expect(await test.application.activity.inspect(input,signal)).toMatchObject({status:"observed"});
+      const before = test.application.activity.get(input);
+      const read = vi.spyOn(test.transactions,"readTransaction");
+      if (mode === "size" || mode === "empty") {
+        const event = test.receipt.logs[0]!;
+        test.receipt.logs.splice(0,1,...Array.from({length:400},(_,i)=>({...event,logIndex:"0x"+i.toString(16)})));
+      } else if (mode === "block") {
+        const resolve = test.deps.reads.resolveBlock.bind(test.deps.reads);
+        vi.spyOn(test.deps.reads,"resolveBlock").mockImplementation(async (ctx,selector) => {
+          const value = await resolve(ctx,selector);
+          return selector.kind === "number" ? {anchor:{...value.anchor,blockHash:test.hash}} : value;
+        });
+      } else {
+        read.mockResolvedValueOnce({status:"not_found"}).mockRejectedValue(new ChainOperationError("chain_response_unavailable"));
+      }
+      const code = mode === "block" ? "source_inconsistent" : mode === "previous inclusion" ? "chain_response_unavailable" : "result_too_large";
+      const observation = mode === "previous inclusion" ? "not_found" : "included";
+      expect(await runExchangeCliCommand(test.owner,test.client,parseExchangeCliCommand(args),terminal)).toBe(4);
+      expect(errors.join("")).toContain(code);
+      expect(output.join("")).toContain("Observed: " + observation);
+      expect(output.join("").includes("Current stored record:")).toBe(mode !== "empty");
+      if (mode === "empty") expect(output.join("")).toContain("No ledger entry existed");
+      else if (mode === "previous inclusion") expect(output.join("")).toContain("Gas charged:");
+      else expect(output.join("")).toContain("A transaction hash was received.");
+      expect(read).toHaveBeenCalledTimes(mode === "previous inclusion" ? 2 : 1);
+      expect(test.application.activity.get(input)).toEqual(before);
+      output.length = 0; errors.length = 0;
+      if (mode === "previous inclusion") read.mockResolvedValueOnce({status:"not_found"});
+      expect(await runExchangeCliCommand(test.owner,test.client,parseExchangeCliCommand([...args,"--json"]),terminal)).toBe(4);
+      expect(output).toHaveLength(1);
+      expect(JSON.parse(output[0]!)).toMatchObject({...input,status:"unavailable",observation,recorded:mode !== "empty",failure:{error:{code}}});
+      expect(errors).toEqual([]);
+      expect(test.send).not.toHaveBeenCalled();
+    } finally {await test.closeAll();}
   });
 
   it("uses the independent TTY decision path, discards decline and never sends for a non-TTY call", async () => {

@@ -34,7 +34,7 @@ describe("Uniswap V4 pool selection", () => {
     const fixture = createExchangeFixture();
     try {
       const request = fixture.input.request;
-      if ("kind" in request) throw new Error("Ordinary exchange fixture required.");
+      if (!("stockTokenAddress" in request)) throw new Error("Robinhood exchange fixture required.");
       const binding = createUniswapV4PoolsApplication({ officialAssets: fixture.deps.officialAssets,
         officialAssetObservationAuthority: fixture.deps.officialAssetObservationAuthority,
         invocationAuthority: fixture.deps.invocationAuthority, invocationPorts: fixture.invocationPorts });
