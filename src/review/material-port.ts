@@ -9,6 +9,7 @@ declare const reservationType: unique symbol;
 export interface RequestReviewReservation { readonly [reservationType]: true }
 export interface PreparedRequestMaterial { readonly __preparedRequestMaterial: unique symbol }
 export interface ExchangeReviewMaterial {
+  readonly command: ExchangeCommand;
   readonly review: ReadyExchangeReview;
   readonly request: DynamicFeeTransactionRequest;
 }
@@ -18,7 +19,7 @@ export interface ConsumedExchangeRequest {
 }
 
 export type RequestReviewMaterial =
-  | Readonly<{ kind: "transaction"; review: ReadyExchangeReview; request: DynamicFeeTransactionRequest; command: ExchangeCommand }>
+  | (Readonly<{ kind: "transaction" }> & ExchangeReviewMaterial)
   | Readonly<{ kind: "signing"; review: SigningReview; command: SigningCommand }>;
 export type ConsumedRequest =
   | (Readonly<{ kind: "transaction" }> & ConsumedExchangeRequest)

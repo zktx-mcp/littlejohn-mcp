@@ -240,6 +240,9 @@ calls rather than unrelated scalar results.
 - `package-lock.json` fixes repository clean installs only. It is not packaged,
   does not define consumer dependency resolution, and does not participate in
   process compatibility.
+- The published package manifest pins the existing `tslib` dependency of the
+  reviewed Uniswap SDK closure for consumer installs. Product source has no
+  direct import authority for this package.
 - MCP App renderers consume admitted canonical results and never call chain
   RPC, quote providers, protocol SDKs, or protocol adapters directly.
 - MCP App and CLI never initialize WalletConnect or own WalletConnect
@@ -1955,6 +1958,21 @@ Registry and native protocol producers. Exchange, Signing and Receipt/Activity e
 canonical application ports. Interfaces register their reads and compatible-process
 controls; they do not construct those domain lifetimes. The original command and
 ready Review are serialized from the same memory slot for App presentation.
+Direct confirmation revalidates that slot's original command with the bound
+account permission. Review resolves the original block by height and selects the
+current block in the same chain invocation. Chain retains each response's
+normalized parent hash, when available, on its private block handle. Review
+checks the numbered response against the stored anchor before deciding whether
+to read the head. It checks the two responses for consistent block identities
+and parent-child times before using the head or invalidating the Review.
+Only the accepted head is handed to the deployment.
+Review admits the fresh action facts and compares the fixed decision facts
+before the next Wallet liveness read and evidence publication.
+Runtime pairs each configured chain’s Receipt owner with
+its registered exchange actions. Reconciliation and explicit inspection use
+that live owner. The prepared handoff retains its receipt reservation and
+owner through dispatch, late Wallet settlement and cleanup. Stored activity
+reads use the account-scoped ledger even when its chain has no configured reader.
 
 The local Wallet-request delivery path keeps only operation correlation and request
 input length/digest while awaiting its result; it has no durable recovery read or

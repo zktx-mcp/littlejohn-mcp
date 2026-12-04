@@ -3,20 +3,18 @@ import {canonicalAmountSchema, type CanonicalAmount} from "../evm/amounts.js";
 import {dynamicFeeRequestCommitment, type DynamicFeeTransactionRequest} from "../evm/transaction-request.js";
 import type {Hash32} from "../core/index.js";
 import type {ChainAnchor} from "../evm/primitives.js";
-import {type EvmAddress} from "../evm/identities.js";
+import {type EvmAddress, type EvmChainId} from "../evm/identities.js";
 import { createErc20CallEncoder, decodeAbiUint256Result } from "../chain/index.js";
 import { dynamicFeeRequestFromTransaction } from "../chain/transaction-reads.js";
 import type { NormalizedIncludedTransaction } from "../chain/normalization.js";
 import type { ChainInvocationContext } from "../chain/invocation-lifecycle.js";
 import type { ChainInvocationPort, PinnedEvmReadPort } from "../chain/index.js";
 import type { TransactionChainReadPort } from "../chain/transaction-reads.js";
-import { createUniswapV4Evm, type UniswapV4Evm } from "../protocols/uniswap-v4/evm.js";
+import type { UniswapV4Evm } from "../protocols/uniswap-v4/evm.js";
 import { normalizeReceiptActivityFailure } from "./operation-error.js";
 import { receiptActivityErrorRegistry, ReceiptActivityError } from "./errors.js";
-import { ethereumEthUsdcPool, uniswapV4ContractAddresses } from "../protocols/uniswap-v4/client.js";
 import { createUniswapV4EventDecoder } from "../protocols/uniswap-v4/events.js";
 import type { UniswapV4ExpectedEffect } from "../protocols/uniswap-v4/effects.js";
-import { ethereumMainnetId, productChainId } from "../registry/client.js";
 import { nativeAssetUnitFor } from "../registry/native-asset.js";
 import { receiptInspectionCapability, receiptInspectionEvidence, admitReceiptInspection, type ReceiptInspectionSuccess } from "./contracts.js";
 import { receiptInspectionDataSchema, receiptFinalityClaim, receiptQuantityClaim, receiptUnitsClaim, type RawReceiptFacts, type IncludedReceiptData, type ReceiptInspectionInput, type ReceiptUnitValue } from "./data.js";
@@ -26,18 +24,27 @@ import { evaluateReceiptEffects } from "./verification.js";
 import {nativeV4Currency} from "../protocols/uniswap-v4/identity.js";
 import {nativeTransferReportSchema, type NativeSwapReceipt} from "./native-swap.js";
 
-// Installed only with an admitted execution deployment and an authorized
-// transaction-specific movement source. There is no default implementation.
-export interface NativeSwapReceiptProfile {
+export interface ReceiptDeployment {
+  readonly chainId: EvmChainId;
   readonly router: EvmAddress;
+  readonly poolManager: EvmAddress;
   readonly permit2: EvmAddress;
+  readonly allowances: Pick<UniswapV4Evm, "erc20Allowance" | "permitAllowance" | "decodePermitAllowance">;
+  readonly nativePoolId?: Hash32;
+  decode(request: DynamicFeeTransactionRequest, sender: EvmAddress): {
+    conditions: UniswapV4ExpectedEffect;
+    terms?: NativeSwapReceipt["terms"];
+  };
+}
+
+export interface NativeTransferSource {
   readonly observationAuthority: ObservationAuthority;
-  decode(request: DynamicFeeTransactionRequest): {conditions: Extract<UniswapV4ExpectedEffect, {kind:"swap"}>; terms: NativeSwapReceipt["terms"]};
   readTransfers(context: ChainInvocationContext, block: ChainAnchor, hash: Hash32): Promise<NativeSwapReceipt["transfers"]>;
 }
 
 export interface ReceiptInspectionDependencies {
-  readonly nativeSwapProfile?: NativeSwapReceiptProfile;
+  readonly deployment?: ReceiptDeployment;
+  readonly nativeTransfers?: NativeTransferSource;
   readonly chain: {
     readonly clock: CanonicalClock;
     readonly invocationAuthority: CapabilityInvocationAuthority;
@@ -45,7 +52,6 @@ export interface ReceiptInspectionDependencies {
     readonly chainInvocations: ChainInvocationPort;
     readonly reads: PinnedEvmReadPort;
     readonly transactions: TransactionChainReadPort;
-    readonly evm?: UniswapV4Evm;
   };
   readonly nativeUnitAuthority: ObservationAuthority;
   readonly codec: EvmAbiCodec;
@@ -57,14 +63,16 @@ const factsFromReceipt = (dependencies: ReceiptInspectionDependencies, input: Re
   let actualRequestCommitment: RawReceiptFacts["actualRequestCommitment"] = null;
   let conditions: UniswapV4ExpectedEffect | null = null;
   let nativeSwap: NativeSwapReceipt | undefined;
-  const profile = transaction.chainScope === ethereumMainnetId ? dependencies.nativeSwapProfile : undefined;
+  const deployment = dependencies.deployment;
+  if (deployment && deployment.chainId !== transaction.chainScope) throw new ReceiptActivityError("source_inconsistent");
   try {
     const request = dynamicFeeRequestFromTransaction(transaction);
     actualRequestCommitment = dynamicFeeRequestCommitment(request);
-    if (transaction.chainScope === productChainId) conditions = dependencies.chain.evm?.decodeCall(request, transaction.from) ?? null;
-    else if (profile && request.to === profile.router) {
-      const decoded = profile.decode(request);
-      if (decoded.conditions.router === request.to && decoded.conditions.poolId === ethereumEthUsdcPool.poolId) {
+    if (deployment) {
+      const decoded = deployment.decode(request, transaction.from);
+      if (!decoded.terms) conditions = decoded.conditions;
+      else if (request.to === deployment.router && decoded.conditions.kind === "swap" &&
+          decoded.conditions.router === request.to && decoded.conditions.poolId === deployment.nativePoolId) {
         conditions = decoded.conditions;
         nativeSwap = {value: request.value, terms: decoded.terms, transfers: null};
       }
@@ -85,19 +93,19 @@ const factsFromReceipt = (dependencies: ReceiptInspectionDependencies, input: Re
       amount: { asset: { kind: "erc20" as const, chainId: transaction.chainScope, address: token }, raw: parseUnsignedDecimal((delta < 0n ? -delta : delta).toString()) } }));
   const decoder = createUniswapV4EventDecoder(dependencies.codec);
   const events: RawReceiptFacts["events"][number][] = [];
-  let eventCoverage: "complete" | "unavailable" = transaction.chainScope === productChainId || nativeSwap ? "complete" : "unavailable";
+  let eventCoverage: "complete" | "unavailable" = deployment && (!deployment.nativePoolId || conditions) ? "complete" : "unavailable";
   for (const log of receipt.logs) {
     const event = log.decodedEvent;
     if (event.kind === "erc20_approval" && event.owner === transaction.from) events.push({
       kind: "erc20_approval", owner: event.owner, spender: event.spender,
       amount: { asset: { kind: "erc20", chainId: transaction.chainScope, address: event.token }, raw: event.amountRaw },
     });
-    if (transaction.chainScope !== productChainId && !nativeSwap) continue;
+    if (!deployment || (deployment.nativePoolId && !conditions)) continue;
     try {
-      const swap = decoder.swap(log, nativeSwap ? ethereumEthUsdcPool.poolManager : uniswapV4ContractAddresses.poolManager);
+      const swap = decoder.swap(log, deployment.poolManager);
       if (swap !== null) events.push({kind: "swap", poolId: swap.poolId, sender: swap.sender,
         ...(nativeSwap && {poolDelta: {amount0: swap.amount0, amount1: swap.amount1}})});
-      const approval = decoder.approval(log, profile?.permit2);
+      const approval = decoder.approval(log, deployment.permit2);
       if (approval !== null && approval.owner === transaction.from) events.push({
         kind: "permit2_approval", owner: approval.owner, spender: approval.spender, expiration: approval.expiration,
         amount: { asset: { kind: "erc20", chainId: transaction.chainScope, address: approval.token }, raw: parseUnsignedDecimal(approval.amount) },
@@ -124,17 +132,17 @@ const readDetails = async (dependencies: ReceiptInspectionDependencies, value: N
   const conditions = initial.raw.conditions;
   const affected = conditions === null ? [] : conditions.kind === "swap"
     ? [conditions.tokenIn, conditions.tokenOut].filter(address => address !== nativeV4Currency) : [conditions.token];
-  const profile = initial.raw.nativeSwap ? dependencies.nativeSwapProfile : undefined;
+  const transfers = dependencies.nativeTransfers;
   let nativeSwap = initial.raw.nativeSwap;
-  if (profile && nativeSwap && initial.raw.execution === "success" && initial.raw.requestComparison === "matched") {
-    const observed = await profile.readTransfers(context, value.block, initial.raw.transactionHash);
+  if (transfers && nativeSwap && initial.raw.execution === "success" && initial.raw.requestComparison === "matched") {
+    const observed = await transfers.readTransfers(context, value.block, initial.raw.transactionHash);
     if (observed !== null) {
       const report = nativeTransferReportSchema.parse(captureCanonicalJson(observed));
       if (report.transactionHash !== initial.raw.transactionHash || report.block.chainId !== value.block.chainId ||
           report.block.blockHash !== value.block.blockHash || report.block.blockNumber !== value.block.blockNumber ||
           report.block.blockTimestamp !== value.block.blockTimestamp) throw new ReceiptActivityError("source_inconsistent");
       const bound = observations.bind(receiptInspectionEvidence.transfers.declaration);
-      observations.record(bound.slot, {source: profile.observationAuthority,
+      observations.record(bound.slot, {source: transfers.observationAuthority,
         claims: [{role: bound.roles.value, value: captureCanonicalJson(report), chainAnchor: value.block}]});
       nativeSwap = {...nativeSwap, transfers: report};
       retainTransfers({raw: {...initial.raw, nativeSwap}, units: initial.units});
@@ -155,12 +163,12 @@ const readDetails = async (dependencies: ReceiptInspectionDependencies, value: N
       if (result.status !== "observed") throw new TypeError("Receipt post-state is unavailable.");
       return result.value;
     };
-    const evm = chain.evm ?? (profile && createUniswapV4Evm(dependencies.codec));
-    if (!evm) throw new ReceiptActivityError("source_inconsistent");
+    const deployment = dependencies.deployment;
+    if (!deployment) throw new ReceiptActivityError("source_inconsistent");
     try {
       const balance = decodeAbiUint256Result(await call(token, encoder.balanceOf(value.transaction.from)));
-      const allowance = decodeAbiUint256Result(await call(token, evm.erc20Allowance(value.transaction.from, profile?.permit2)));
-      const permit = evm.decodePermitAllowance(await call(profile?.permit2 ?? uniswapV4ContractAddresses.permit2, evm.permitAllowance(value.transaction.from, token, profile?.router)));
+      const allowance = decodeAbiUint256Result(await call(token, deployment.allowances.erc20Allowance(value.transaction.from, deployment.permit2)));
+      const permit = deployment.allowances.decodePermitAllowance(await call(deployment.permit2, deployment.allowances.permitAllowance(value.transaction.from, token, deployment.router)));
       const amount = (raw: string) => ({ asset: { kind: "erc20" as const, chainId: value.block.chainId, address: token }, raw: parseUnsignedDecimal(raw) });
       postState.push({ status: "observed", token, balance: amount(balance), erc20Allowance: amount(allowance),
         permit2Allowance: amount(permit.amount), permit2Expiration: permit.expiration });

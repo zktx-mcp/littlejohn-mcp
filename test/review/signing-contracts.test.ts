@@ -1,3 +1,4 @@
+import {observeFixtureExchange} from "./fixture.js";
 import {exactDataText} from "../../src/interfaces/presentation-copy.js";
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
@@ -11,7 +12,6 @@ import { hashSigningPayload } from "../../src/review/signing-hash.js";
 import { admitSigningCompletion, createSigningCompletion, signingDirectDecisionSchema, signingResponseContext, signingReviewSchema } from "../../src/review/signing-contracts.js";
 import { createRequestReviewMaterialStore } from "../../src/runtime/request-review-material.js";
 import { createExchangeFixture } from "./fixture.js";
-import { observeExchange } from "../../src/review/preparation.js";
 import { createReadyExchangeReview } from "../../src/review/contracts.js";
 import { signingApplicationContracts } from "../../src/review/signing-application-contracts.js";
 
@@ -119,10 +119,10 @@ describe("signing meaning and private result contract", () => {
     const fixture = createExchangeFixture();
     const store = createRequestReviewMaterialStore(fixture.deps.clock);
     try {
-      const exchange = await observeExchange(fixture.deps, fixture.input, new AbortController().signal, fixture.permission);
+      const exchange = await observeFixtureExchange(fixture.deps, fixture.input, new AbortController().signal, fixture.permission);
       if (!exchange.ok) throw new Error("Complete exchange fixture required.");
       const first = store.reserve(fixture.input.operationId, fixture.input.createdAt, fixture.input.actionExpiresAt);
-      store.publish(first, { kind: "transaction", review: createReadyExchangeReview(exchange.review), request: exchange.privateRequest, command: fixture.input.request });
+      store.publish(first, { kind: "transaction", review: createReadyExchangeReview(exchange.review, exchange.expectedEffect), request: exchange.privateRequest, command: fixture.input.request });
       const payload = admitSigningPayload(productMail());
       const review = signingReviewSchema.parse({ contractVersion: "1", state: "ready_for_wallet_review", operationId: Buffer.alloc(32, 9).toString("base64url"),
         account, method: "eth_signTypedData_v4", messageHash: hashSigningPayload(codec, payload), createdAt: fixture.input.createdAt,

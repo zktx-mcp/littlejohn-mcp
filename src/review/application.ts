@@ -1,19 +1,17 @@
-import {productChainId} from "../registry/client.js";
+import {assertCapabilityInvocationAuthority} from "../core/index.js";
+import {evmChainIdSchema, type EvmChainId} from "../evm/identities.js";
 import {ReceiptActivityError} from "../receipt-activity/errors.js";
 import type {ReceiptInspectionDependencies} from "../receipt-activity/inspection.js";
-import type { ObservationAuthority } from "../core/index.js";
 import type {AdmitReviewDiscard} from "./material-port.js";
 import { createRequestReviewMaterialStore } from "../runtime/request-review-material.js";
 import type { ReviewPresentationSource } from "../runtime/presentation-snapshot.js";
 import type { TransactionLedgerStore } from "../receipt-activity/contracts.js";
-import { ReceiptActivity } from "../receipt-activity/application.js";
+import { ReceiptActivity, readActivityPage } from "../receipt-activity/application.js";
 import { receiptApplicationContracts, type ReceiptActivityPort } from "../receipt-activity/application-contracts.js";
-import type { EvmAbiCodec } from "../chain/index.js";
 import type { WalletRequestPort } from "../wallet/request-contract.js";
-import { ExchangeCoordinator } from "./coordinator.js";
+import { ExchangeCoordinator, type ExchangeExecutionScope } from "./coordinator.js";
 import { exchangeApplicationContracts, type ExchangeApplicationPort } from "./application-contracts.js";
-import type { ExchangePreparationDependencies } from "./preparation.js";
-import type { InvocationBoundaryPorts } from "../core/index.js";
+import type { ExchangeDeployment, ExchangeNetwork, ExchangeSessionPorts } from "./preparation.js";
 import type { SigningCodec } from "../chain/signing-port.js";
 import { SigningCoordinator } from "./signing-coordinator.js";
 import { signingApplicationContracts, type SigningApplicationPort } from "./signing-application-contracts.js";
@@ -27,28 +25,40 @@ export interface ReviewApplication {
   close(): Promise<void>;
 }
 
-export const createReviewApplication = (input: Readonly<{
-  preparation: ExchangePreparationDependencies;
-  receiptInvocationPorts: InvocationBoundaryPorts;
-  additionalReceiptChains?: ReadonlyMap<string, ReceiptInspectionDependencies>;
-  nativeUnitAuthority: ObservationAuthority;
-  codec: EvmAbiCodec;
+export interface ReviewNetwork extends Omit<ReceiptInspectionDependencies, "deployment"> {
+  readonly execution?: {
+    readonly deployment: ExchangeDeployment;
+    readonly createInvocationPorts: ExchangeNetwork["createInvocationPorts"];
+  };
+}
+
+export const createReviewApplication = (input: Readonly<ExchangeSessionPorts & {
+  networks: readonly ReviewNetwork[];
   signingCodec: SigningCodec;
   walletRequests: WalletRequestPort;
   ledger: TransactionLedgerStore;
 }>): ReviewApplication => {
-  const materials = createRequestReviewMaterialStore(input.preparation.clock);
-  const receipts = new ReceiptActivity({ chain: { ...input.preparation, invocationPorts: input.receiptInvocationPorts },
-    nativeUnitAuthority: input.nativeUnitAuthority, codec: input.codec }, input.ledger);
-  const receiptNetworks = new Map<string, ReceiptActivity>([[productChainId, receipts]]);
-  for (const [chainId, scope] of input.additionalReceiptChains ?? []) receiptNetworks.set(chainId, new ReceiptActivity(scope, input.ledger));
-  const activityFor = (chainId: string) => {
+  const materials = createRequestReviewMaterialStore(input.clock);
+  const receiptNetworks = new Map<EvmChainId, ReceiptActivity>();
+  const executions = new Map<EvmChainId, ExchangeExecutionScope>();
+  for (const {execution, ...network} of input.networks) {
+    const chainId = evmChainIdSchema.parse(assertCapabilityInvocationAuthority(network.chain.invocationAuthority).chainId);
+    if (receiptNetworks.has(chainId) || (execution && execution.deployment.chainId !== chainId)) {
+      throw new TypeError("Duplicate or mismatched exchange network.");
+    }
+    const receipts = new ReceiptActivity({...network, ...(execution && {deployment: execution.deployment})}, input.ledger);
+    receiptNetworks.set(chainId, receipts);
+    if (execution) executions.set(chainId, {...execution, chainId, invocationAuthority: network.chain.invocationAuthority,
+      chainInvocations: network.chain.chainInvocations, reads: network.chain.reads, receipts});
+  }
+  const activityFor = (chainId: EvmChainId) => {
     const activity = receiptNetworks.get(chainId);
     if (!activity) throw new ReceiptActivityError("invalid_input");
     return activity;
   };
-  const coordinator = new ExchangeCoordinator({ preparation: input.preparation, materials, wallet: input.walletRequests, receipts });
-  const signing = new SigningCoordinator({ clock: input.preparation.clock, activeWallet: input.preparation.activeWallet,
+  const coordinator = new ExchangeCoordinator({clock: input.clock, activeWallet: input.activeWallet, networks: executions,
+    materials, wallet: input.walletRequests});
+  const signing = new SigningCoordinator({ clock: input.clock, activeWallet: input.activeWallet,
     codec: input.signingCodec, materials, wallet: input.walletRequests });
   let closeWork: Promise<void> | undefined;
   return Object.freeze({
@@ -75,20 +85,23 @@ export const createReviewApplication = (input: Readonly<{
     activity: Object.freeze({
       get: (value) => {
         const request = receiptApplicationContracts.get.parseInput(value);
-        return receiptApplicationContracts.get.parsePublicSuccess(request, receipts.get(request.account, request.transactionHash));
+        if (closeWork) throw new ReceiptActivityError("runtime_state_unavailable");
+        return receiptApplicationContracts.get.parsePublicSuccess(request, input.ledger.read(request.account, request.transactionHash));
       },
       list: (value) => {
         const request = receiptApplicationContracts.list.parseInput(value);
-        const result = receipts.list(request.account, request.cursor?.after ?? null);
+        if (closeWork) throw new ReceiptActivityError("runtime_state_unavailable");
+        const result = readActivityPage(input.ledger, request.account, request.cursor?.after ?? null);
         return receiptApplicationContracts.list.parsePublicSuccess(request, { ...result,
           nextCursor: result.nextCursor === null ? null : { account: request.account, after: result.nextCursor } });
       },
       inspect: async (value, signal) => {
         const request = receiptApplicationContracts.inspect.parseInput(value);
-        const result = await activityFor(request.account.chainId).inspect(request.account, request.transactionHash, signal);
+        const receipts = activityFor(request.account.chainId);
+        const result = await receipts.inspect(request.account, request.transactionHash, signal);
         return receiptApplicationContracts.inspect.parsePublicSuccess(request, { ...request,
           status: result.status, observation: result.observation,
-          recorded: activityFor(request.account.chainId).get(request.account, request.transactionHash) !== null,
+          recorded: receipts.get(request.account, request.transactionHash) !== null,
           failure: result.status === "unavailable" ? result.failure : null,
         });
       },

@@ -1,3 +1,4 @@
+import {createFixtureCoordinator} from "../review/fixture.js";
 import Database from "better-sqlite3";
 import {ExchangeCoordinator} from "../../src/review/coordinator.js";
 import {createRequestReviewMaterialStore} from "../../src/runtime/request-review-material.js";
@@ -101,7 +102,7 @@ type ReceiptFixture = Awaited<ReturnType<typeof createReceiptFixture>>;
 const instant = (seconds: number) => parseUtcTimestamp("2026-09-08T00:00:" + String(seconds).padStart(2,"0") + ".000Z");
 
 function exchangeFor(base: ReceiptFixture, client: WalletRequestPort) {
-  return new ExchangeCoordinator({preparation:{...base.deps,transactions:base.transactions},
+  return createFixtureCoordinator({preparation:{...base.deps,transactions:base.transactions},
     materials:createRequestReviewMaterialStore(base.deps.clock),wallet:client,receipts:base.activity});
 }
 async function confirmedSwap(base: ReceiptFixture, exchange: ExchangeCoordinator) {

@@ -324,7 +324,9 @@ Review separately admits the selected PoolKey, source/code identities, current
 state, quote and simulation before creating a decision.
 
 `uniswap-v4/register.ts` binds the package descriptor, pool read and native
-operations. `parameters.ts` binds the exact domain action contracts in
+operations. Its Robinhood execution registration supplies the swap and fee
+replacement readers, deployment addresses, and the same call decoder for
+pending transactions and included receipts. `parameters.ts` binds the exact domain action contracts in
 `review/action-contracts.ts` to native amount modes, approvals and parameter
 sources. Native construction and canonical decoding use the installed viem codec;
 no V4 SDK or independent AMM arithmetic supplies a quote. Fee-only replacement

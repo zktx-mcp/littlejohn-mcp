@@ -110,10 +110,10 @@ export const normalizeRpcAddress = (input: unknown): EvmAddress => {
   return parseEvmAddress(input.toLowerCase());
 };
 
-export const normalizeRpcHash = (input: unknown): Hash32 => {
-  if (typeof input !== "string" || !hashPattern.test(input)) return invalid();
-  return parseHash32(input.toLowerCase());
-};
+const optionalRpcHash = (input: unknown): Hash32 | null =>
+  typeof input === "string" && hashPattern.test(input) ? parseHash32(input.toLowerCase()) : null;
+
+export const normalizeRpcHash = (input: unknown): Hash32 => optionalRpcHash(input) ?? invalid();
 
 export const normalizeRpcBytes = (input: unknown): HexBytes => normalizeBytes(input);
 
@@ -122,18 +122,22 @@ export const blockSelectorToRpcTag = (input: unknown): "latest" | `0x${string}` 
   return selector.kind === "latest" ? "latest" : unsignedDecimalToRpcQuantity(selector.blockNumber);
 };
 
-export const normalizeRpcBlockAnchor = (input: unknown, chainId: EvmChainId): ChainAnchor => {
+export const normalizeRpcBlockHeader = (input: unknown, chainId: EvmChainId) => {
   const fields = captureObject(input);
   const seconds = parseRpcQuantity(required(fields, "timestamp"));
   if (seconds > maximumTimestampSeconds) return invalid();
   const blockTimestamp = parseUtcTimestamp(new Date(Number(seconds * 1_000n)).toISOString());
-  return chainAnchorSchema.parse(freezeNormalized({
+  const anchor = chainAnchorSchema.parse(freezeNormalized({
     chainId,
     blockNumber: rpcQuantityToUnsignedDecimal(required(fields, "number")),
     blockHash: normalizeRpcHash(required(fields, "hash")),
     blockTimestamp,
   })) as ChainAnchor;
+  return { anchor, parentHash: optionalRpcHash(fields.get("parentHash")) };
 };
+
+export const normalizeRpcBlockAnchor = (input: unknown, chainId: EvmChainId): ChainAnchor =>
+  normalizeRpcBlockHeader(input, chainId).anchor;
 
 export type NormalizedRuntimeCode =
   | { readonly status: "empty" }

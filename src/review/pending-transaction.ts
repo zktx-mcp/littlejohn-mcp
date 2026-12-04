@@ -3,12 +3,14 @@ import {type EvmAccountIdentity} from "../evm/identities.js";
 import {type Hash32} from "../core/index.js";
 import { dynamicFeeRequestFromTransaction } from "../chain/transaction-reads.js";
 import type { ChainInvocationContext } from "../chain/invocation-lifecycle.js";
-import type { ExchangePreparationDependencies } from "./preparation.js";
+import type { CanonicalClock } from "../core/index.js";
+import type { TransactionChainReadPort } from "../chain/transaction-reads.js";
+import type { UniswapV4Evm } from "../protocols/uniswap-v4/evm.js";
 import { pendingReplacementSchema } from "./pending-contract.js";
 import { ExchangeError } from "./errors.js";
 
 export const readPendingReplacement = async (
-  dependencies: ExchangePreparationDependencies,
+  dependencies: Readonly<{clock: CanonicalClock; transactions: TransactionChainReadPort; evm: Pick<UniswapV4Evm, "decodeCall">}>,
   context: ChainInvocationContext,
   hash: Hash32,
   account: EvmAccountIdentity,

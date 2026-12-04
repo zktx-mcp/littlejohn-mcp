@@ -3,7 +3,7 @@ import {
   applicationFailureSchemaFor, canonicalJsonStringify, captureCanonicalJson,
   deepFreezeValue, jsonObject, operationIdSchema, utcTimestampSchema, utf8ByteLength,
 } from "../core/client.js";
-import { describeUniswapV4ExpectedEffect, uniswapV4ExpectedEffectSchema } from "../protocols/uniswap-v4/effects.js";
+import { describeUniswapV4ExpectedEffect, uniswapV4ExpectedEffectSchema, type UniswapV4ExpectedEffect } from "../protocols/uniswap-v4/effects.js";
 import { exchangeCommandSchema } from "./exchange.js";
 import { exchangeErrorRegistry, exchangeFailureCodes } from "./errors.js";
 import { requestReviewLimits } from "./request-limits.js";
@@ -40,10 +40,10 @@ export const exchangeReviewSchema = z.discriminatedUnion("state", [
 });
 export type ExchangeReview = z.infer<typeof exchangeReviewSchema>;
 
-export const createReadyExchangeReview = (observation: ExchangeObservationResult): ReadyExchangeReview => {
+export const createReadyExchangeReview = (observation: ExchangeObservationResult, expectedEffect: UniswapV4ExpectedEffect): ReadyExchangeReview => {
   const review = exchangeReviewSchema.parse({
     state: "ready_for_wallet_review", observation,
-    expectedEffect: "replacement" in observation.data ? observation.data.conditions : describeUniswapV4ExpectedEffect(observation.data.intent, observation.data.kind),
+    expectedEffect,
   });
   if (review.state !== "ready_for_wallet_review") throw new TypeError("Ready Review construction failed.");
   exchangeDirectDecisionSchema.parse({ review, initiatedBy: "mcp_app" });

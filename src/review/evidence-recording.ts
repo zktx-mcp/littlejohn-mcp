@@ -1,6 +1,5 @@
 import type { ObservationWriter, ObservationAuthority } from "../core/index.js";
 import type { WalletSessionSource } from "../runtime/source-identity.js";
-import type { ExchangePreparationDependencies } from "./preparation.js";
 import type { selectTransactionContractFacts } from "../intelligence/transaction-facts.js";
 import { transactionContractSourceClaim } from "../intelligence/transaction-contracts.js";
 import type { ExchangeObservation } from "./observation.js";
@@ -11,7 +10,8 @@ type TransactionObservation = ExchangeObservation | FeeReplacementObservation;
 export const recordExchangeEvidence = (
   data: TransactionObservation,
   observations: ObservationWriter,
-  dependencies: ExchangePreparationDependencies,
+  dependencies: Readonly<{reads: {observationAuthority: ObservationAuthority}; transactions: {observationAuthority: ObservationAuthority};
+    officialAssetObservationAuthority: ObservationAuthority}>,
   session: WalletSessionSource,
   contracts: readonly ({ role: ExchangeObservation["contracts"][number]["role"] } & ReturnType<typeof selectTransactionContractFacts>)[],
 ): void => {

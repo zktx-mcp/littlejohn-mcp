@@ -2,7 +2,7 @@ import {createReviewedRequestReference} from "./request-reference.js";
 import type {PreparedRequestMaterial} from "./material-port.js";
 import type {PreparedReviewDispatch} from "./prepared-dispatch.js";
 import type {WalletBoundAccountReference} from "../wallet/bound-account-contract.js";
-import {productChainId} from "../registry/client.js";
+import type { EvmChainId } from "../evm/identities.js";
 import type { ExchangeWalletOutcome } from "./response-contract.js";
 import {addUtcMilliseconds, canonicalSha256, canonicalJsonStringify, captureCanonicalJson, deepFreezeValue, operationIdSchema, parseUtcTimestamp} from "../core/index.js";
 import {evmAccountIdentitySchema, sameEvmAccountIdentity, type EvmAccountIdentity} from "../evm/identities.js";
@@ -19,10 +19,10 @@ import {
   type ExchangeDirectDecision, type ExchangeReview, type ReadyExchangeReview,
 } from "./contracts.js";
 import { createExchangeFailure, ExchangeError, exchangeFailureCode, exchangeErrorRegistry } from "./errors.js";
-import { exchangeCommandSchema, isExecutableExchangeCommand, type ExchangeCommand } from "./exchange.js";
+import { exchangeCommandSchema, exchangeRequestAction, exchangeRequestContext, replacementTarget, type ExchangeCommand } from "./exchange.js";
 import { requestReviewLimits } from "./request-limits.js";
 import type { RequestReviewMaterialStore } from "./material-port.js";
-import { observeExchange, revalidateExchange, type ExchangePreparationDependencies } from "./preparation.js";
+import { observeExchange, revalidateExchange, type ExchangeNetwork, type ExchangeSessionPorts } from "./preparation.js";
 import { resolveTransactionAccount } from "./session.js";
 import { observeExchangeResponse, type ExchangeResponse } from "./response.js";
 
@@ -34,6 +34,7 @@ interface DependencyObservation {
 
 }
 interface AdmittedHandoff {
+  readonly receipts: TransactionReceiptAdmissionPort;
   readonly ledgerRevision: string;
   readonly preparedMaterial: PreparedRequestMaterial;
   readonly reference: WalletTransactionInput["reference"];
@@ -43,11 +44,13 @@ interface AdmittedHandoff {
   readonly reservation: WalletReceiptReservation;
   readonly permission: import("../wallet/bound-account-contract.js").WalletBoundAccountReference;
 }
-export interface ExchangeCoordinatorDependencies {
-  readonly preparation: ExchangePreparationDependencies;
+export interface ExchangeExecutionScope extends ExchangeNetwork {
+  readonly receipts: TransactionReceiptAdmissionPort;
+}
+export interface ExchangeCoordinatorDependencies extends ExchangeSessionPorts {
+  readonly networks: ReadonlyMap<EvmChainId, ExchangeExecutionScope>;
   readonly materials: RequestReviewMaterialStore;
   readonly wallet: WalletRequestPort;
-  readonly receipts: TransactionReceiptAdmissionPort;
 }
 export type ExchangeConfirmationResult =
   | Readonly<{ kind: "review"; review: ExchangeReview }>
@@ -70,28 +73,30 @@ export class ExchangeCoordinator {
   start(input: ExchangeCommand, signal: AbortSignal): Promise<ExchangeReview> {
     return this.#run(signal, async (currentSignal) => {
       const request = deepFreezeValue(exchangeCommandSchema.parse(captureCanonicalJson(input)));
-      const { preparation, materials } = this.#dependencies;
+      const { clock, activeWallet, materials } = this.#dependencies;
       const operationId = createOperationId();
-      const createdAt = preparation.clock.now();
-      if (!isExecutableExchangeCommand(request)) return deepFreezeValue(exchangeReviewSchema.parse({
+      const createdAt = clock.now();
+      const {requestedChainId, requestedAction} = exchangeRequestContext(request);
+      const scope = this.#dependencies.networks.get(requestedChainId);
+      if (!scope?.deployment.actions[requestedAction]) return deepFreezeValue(exchangeReviewSchema.parse({
         state: "blocked", operationId, createdAt, request, failure: createExchangeFailure("exchange_chain_action_unsupported"),
       }));
-      const target = await this.#account(request, currentSignal);
+      const target = await this.#account(requestedChainId, request, currentSignal);
       const expiresAt = parseUtcTimestamp([...( "kind" in request ? [] : [request.deadline]), target.expiresAt, addUtcMilliseconds(createdAt, requestReviewLimits.reviewLifetimeMilliseconds)]
         .sort()[0]!);
       const reservation = materials.reserve(operationId, createdAt, expiresAt);
       let published = false;
       try {
-        const replacing = "kind" in request ? request.transactionHash : request.replaces;
-        const dependencies = await this.#reconcile(target.account, currentSignal, replacing !== undefined);
-        const result = await observeExchange(preparation, { request, operationId, createdAt, actionExpiresAt: expiresAt }, currentSignal, target.permission);
+        const replacing = replacementTarget(request) !== undefined;
+        const dependencies = await this.#reconcile(scope.receipts, target.account, currentSignal, replacing);
+        const result = await observeExchange(this.#dependencies, scope, { request, operationId, createdAt, actionExpiresAt: expiresAt }, currentSignal, target.permission);
         this.#assertOpen(currentSignal);
         if (!result.ok) return deepFreezeValue(exchangeReviewSchema.parse({ state: "blocked", operationId, createdAt, request, failure: result }));
-        this.#assertDependencies(dependencies, result.review.data.state.confirmedNonce, replacing !== undefined);
-        this.#assertRevision(dependencies);
-        preparation.activeWallet.assertBoundAccountCurrent(target.permission);
-        if (preparation.clock.now() >= expiresAt) throw new ExchangeError("review_expired");
-        const review = createReadyExchangeReview(result.review);
+        this.#assertDependencies(dependencies, result.review.data.state.confirmedNonce, replacing);
+        this.#assertRevision(scope.receipts, dependencies);
+        activeWallet.assertBoundAccountCurrent(target.permission);
+        if (clock.now() >= expiresAt) throw new ExchangeError("review_expired");
+        const review = createReadyExchangeReview(result.review, result.expectedEffect);
         materials.publish(reservation, { kind: "transaction", review, request: result.privateRequest, command: request });
         published = true;
         return review;
@@ -189,10 +194,10 @@ export class ExchangeCoordinator {
         const value = admitted;
         admitted = undefined;
         if ("review" in value) return value;
-        try { this.#assertOpen(signal); this.#dependencies.preparation.activeWallet.assertBoundAccountCurrent(value.permission); }
+        try { this.#assertOpen(signal); this.#dependencies.activeWallet.assertBoundAccountCurrent(value.permission); }
         catch {
           this.#dependencies.materials.discardPrepared(value.preparedMaterial);
-          this.#dependencies.receipts.releaseWalletTransaction(value.reservation);
+          value.receipts.releaseWalletTransaction(value.reservation);
           return {kind: "wallet_result", outcome: {status: "not_sent"}};
         }
         return this.#send(value, signal);
@@ -200,7 +205,7 @@ export class ExchangeCoordinator {
       discard: (): void => {
         if (admitted !== undefined && !("review" in admitted)) {
           this.#dependencies.materials.discardPrepared(admitted.preparedMaterial);
-          this.#dependencies.receipts.releaseWalletTransaction(admitted.reservation);
+          admitted.receipts.releaseWalletTransaction(admitted.reservation);
         }
         admitted = undefined;
         used = true;
@@ -212,8 +217,8 @@ export class ExchangeCoordinator {
     this.#assertOpen(signal);
     if (this.#deciding) throw new ExchangeError("state_conflict");
     this.#deciding = true;
-    const { preparation, materials, receipts } = this.#dependencies;
-    let receiptReservation: WalletReceiptReservation | undefined;
+    const { clock, activeWallet, materials } = this.#dependencies;
+    let reserved: {owner: TransactionReceiptAdmissionPort; token: WalletReceiptReservation} | undefined;
     let review: ReadyExchangeReview | undefined;
     let material: import("./material-port.js").RequestReviewMaterial | undefined;
     let confirmedRefusal = false;
@@ -224,29 +229,35 @@ export class ExchangeCoordinator {
       material = materials.read(data.operationId) ?? undefined;
       if (material?.kind !== "transaction" || canonicalJsonStringify(captureCanonicalJson(material.review)) !==
           canonicalJsonStringify(captureCanonicalJson(review))) throw new ExchangeError("review_unavailable");
-      const dependencies = await this.#reconcile(data.intent.account, signal, "replacement" in data || data.intent.replaces !== undefined);
-      const refusal = await revalidateExchange(preparation, material, signal);
+      const scope = this.#dependencies.networks.get(material.request.chainId);
+      if (!scope?.deployment.actions[exchangeRequestAction(material.command)] || data.intent.account.chainId !== scope.chainId) {
+        throw new ExchangeError("state_conflict");
+      }
+      const {receipts} = scope;
+      const replacing = replacementTarget(material.command) !== undefined;
+      const dependencies = await this.#reconcile(receipts, data.intent.account, signal, replacing);
+      const refusal = await revalidateExchange(this.#dependencies, scope, material, signal);
       this.#assertOpen(signal);
       if (refusal !== null) {
         confirmedRefusal = !["source", "transport", "runtime", "internal"].includes(refusal.error.category);
         throw new ExchangeError(refusal.error.code);
       }
       confirmedRefusal = true;
-      this.#assertDependencies(dependencies, data.state.confirmedNonce, "replacement" in data || data.intent.replaces !== undefined);
-      this.#assertRevision(dependencies);
-      preparation.activeWallet.assertBoundAccountCurrent(data.connection.permission);
+      this.#assertDependencies(dependencies, data.state.confirmedNonce, replacing);
+      this.#assertRevision(scope.receipts, dependencies);
+      activeWallet.assertBoundAccountCurrent(data.connection.permission);
       // The server creates and consumes this grant synchronously. Its bound
       // expiry also gates Wallet admission if the following promise is delayed.
       const grant = Object.freeze({
         operation: "transaction_handoff", account: data.intent.account,
         walletRequestCommitment: data.walletRequestCommitment,
         initiatedBy: decision.initiatedBy,
-        expiresAt: [data.actionExpiresAt, addUtcMilliseconds(preparation.clock.now(), requestReviewLimits.grantLifetimeMilliseconds)].sort()[0]!,
+        expiresAt: [data.actionExpiresAt, addUtcMilliseconds(clock.now(), requestReviewLimits.grantLifetimeMilliseconds)].sort()[0]!,
       });
       confirmedRefusal = false;
-      receiptReservation = receipts.reserveWalletTransaction();
+      reserved = {owner: receipts, token: receipts.reserveWalletTransaction()};
       this.#assertOpen(signal);
-      if (preparation.clock.now() >= grant.expiresAt) {
+      if (clock.now() >= grant.expiresAt) {
         throw new ExchangeError("review_expired");
       }
       if (this.#dependencies.wallet.hasPendingRequest()) throw new ExchangeError("state_conflict");
@@ -256,9 +267,9 @@ export class ExchangeCoordinator {
         materials.discardPrepared(preparedMaterial);
         throw new ExchangeError("state_conflict");
       }
-      const admitted = Object.freeze({preparedMaterial, reference, ledgerRevision: dependencies.revision, sessionSourceId: data.connection.source.sourceId, sendExpiresAt: grant.expiresAt,
-        localExpiresAt: data.actionExpiresAt, reservation: receiptReservation, permission: data.connection.permission});
-      receiptReservation = undefined;
+      const admitted = Object.freeze({preparedMaterial, reference, receipts, ledgerRevision: dependencies.revision, sessionSourceId: data.connection.source.sourceId, sendExpiresAt: grant.expiresAt,
+        localExpiresAt: data.actionExpiresAt, reservation: reserved.token, permission: data.connection.permission});
+      reserved = undefined;
       return admitted;
     } catch (error) {
       const code = exchangeFailureCode(error) ?? normalizePinnedEvmReadFailure(error, signal);
@@ -272,17 +283,18 @@ export class ExchangeCoordinator {
       })) });
     } finally {
       this.#deciding = false;
-      if (receiptReservation !== undefined) receipts.releaseWalletTransaction(receiptReservation);
+      if (reserved) reserved.owner.releaseWalletTransaction(reserved.token);
     }
   }
 
   #send(admitted: AdmittedHandoff, signal: AbortSignal): Promise<ExchangeConfirmationResult> {
-    const {receipts, wallet} = this.#dependencies;
+    const {wallet} = this.#dependencies;
+    const {receipts} = admitted;
     let request: WalletTransactionInput & {kind: "transaction"};
     try {
       this.#assertOpen(signal);
-      this.#dependencies.preparation.activeWallet.assertBoundAccountCurrent(admitted.permission);
-      if (this.#dependencies.receipts.currentRevision(admitted.reference.account) !== admitted.ledgerRevision) throw new ExchangeError("state_conflict");
+      this.#dependencies.activeWallet.assertBoundAccountCurrent(admitted.permission);
+      if (receipts.currentRevision(admitted.reference.account) !== admitted.ledgerRevision) throw new ExchangeError("state_conflict");
       const consumed = this.#dependencies.materials.takePrepared(admitted.preparedMaterial);
       if (consumed.kind !== "transaction" || consumed.reference.walletRequestCommitment !== admitted.reference.walletRequestCommitment ||
           !sameEvmAccountIdentity(consumed.reference.account, admitted.reference.account)) throw new ExchangeError("state_conflict");
@@ -291,44 +303,43 @@ export class ExchangeCoordinator {
       receipts.acquireWalletSend(admitted.reservation, admitted.reference.account, admitted.ledgerRevision);
     } catch {
       this.#dependencies.materials.discardPrepared(admitted.preparedMaterial);
-      this.#dependencies.receipts.releaseWalletTransaction(admitted.reservation);
+      admitted.receipts.releaseWalletTransaction(admitted.reservation);
       return Promise.resolve(Object.freeze({kind: "wallet_result" as const, outcome: {status: "not_sent" as const}}));
     }
     let attempt: Promise<WalletTransactionAttempt>;
     try { attempt = wallet.startRequest(request); }
     catch (error) { attempt = Promise.reject(error); }
-    return this.#observe(attempt, admitted.reference, admitted.reservation, admitted.localExpiresAt, signal);
+    return this.#observe(receipts, attempt, admitted.reference, admitted.reservation, admitted.localExpiresAt, signal);
   }
 
   #observe(
-    attempt: Promise<WalletTransactionAttempt>, reference: WalletTransactionInput["reference"],
+    receipts: TransactionReceiptAdmissionPort, attempt: Promise<WalletTransactionAttempt>, reference: WalletTransactionInput["reference"],
     reservation: WalletReceiptReservation, expiresAt: string, signal: AbortSignal,
   ): Promise<ExchangeConfirmationResult> {
     return attempt.then((value) => {
       const response = observeExchangeResponse(value, reference, reservation, expiresAt,
-        this.#dependencies.preparation.clock, this.#dependencies.receipts, signal);
+        this.#dependencies.clock, receipts, signal);
       this.#responses.add(response);
       void response.settled.finally(() => this.#responses.delete(response)).catch(() => { void this.close(); });
       if (this.#closed) response.close();
       return response.result.then((outcome) => Object.freeze({ kind: "wallet_result" as const, outcome }));
     }, () => {
       // The transport gave no proof that dispatch was refused locally.
-      this.#dependencies.receipts.releaseWalletTransaction(reservation);
+      receipts.releaseWalletTransaction(reservation);
       return Object.freeze({kind: "wallet_result" as const, outcome: {status: "delivery_unknown" as const}});
     });
   }
 
-  async #account(request: ExchangeCommand, signal: AbortSignal): Promise<Readonly<{ account: EvmAccountIdentity; expiresAt: string; permission: WalletBoundAccountReference }>> {
-    const chainId = request.chainId ?? productChainId;
-    const current = await resolveTransactionAccount(this.#dependencies.preparation, chainId, request.account, signal);
+  async #account(chainId: EvmChainId, request: ExchangeCommand, signal: AbortSignal): Promise<Readonly<{ account: EvmAccountIdentity; expiresAt: string; permission: WalletBoundAccountReference }>> {
+    const current = await resolveTransactionAccount(this.#dependencies, chainId, request.account, signal);
     this.#assertOpen(signal);
     const account = current.account;
     return { account, expiresAt: current.connection.expiresAt, permission: current.permission };
   }
 
-  async #reconcile(account: EvmAccountIdentity, signal: AbortSignal, replacing: boolean): Promise<DependencyObservation> {
+  async #reconcile(receipts: TransactionReceiptAdmissionPort, account: EvmAccountIdentity, signal: AbortSignal, replacing: boolean): Promise<DependencyObservation> {
     if (this.#dependencies.wallet.hasPendingRequest()) throw new ExchangeError("state_conflict");
-    if (this.#dependencies.receipts.sendHold(account) === "unresolved") throw new ExchangeError("exchange_send_on_hold");
+    if (receipts.sendHold(account) === "unresolved") throw new ExchangeError("exchange_send_on_hold");
     let began = false;
     let complete = false;
     let revision: string | undefined;
@@ -339,7 +350,7 @@ export class ExchangeCoordinator {
     let observedMaximum: bigint | null = null;
     let unavailable = false;
     try {
-      await this.#dependencies.receipts.reconcileAccount(account, signal, raw => {
+      await receipts.reconcileAccount(account, signal, raw => {
         this.#assertOpen(signal);
         const event = transactionDependencyEventSchema.parse(raw);
         if (complete) throw new ExchangeError("state_conflict");
@@ -379,14 +390,14 @@ export class ExchangeCoordinator {
     if (unknownNonce) throw new ExchangeError("exchange_transaction_unobserved");
     if (unavailable || (!replacing && any)) throw new ExchangeError("state_conflict");
     const result = {account, revision, any, observedMaximum};
-    this.#assertRevision(result);
+    this.#assertRevision(receipts, result);
     return result;
   }
 
-  #assertRevision(result: DependencyObservation): void {
-    const hold = this.#dependencies.receipts.sendHold(result.account);
+  #assertRevision(receipts: TransactionReceiptAdmissionPort, result: DependencyObservation): void {
+    const hold = receipts.sendHold(result.account);
     if (hold !== "clear") throw new ExchangeError(hold === "known_hash" ? "exchange_transaction_unobserved" : "exchange_send_on_hold");
-    if (this.#dependencies.receipts.currentRevision(result.account) !== result.revision) throw new ExchangeError("state_conflict");
+    if (receipts.currentRevision(result.account) !== result.revision) throw new ExchangeError("state_conflict");
   }
 
   #assertDependencies(result: DependencyObservation, nonce: string, replacing: boolean): void {

@@ -1,3 +1,4 @@
+import {createFixtureCoordinator, observeFixtureExchange} from "./fixture.js";
 import {transactionAttempt} from "../wallet/transaction-attempt-fixture.js";
 import {createBoundedRpcRequester, canonicalBlockReference} from "../../src/chain/rpc.js";
 import {parseExchangeCliCommand} from "../../src/interfaces/cli-exchange.js";
@@ -21,10 +22,8 @@ import {
   stockFactoryAdmissionManifest, stockFactoryVerificationSchema,
 } from "../../src/registry/index.js";
 import { officialAssetCandidateListDigest, officialAssetMemberSetDigest } from "../../src/registry/official-asset-contract.js";
-import { observeExchange, type ExchangePreparationDependencies } from "../../src/review/preparation.js";
 import { exchangeObservationInputSchema, exchangeObservationResultSchema } from "../../src/review/observation-contract.js";
 import { requestReviewLimits } from "../../src/review/request-limits.js";
-import { ExchangeCoordinator } from "../../src/review/coordinator.js";
 import type { WalletRequestPort, WalletTransactionResponse } from "../../src/wallet/request-contract.js";
 import type { ReceivedWalletTransaction, TransactionReceiptAdmissionPort, WalletReceiptReservation } from "../../src/receipt-activity/admission.js";
 import { createReadyExchangeReview, exchangeDirectDecisionSchema, exchangeReviewSchema } from "../../src/review/contracts.js";
@@ -83,7 +82,7 @@ const coordinatorFixture = (kind: "swap" | "erc20_approval" | "permit2_approval"
     finishWithoutHash: () => {},
     currentRevision: () => "0",
   };
-  const coordinator = new ExchangeCoordinator({ preparation: test.deps, materials, wallet, receipts });
+  const coordinator = createFixtureCoordinator({ preparation: test.deps, materials, wallet, receipts });
   return { ...test, coordinator, materials, wallet, receipts, recorded, reservations, trace,
     reply(value: WalletTransactionResponse) { if (respond === undefined) throw new Error("No Wallet request."); respond(value); settle!(value); },
     endDelivery(value: WalletTransactionResponse) { respond!(value); },
@@ -102,7 +101,7 @@ describe("shared direct exchange flow", () => {
     const test = coordinatorFixture();
     const resolve = vi.fn(test.deps.activeWallet.resolveAccount);
     const reserve = vi.fn(test.materials.reserve);
-    const coordinator = new ExchangeCoordinator({preparation:{...test.deps, activeWallet:{...test.deps.activeWallet, resolveAccount:resolve}},
+    const coordinator = createFixtureCoordinator({preparation:{...test.deps, activeWallet:{...test.deps.activeWallet, resolveAccount:resolve}},
       materials:{...test.materials, reserve}, wallet:test.wallet, receipts:test.receipts});
     const command = parseExchangeCliCommand(["exchange","start","--chain",ethereumMainnetId,"--active","--direction","buy","--pool",ethereumEthUsdcPool.poolId,
       "--basis","sent","--input","1","--input-relation","equal","--output","1","--output-relation","at_least",
@@ -129,7 +128,7 @@ describe("shared direct exchange flow", () => {
           {key:productChainId, accounts:[productChainId+":"+(revoked && change==="account" ? "0x"+"99".repeat(20) : initial.account.address)],
             methods:[revoked && change==="method" ? "personal_sign" : "eth_sendTransaction"],events:[...walletSessionRequirements.requiredEvents]},
         ]})}));
-      const coordinator = new ExchangeCoordinator({preparation:{...test.deps,activeWallet},materials:test.materials,wallet:test.wallet,receipts:test.receipts});
+      const coordinator = createFixtureCoordinator({preparation:{...test.deps,activeWallet},materials:test.materials,wallet:test.wallet,receipts:test.receipts});
       try {
         const review = await coordinator.start({...test.input.request,chainId:productChainId},signal);
         if (review.state !== "ready_for_wallet_review") throw new Error("Expected ready review.");
@@ -235,7 +234,7 @@ describe("shared direct exchange flow", () => {
       const reconcileAccount = vi.fn(async (...args: Parameters<TransactionReceiptAdmissionPort["reconcileAccount"]>) => {
         preferenceChanged = true; await test.receipts.reconcileAccount(...args);
       });
-      const coordinator = new ExchangeCoordinator({preparation: {...test.deps, activeWallet: {...test.deps.activeWallet, resolveAccount, validateBoundAccount}},
+      const coordinator = createFixtureCoordinator({preparation: {...test.deps, activeWallet: {...test.deps.activeWallet, resolveAccount, validateBoundAccount}},
         materials: test.materials, wallet: test.wallet, receipts: {...test.receipts, reconcileAccount}});
       try {
         const review = await coordinator.start({...test.input.request, account: {kind: "active_wallet"}}, new AbortController().signal);
@@ -252,7 +251,7 @@ describe("shared direct exchange flow", () => {
     it(`replaces only fees for an independently read pending ${kind} without inventing its earlier exchange intent`, async () => {
       const test = coordinatorFixture(kind);
       try {
-        const original = await observeExchange(test.deps, test.input, new AbortController().signal, test.permission);
+        const original = await observeFixtureExchange(test.deps, test.input, new AbortController().signal, test.permission);
         if (!original.ok) throw new Error("Original request fixture required.");
         const hash = parseHash32(`0x${"91".repeat(32)}`);
         const wire = serializeDynamicFeeRequest(original.privateRequest);
@@ -262,7 +261,7 @@ describe("shared direct exchange flow", () => {
           nonce: async () => ({ confirmed: "1", pending: "2" }),
           readTransaction: vi.fn(async () => ({ status: "pending" as const, transaction })),
         } };
-        const coordinator = new ExchangeCoordinator({ preparation: deps, wallet: test.wallet, receipts: test.receipts, materials: test.materials });
+        const coordinator = createFixtureCoordinator({ preparation: deps, wallet: test.wallet, receipts: test.receipts, materials: test.materials });
         try {
           const review = await coordinator.start({ kind: "replace_fees", account: test.input.request.account,
             transactionHash: hash, fees: { maxFeePerGas: parseUnsignedDecimal("11"), maxPriorityFeePerGas: parseUnsignedDecimal("2") } }, new AbortController().signal);
@@ -287,7 +286,7 @@ describe("shared direct exchange flow", () => {
   it("constructs a different supported call at the original nonce and refuses that nonce after inclusion", async () => {
     const test = coordinatorFixture();
     try {
-      const original = await observeExchange(test.deps, test.input, new AbortController().signal, test.permission);
+      const original = await observeFixtureExchange(test.deps, test.input, new AbortController().signal, test.permission);
       if (!original.ok || "kind" in test.input.request) throw new Error("Original exchange fixture required.");
       const hash = parseHash32(`0x${"92".repeat(32)}`);
       const wire = serializeDynamicFeeRequest(original.privateRequest);
@@ -297,7 +296,7 @@ describe("shared direct exchange flow", () => {
         nonce: async () => ({ confirmed: consumed ? "2" : "1", pending: "2" }),
         readTransaction: async () => ({ status: "pending" as const, transaction }),
       } };
-      const coordinator = new ExchangeCoordinator({ preparation: deps, wallet: test.wallet, receipts: test.receipts, materials: test.materials });
+      const coordinator = createFixtureCoordinator({ preparation: deps, wallet: test.wallet, receipts: test.receipts, materials: test.materials });
       try {
         const request = { ...test.input.request, replaces: hash,
           conditions: { ...test.input.request.conditions, outputAmount: "18" },
@@ -437,10 +436,10 @@ describe("exchange observation production", () => {
     const test = createExchangeFixture();
     const store = createRequestReviewMaterialStore(test.deps.clock);
     try {
-      const result = await observeExchange(test.deps, test.input, new AbortController().signal, test.permission);
+      const result = await observeFixtureExchange(test.deps, test.input, new AbortController().signal, test.permission);
       expect(result.ok).toBe(true);
       if (!result.ok) return;
-      const review = createReadyExchangeReview(result.review);
+      const review = createReadyExchangeReview(result.review, result.expectedEffect);
       const first = store.reserve(test.input.operationId, test.input.createdAt, test.input.actionExpiresAt);
       store.publish(first, { kind: "transaction", review, request: result.privateRequest, command: test.input.request });
       const presentation = store.readPresentation(test.input.operationId);
@@ -448,9 +447,9 @@ describe("exchange observation production", () => {
       if (presentation.status !== "available") throw new Error("Active Review presentation required.");
       expect(JSON.parse(new TextDecoder().decode(presentation.value.snapshot.resultBytes))).toEqual(review);
       expect(new TextDecoder().decode(presentation.value.snapshot.resultBytes)).not.toContain(result.privateRequest.data);
-      const separate = await observeExchange(test.deps, test.input, new AbortController().signal, test.permission);
+      const separate = await observeFixtureExchange(test.deps, test.input, new AbortController().signal, test.permission);
       if (!separate.ok) throw new Error("Independent observation fixture failed.");
-      expect(() => store.prepareConsumption(createReadyExchangeReview(separate.review), review.observation.data.actionExpiresAt)).toThrow();
+      expect(() => store.prepareConsumption(createReadyExchangeReview(separate.review, separate.expectedEffect), review.observation.data.actionExpiresAt)).toThrow();
       expect(store.read(test.input.operationId)).toMatchObject({ kind: "transaction", request: result.privateRequest });
       const original = store.read(test.input.operationId);
       const prepared = store.prepareConsumption(review, review.observation.data.actionExpiresAt);
@@ -486,22 +485,22 @@ describe("exchange observation production", () => {
   it("retains both source roles for proxied tokens within the complete Review envelope", async () => {
     const test = createExchangeFixture("swap");
     try {
-      const result = await observeExchange(test.deps, test.input, new AbortController().signal, test.permission);
+      const result = await observeFixtureExchange(test.deps, test.input, new AbortController().signal, test.permission);
       expect(result.ok, JSON.stringify(result)).toBe(true);
       if (!result.ok) return;
       expect(result.review.data.contracts[0]?.facts.sources).toHaveLength(2);
       expect(result.review.data.contracts[1]?.facts.sources).toHaveLength(2);
       expect(Buffer.byteLength(JSON.stringify(result.review))).toBeLessThanOrEqual(requestReviewLimits.reviewUtf8Bytes);
-      expect(exchangeDirectDecisionSchema.safeParse({ review: createReadyExchangeReview(result.review), initiatedBy: "cli" }).success).toBe(true);
+      expect(exchangeDirectDecisionSchema.safeParse({ review: createReadyExchangeReview(result.review, result.expectedEffect), initiatedBy: "cli" }).success).toBe(true);
     } finally { await test.close(); }
   });
   it("fits a transaction Review when the admitted session also approves unrelated methods and events", async () => {
     const test = createExchangeFixture("swap", true);
     try {
-      const result = await observeExchange(test.deps, test.input, new AbortController().signal, test.permission);
+      const result = await observeFixtureExchange(test.deps, test.input, new AbortController().signal, test.permission);
       expect(result.ok, JSON.stringify(result)).toBe(true);
       if (!result.ok) return;
-      expect(exchangeDirectDecisionSchema.safeParse({ review: createReadyExchangeReview(result.review), initiatedBy: "cli" }).success).toBe(true);
+      expect(exchangeDirectDecisionSchema.safeParse({ review: createReadyExchangeReview(result.review, result.expectedEffect), initiatedBy: "cli" }).success).toBe(true);
     } finally { await test.close(); }
   });
 
@@ -516,7 +515,7 @@ describe("exchange observation production", () => {
       }) };
     });
     try {
-      const result = await observeExchange(test.deps, test.input, new AbortController().signal, test.permission);
+      const result = await observeFixtureExchange(test.deps, test.input, new AbortController().signal, test.permission);
       expect(result).toMatchObject({ ok: false, error: { code: "exchange_contract_unavailable" } });
       expect(test.estimate).not.toHaveBeenCalled();
     } finally { await test.close(); }
@@ -525,17 +524,17 @@ describe("exchange observation production", () => {
   it("binds displayed effects to the admitted native transaction", async () => {
     const test = createExchangeFixture();
     try {
-      const result = await observeExchange(test.deps, test.input, new AbortController().signal, test.permission);
+      const result = await observeFixtureExchange(test.deps, test.input, new AbortController().signal, test.permission);
       expect(result.ok).toBe(true);
       if (!result.ok) return;
-      const review = createReadyExchangeReview(result.review);
+      const review = createReadyExchangeReview(result.review, result.expectedEffect);
       expect(exchangeReviewSchema.safeParse({ ...review, expectedEffect: { ...review.expectedEffect, recipient: `0x${"ab".repeat(20)}` } }).success).toBe(false);
     } finally { await test.close(); }
   });
   it.each(["swap", "erc20_approval", "permit2_approval"] as const)("produces complete %s evidence and a separate exact request", async (kind) => {
     const test = createExchangeFixture(kind);
     try {
-      const result = await observeExchange(test.deps, test.input, new AbortController().signal, test.permission);
+      const result = await observeFixtureExchange(test.deps, test.input, new AbortController().signal, test.permission);
       expect(result.ok, JSON.stringify(result)).toBe(true);
       if (!result.ok) return;
       expect(result.review.data.kind).toBe(kind);
@@ -555,7 +554,7 @@ describe("exchange observation production", () => {
   it("refuses nonce disagreement before estimating or simulating", async () => {
     const test = createExchangeFixture();
     try {
-      const result = await observeExchange({ ...test.deps, transactions: { ...test.deps.transactions, nonce: async () => ({ confirmed: "1", pending: "2" }) } }, test.input, new AbortController().signal, test.permission);
+      const result = await observeFixtureExchange({ ...test.deps, transactions: { ...test.deps.transactions, nonce: async () => ({ confirmed: "1", pending: "2" }) } }, test.input, new AbortController().signal, test.permission);
       expect(result).toMatchObject({ ok: false, error: { code: "exchange_conditions_unmet" } });
       expect(test.estimate).not.toHaveBeenCalled();
       expect(test.simulate).not.toHaveBeenCalled();
@@ -567,7 +566,7 @@ describe("exchange observation production", () => {
     try {
       if ("kind" in test.input.request) throw new Error("Exchange request fixture required.");
       const input = exchangeObservationInputSchema.parse({ ...test.input, request: { ...test.input.request, conditions: { ...test.input.request.conditions, outputAmount: "21" } } });
-      const result = await observeExchange(test.deps, input, new AbortController().signal, test.permission);
+      const result = await observeFixtureExchange(test.deps, input, new AbortController().signal, test.permission);
       expect(result).toMatchObject({ ok: false, error: { code: "exchange_conditions_unmet" } });
       expect(test.estimate).not.toHaveBeenCalled();
     } finally { await test.close(); }
@@ -577,7 +576,7 @@ describe("exchange observation production", () => {
     const test = createExchangeFixture("erc20_approval");
     try {
       test.simulate.mockResolvedValue({ status: "returned", data: word(0n) });
-      const result = await observeExchange(test.deps, test.input, new AbortController().signal, test.permission);
+      const result = await observeFixtureExchange(test.deps, test.input, new AbortController().signal, test.permission);
       expect(result).toMatchObject({ ok: false, error: { code: "exchange_conditions_unmet" } });
     } finally { await test.close(); }
   });
@@ -589,7 +588,7 @@ describe("exchange observation production", () => {
         if (change === "expiry") test.expire(); else test.replaceConnection();
         return { status: "returned", data: parseHexBytes("0x") };
       });
-      const result = await observeExchange(test.deps, test.input, new AbortController().signal, test.permission);
+      const result = await observeFixtureExchange(test.deps, test.input, new AbortController().signal, test.permission);
       expect(result).toMatchObject({ ok: false, error: { code: change === "expiry" ? "review_expired" : "wallet_session_unusable" } });
     } finally { await test.close(); }
   });

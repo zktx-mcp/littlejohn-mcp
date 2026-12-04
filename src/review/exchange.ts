@@ -58,14 +58,15 @@ const ethereumExchangeRequestSchema = exchangeRequestSchema.omit({stockTokenAddr
 export const exchangeCommandSchema = z.union([exchangeRequestSchema, ethereumExchangeRequestSchema, feeReplacementRequestSchema]);
 export type ExchangeCommand = z.infer<typeof exchangeCommandSchema>;
 
+export const exchangeRequestAction = (command: ExchangeCommand) => "kind" in command ? command.kind : "swap" as const;
+
+export const replacementTarget = (command: ExchangeCommand) =>
+  "kind" in command ? command.transactionHash : command.replaces;
+
 export const exchangeRequestContext = (command: ExchangeCommand) => ({
   requestedChainId: command.chainId ?? productChainId,
-  requestedAction: "kind" in command ? command.kind : "swap" as const,
+  requestedAction: exchangeRequestAction(command),
 });
-export const isExecutableExchangeCommand = (command: ExchangeCommand): boolean =>
-  exchangeRequestContext(command).requestedChainId === productChainId;
-
-
 export const parseExchangeRequest = (input: unknown): ExchangeRequest => {
   const value = captureCanonicalJson(input);
   if (utf8ByteLength(canonicalJsonStringify(value)) > requestReviewLimits.reviewUtf8Bytes) {

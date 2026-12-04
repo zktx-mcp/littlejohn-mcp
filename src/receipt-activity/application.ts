@@ -17,6 +17,15 @@ import { receiptActivityLimits } from "./limits.js";
 export type ReceiptQueryResult = Readonly<{record:TransactionLedgerRecord | null; observation:ReceiptInspectionSuccess["data"]["status"] | null}> &
   (Readonly<{status:"observed"}> | Readonly<{status:"unavailable"; failure:ApplicationFailure}>);
 
+export function readActivityPage(store: TransactionLedgerStore, accountInput: EvmAccountIdentity, cursorInput: Hash32 | null) {
+  const account = evmAccountIdentitySchema.parse(accountInput);
+  const cursor = cursorInput === null ? null : parseHash32(cursorInput);
+  const records = store.list(account, cursor, receiptActivityLimits.pageSize + 1);
+  const visible = records.slice(0, receiptActivityLimits.pageSize);
+  return Object.freeze({ account, records: visible,
+    nextCursor: records.length > receiptActivityLimits.pageSize ? visible.at(-1)!.transactionHash : null });
+}
+
 export class ReceiptActivity implements TransactionReceiptAdmissionPort {
   readonly #dependencies: ReceiptInspectionDependencies;
   readonly #store: TransactionLedgerStore;
@@ -145,12 +154,7 @@ export class ReceiptActivity implements TransactionReceiptAdmissionPort {
 
   list(accountInput: EvmAccountIdentity, cursorInput: Hash32 | null = null) {
     this.#assertOpen();
-    const account = evmAccountIdentitySchema.parse(accountInput);
-    const cursor = cursorInput === null ? null : parseHash32(cursorInput);
-    const records = this.#store.list(account, cursor, receiptActivityLimits.pageSize + 1);
-    const visible = records.slice(0, receiptActivityLimits.pageSize);
-    return Object.freeze({ account, records: visible,
-      nextCursor: records.length > receiptActivityLimits.pageSize ? visible.at(-1)!.transactionHash : null });
+    return readActivityPage(this.#store, accountInput, cursorInput);
   }
 
   inspect(accountInput: EvmAccountIdentity, hashInput: Hash32, signal: AbortSignal): Promise<ReceiptQueryResult> {

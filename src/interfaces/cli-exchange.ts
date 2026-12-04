@@ -58,7 +58,7 @@ export const parseExchangeCliCommand = (args: readonly string[]): ExchangeCliCom
     const native = take("--native"), chainId = take("--chain");
     if ((address === undefined) === (native === undefined)) return invalid();
     result = {kind: "pools", json, input: parseCapabilityInput(uniswapV4PoolsCapability, {
-      ...(chainId && {chainId}), ...(native ? {native: true} : {tokenAddress: parseEvmAddressInput(address)}),
+      ...(chainId === undefined ? {} : {chainId}), ...(native ? {native: true} : {tokenAddress: parseEvmAddressInput(address)}),
     })};
   } else if (domain === "exchange" && (command === "get-review" || command === "cancel-review")) {
     const input = exchangeApplicationContracts.get.parseInput({ operationId: positionals.shift() });

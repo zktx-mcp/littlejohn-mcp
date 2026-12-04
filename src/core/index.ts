@@ -172,6 +172,7 @@ export type {
 export {
   ObservationAuthorityRegistry,
   createCanonicalClock,
+  assertCapabilityInvocationAuthority,
   createCapabilityInvocationAuthority,
   createObservationAuthority,
   createObservationAuthorityIssuer,

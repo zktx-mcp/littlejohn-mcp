@@ -1,6 +1,6 @@
 import {walletBoundAccountReferenceSchema} from "../wallet/bound-account-contract.js";
 import { z } from "zod";
-import {closedTupleSchema, canonicalSha256, captureCanonicalJson, deepFreezeValue, hash32Schema, jsonObject, operationIdSchema, parseHash32, sourceReferenceSchema, unsignedDecimalSchema, utcTimestampSchema, type CanonicalJson} from "../core/client.js";
+import {closedTupleSchema, canonicalSha256, captureCanonicalJson, hash32Schema, jsonObject, operationIdSchema, parseHash32, sourceReferenceSchema, unsignedDecimalSchema, utcTimestampSchema, type CanonicalJson} from "../core/client.js";
 import {chainAnchorSchema} from "../evm/primitives.js";
 import {evmAccountIdentitySchema} from "../evm/identities.js";
 import { productChainId, officialAssetSnapshotEvidenceSchema, officialAssetSourceMemberSchema, stockFactoryVerificationSchema } from "../registry/client.js";
@@ -150,6 +150,3 @@ export const exchangeObservationSchema = observationWithoutCommitmentSchema.exte
   }
 });
 export type ExchangeObservation = z.infer<typeof exchangeObservationSchema>;
-
-export const admitExchangeObservation = (input: unknown): ExchangeObservation =>
-  deepFreezeValue(exchangeObservationSchema.parse(captureCanonicalJson(input)));

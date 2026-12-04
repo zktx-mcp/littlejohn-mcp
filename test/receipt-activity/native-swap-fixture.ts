@@ -11,7 +11,7 @@ import {ethereumMainnetId, ethereumUsdc, nativeAssetUnitFor} from "../../src/reg
 import {ethereumEthUsdcPool, uniswapV4ContractAddresses, uniswapV4SwapTopic} from "../../src/protocols/uniswap-v4/client.js";
 import {nativeV4Currency} from "../../src/protocols/uniswap-v4/identity.js";
 import {ReceiptActivity} from "../../src/receipt-activity/application.js";
-import type {NativeSwapReceiptProfile, ReceiptInspectionDependencies} from "../../src/receipt-activity/inspection.js";
+import type {NativeTransferSource, ReceiptDeployment, ReceiptInspectionDependencies} from "../../src/receipt-activity/inspection.js";
 import {createReceiptFixture, reserveFixtureSend} from "./fixture.js";
 
 export const router = parseEvmAddress("0x" + "aa".repeat(20));
@@ -73,8 +73,9 @@ export async function createNativeReceiptFixture(sample: NativeReceiptCase, opti
       const nativeUnit = createObservationAuthority({clock:deps.clock,sourceClass:"official_document",owner:"Native asset definition",
         reference:sourceReferenceSchema.parse({kind:"public",sourceId:"native-ether-definition",uri:nativeAssetUnitFor(ethereumMainnetId)!.chainSource})});
       const rpc = deps.transactions.observationAuthority;
-      const profile: NativeSwapReceiptProfile = {
-        router, permit2: uniswapV4ContractAddresses.permit2, observationAuthority: rpc,
+      const deployment: ReceiptDeployment = {
+        chainId: ethereumMainnetId, poolManager: manager, nativePoolId: parseHash32(ethereumEthUsdcPool.poolId), allowances: deps.evm,
+        router, permit2: uniswapV4ContractAddresses.permit2,
         decode(observed) {
           const [isInput, sentBasis, usdc, eth, who, direct, deadline] = codec.decodeParameters(abi, observed.data);
           const recipient = parseEvmAddress(String(who).toLowerCase());
@@ -85,6 +86,9 @@ export async function createNativeReceiptFixture(sample: NativeReceiptCase, opti
             output:{relation:sentBasis ? "at_least" : "equal", amount:parseUnsignedDecimal(String(isInput ? usdc : eth))}},
             terms:isInput ? {kind:"prepaid",refundRecipient:recipient} : {kind:"payout",route:direct ? "direct" : "via_router"}};
         },
+      };
+      const profile: NativeTransferSource = {
+        observationAuthority: rpc,
         async readTransfers(_context, block, transactionHash) {
           expect(block).toEqual(included.block);
           expect(transactionHash).toBe(hash);
@@ -105,7 +109,7 @@ export async function createNativeReceiptFixture(sample: NativeReceiptCase, opti
         blockTimestamp: parseUtcTimestamp(new Date(Date.parse(included.block.blockTimestamp) - 12_000).toISOString()),
       };
       const blocks = new Map([included.block, previousBlock].map(block => [block.blockNumber, block]));
-      const scope: ReceiptInspectionDependencies = {codec, nativeUnitAuthority:nativeUnit, nativeSwapProfile:profile, chain:{
+      const scope: ReceiptInspectionDependencies = {codec, nativeUnitAuthority:nativeUnit, nativeTransfers:profile, deployment, chain:{
         ...deps, invocationAuthority:createCapabilityInvocationAuthority(deps.clock,ethereumMainnetId),
         invocationPorts:{observations:new ObservationAuthorityRegistry(deps.clock,[rpc,nativeUnit])},
         reads:{...deps.reads,call: (context, block, call) =>

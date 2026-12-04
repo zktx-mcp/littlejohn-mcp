@@ -1738,8 +1738,8 @@ const externalIntegrationAuthorityRules: readonly ExternalIntegrationAuthorityRu
       symbol: "findOfficialAssetMember",
       importers: new Set([
         resolve(sourceRoot, "protocols/uniswap-v4/application.ts"),
-        resolve(sourceRoot, "review/fee-replacement.ts"),
-        resolve(sourceRoot, "review/preparation.ts"),
+        resolve(sourceRoot, "protocols/uniswap-v4/robinhood-fee-replacement.ts"),
+        resolve(sourceRoot, "protocols/uniswap-v4/robinhood-swap.ts"),
         resolve(sourceRoot, "account-assets/application.ts"),
         resolve(sourceRoot, "runtime/database.ts"),
         resolve(sourceRoot, "token-catalog/coordinator.ts"),
@@ -1751,8 +1751,8 @@ const externalIntegrationAuthorityRules: readonly ExternalIntegrationAuthorityRu
       symbol: "projectOfficialAssetSnapshotEvidence",
       importers: new Set([
         resolve(sourceRoot, "protocols/uniswap-v4/application.ts"),
-        resolve(sourceRoot, "review/fee-replacement.ts"),
-        resolve(sourceRoot, "review/preparation.ts"),
+        resolve(sourceRoot, "protocols/uniswap-v4/robinhood-fee-replacement.ts"),
+        resolve(sourceRoot, "protocols/uniswap-v4/robinhood-swap.ts"),
         resolve(sourceRoot, "account-assets/application.ts"),
         resolve(sourceRoot, "stock-token-trade-history/result-builder.ts"),
         resolve(sourceRoot, "market-prices/application.ts"),

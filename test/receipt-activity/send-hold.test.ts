@@ -1,9 +1,9 @@
+import {createFixtureCoordinator} from "../review/fixture.js";
 import {transactionAttempt} from "../wallet/transaction-attempt-fixture.js";
 import {spawnSync} from "node:child_process";
 import {fileURLToPath} from "node:url";
 import Database from "better-sqlite3";
 import {describe, expect, it, vi} from "vitest";
-import {ExchangeCoordinator} from "../../src/review/coordinator.js";
 import {createRequestReviewMaterialStore} from "../../src/runtime/request-review-material.js";
 import {parseHash32, parseUnsignedDecimal} from "../../src/core/index.js";
 import {ethereumMainnetId} from "../../src/registry/client.js";
@@ -24,7 +24,7 @@ const removeFault = (raw: Database.Database) => raw.exec("DROP TRIGGER refuse_ha
 function setup(test: Fixture, wallet: WalletRequestPort) {
   const store = createRequestReviewMaterialStore(test.deps.clock);
   const materials = {...store, publish: vi.fn(store.publish), prepareConsumption: vi.fn(store.prepareConsumption)};
-  const exchange = new ExchangeCoordinator({preparation: {...test.deps, transactions: test.transactions}, materials,
+  const exchange = createFixtureCoordinator({preparation: {...test.deps, transactions: test.transactions}, materials,
     receipts: test.activity, wallet});
   const start = () => exchange.start(test.input.request, signal);
   const ready = async () => {

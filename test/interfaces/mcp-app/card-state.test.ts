@@ -812,7 +812,7 @@ describe("activity snapshots from the installed ledger contract", () => {
     });
     const first = new ReceiptActivity({...f.scope,chain:{...f.scope.chain,transactions:{...f.scope.chain.transactions,
       finality:async()=>{f.fixture.setTime(finalized);return {status:"included",head:f.previousBlock};}}}},f.fixture.database.transactionLedgerStore());
-    const second = new ReceiptActivity({...f.scope,nativeSwapProfile:{...f.profile,readTransfers:async()=>null}},f.fixture.database.transactionLedgerStore());
+    const second = new ReceiptActivity({...f.scope,nativeTransfers:{...f.profile,readTransfers:async()=>null}},f.fixture.database.transactionLedgerStore());
     const execute = vi.fn(async ({capabilityId}:{capabilityId:string}) => captureCanonicalJson(
       capabilityId === "activity.get_transaction" ? f.activity.get(f.account,f.hash) : f.activity.list(f.account)));
     const app = new PresentationCardApplication({...test.dependencies,readExecution:{execute}});

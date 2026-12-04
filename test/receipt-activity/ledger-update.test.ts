@@ -1,3 +1,4 @@
+import {createFixtureReviewApplication} from "../review/fixture.js";
 import Database from "better-sqlite3";
 import {ChainOperationError} from "../../src/chain/errors.js";
 import {describe,expect,it,vi} from "vitest";
@@ -7,7 +8,6 @@ import {ReceiptActivity} from "../../src/receipt-activity/application.js";
 import {transactionRecordSections,transactionSectionsText} from "../../src/interfaces/exchange-presentation.js";
 import {createNativeReceiptFixture,type NativeReceiptCase} from "./native-swap-fixture.js";
 import {createReceiptFixture,reserveFixtureSend} from "./fixture.js";
-import {createReviewApplication} from "../../src/review/application.js";
 import {createSigningCodec} from "../../src/chain/evm-standard.js";
 
 const mismatch: NativeReceiptCase = {name:"refund shortfall",direction:"input",settlement:7,final:2,result:"mismatched"};
@@ -112,7 +112,7 @@ describe("independent receipt evidence in the current ledger", () => {
       const current = new ReceiptActivity({...scope,chain:{...scope.chain,transactions:{...scope.chain.transactions,
         finality:async () => ({status:"finalized",head:currentHead})}}},store);
       const checked: string[] = [];
-      const delayed = new ReceiptActivity({...scope,nativeSwapProfile:{...f.profile,readTransfers:async () => null},
+      const delayed = new ReceiptActivity({...scope,nativeTransfers:{...f.profile,readTransfers:async () => null},
         chain:{...scope.chain,reads:{...scope.chain.reads,resolveBlock:async (context, selector) => {
           if (selector.kind === "number") {
             checked.push(selector.blockNumber);
@@ -163,7 +163,7 @@ describe("independent receipt evidence in the current ledger", () => {
     const {account,hash,activity,scope,included,profile,fixture} = test;
     let unblock!:()=>void, entered!:()=>void;
     const pause = new Promise<void>(r=>{unblock=r}), waiting = new Promise<void>(r=>{entered=r});
-    const weak = new ReceiptActivity({...scope,nativeSwapProfile:{...profile,readTransfers:async()=>null}},fixture.database.transactionLedgerStore());
+    const weak = new ReceiptActivity({...scope,nativeTransfers:{...profile,readTransfers:async()=>null}},fixture.database.transactionLedgerStore());
     const lower = test.previousBlock;
     const strongScope = {...scope,chain:{...scope.chain,transactions:{...scope.chain.transactions,finality:async()=>({status:"included" as const,head:lower})}}};
     const strong = new ReceiptActivity(strongScope,fixture.database.transactionLedgerStore());
@@ -265,7 +265,7 @@ describe("independent receipt evidence in the current ledger", () => {
     const f = await createReceiptFixture();
     const {account} = f.reference;
     const raw = new Database(f.path);
-    const app = createReviewApplication({preparation:{...f.deps,transactions:f.transactions},receiptInvocationPorts:f.invocationPorts,
+    const app = createFixtureReviewApplication({preparation:{...f.deps,transactions:f.transactions},receiptInvocationPorts:f.invocationPorts,
       nativeUnitAuthority:f.nativeUnitAuthority,codec:f.codec,signingCodec:createSigningCodec(),walletRequests:{
         hasPendingRequest:()=>false,startRequest:async()=>{throw new Error("No wallet request expected");}},ledger:f.database.transactionLedgerStore()});
     try {

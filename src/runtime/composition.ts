@@ -1083,24 +1083,24 @@ export class LocalRuntime {
             throw new TypeError("Exchange requires the canonical active Wallet capture port.");
           }
           const codec = createEvmAbiCodec();
+          const activeWallet = wallet.activeWallet as unknown as ActiveWalletReadPort;
+          const primary = {clock, invocationAuthority, reads: chain.protocolReads, transactions: chain.transactions, chainInvocations: chain.invocations};
+          const deployment = uniswapV4PackageRegistration.createExchangeDeployment({
+            ...primary, officialAssets: registry.officialAssets, officialAssetReads: chain.officialAssetReads,
+            officialAssetObservationAuthority: stockTokenTradeHistorySources.officialAsset,
+            evm: uniswapV4PackageRegistration.createNativeOperations(codec),
+          });
           const application = createReviewApplication({
-            preparation: { clock, invocationAuthority,
-              createInvocationPorts: (session) => ({ observations: new ObservationAuthorityRegistry(clock, [...chainAuthorities, session.observationAuthority]) }),
-              activeWallet: wallet.activeWallet as unknown as ActiveWalletReadPort,
-              chainInvocations: chain.invocations, reads: chain.protocolReads, transactions: chain.transactions,
-              officialAssets: registry.officialAssets, officialAssetReads: chain.officialAssetReads,
-              officialAssetObservationAuthority: stockTokenTradeHistorySources.officialAsset,
-              evm: uniswapV4PackageRegistration.createNativeOperations(codec) },
-            additionalReceiptChains: new Map(additional.map(({bootstrap, nativeUnitAuthority}) => {
-              const chainId = bootstrap.configuration.chain.chainId;
-              const network = chain.additionalNetworks?.get(chainId);
+            clock, activeWallet, signingCodec: createSigningCodec(), walletRequests, ledger: database.transactionLedgerStore(),
+            networks: [{codec, nativeUnitAuthority, chain: {...primary, invocationPorts: chainPorts},
+              execution: {deployment, createInvocationPorts: session => ({
+                observations: new ObservationAuthorityRegistry(clock, [...chainAuthorities, session.observationAuthority]),
+              })}}, ...additional.map(({bootstrap, nativeUnitAuthority}) => {
+              const network = chain.additionalNetworks?.get(bootstrap.configuration.chain.chainId);
               if (!network) throw new TypeError("Configured receipt network is unavailable.");
-              return [chainId, {codec, nativeUnitAuthority, chain: {clock,
-                invocationAuthority: bootstrap.capabilityAuthority.invocationAuthority, invocationPorts: bootstrap.capabilityAuthority.invocationPorts,
-                chainInvocations: chain.invocations, reads: network.protocolReads, transactions: network.transactions}}] as const;
-            })),
-            receiptInvocationPorts: chainPorts, nativeUnitAuthority, codec, signingCodec: createSigningCodec(), walletRequests,
-            ledger: database.transactionLedgerStore(),
+              return {codec, nativeUnitAuthority, chain: {...bootstrap.capabilityAuthority,
+                chainInvocations: chain.invocations, reads: network.protocolReads, transactions: network.transactions}};
+            })],
           });
           return Object.freeze({ ...application, routes });
         };

@@ -1,3 +1,4 @@
+import {createFixtureReviewApplication} from "../../review/fixture.js";
 import {transactionAttempt} from "../../wallet/transaction-attempt-fixture.js";
 import Database from "better-sqlite3";
 import {stockTokenTradeHistoryAvailableFixture, stockTokenTradeHistoryGapFixture} from "../stock-token-trade-history-fixture.js";
@@ -14,7 +15,6 @@ import { createInterfaceFailure } from "../../../src/interfaces/http-client.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import {createOwnerInstanceId} from "../../../src/runtime/runtime-identity.js";
 import { createReceiptFixture } from "../../receipt-activity/fixture.js";
-import { createReviewApplication } from "../../../src/review/application.js";
 import { createSigningCodec } from "../../../src/chain/evm-standard.js";
 import { exchangeReviewSchema } from "../../../src/review/contracts.js";
 import { captureCanonicalJson } from "../../../src/core/index.js";
@@ -53,7 +53,7 @@ const fixture = async (options: { tools?: boolean; loseReply?: boolean; detailFa
   const walletResponse = new Promise<WalletRequestResponse>((resolve) => { reply = resolve; });
   const sentRequest = new Promise<void>((resolve) => { sent = resolve; });
   const send = vi.fn(async () => { sent(); return transactionAttempt(base.deps.clock, walletResponse); });
-  const application = createReviewApplication({ preparation: { ...base.deps, transactions: base.transactions },
+  const application = createFixtureReviewApplication({ preparation: { ...base.deps, transactions: base.transactions },
     receiptInvocationPorts: base.invocationPorts, nativeUnitAuthority: base.nativeUnitAuthority,
     codec: base.codec, signingCodec: createSigningCodec(), walletRequests: { hasPendingRequest: () => false, startRequest: send },
     ledger: base.database.transactionLedgerStore() });

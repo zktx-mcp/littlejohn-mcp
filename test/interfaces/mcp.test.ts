@@ -309,7 +309,7 @@ describe("MCP binding projection", { timeout: DEFAULT_REQUEST_TIMEOUT_MSEC }, ()
     try {
       fixture.receive();
       const record = fixture.activity.get(fixture.reference.account, fixture.hash);
-      const review = createReadyExchangeReview(fixture.original.review);
+      const review = createReadyExchangeReview(fixture.original.review, fixture.original.expectedEffect);
       expect(record).not.toBeNull();
       let present = false;
       const runtime = new FakeRuntime((request) => {

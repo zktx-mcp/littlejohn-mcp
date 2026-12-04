@@ -5,7 +5,7 @@ import {
   type ConfiguredChainProof,
 } from "./configured-chain.js";
 import { admitChainReadFailure, ChainOperationError } from "./errors.js";
-import { blockSelectorToRpcTag, normalizeRpcBlockAnchor } from "./normalization.js";
+import { blockSelectorToRpcTag, normalizeRpcBlockHeader } from "./normalization.js";
 import {
   assertActiveChainInvocationContext,
   type ChainInvocationContext,
@@ -24,6 +24,7 @@ export interface CanonicalBlock {
 interface CanonicalBlockState {
   readonly context: ChainInvocationContext;
   readonly anchor: ChainAnchor;
+  readonly parentHash: ChainAnchor["blockHash"] | null;
   readonly stateReference: RpcCanonicalBlockReference;
   readonly configuredChainProof: ConfiguredChainProof;
 }
@@ -53,9 +54,10 @@ export const resolveConfiguredCanonicalBlock = async (input: Readonly<{
     signal,
   );
   if (raw === null) throw new ChainOperationError("source_inconsistent");
-  let anchor: ChainAnchor;
-  try { anchor = normalizeRpcBlockAnchor(raw, input.chainId); }
+  let header: ReturnType<typeof normalizeRpcBlockHeader>;
+  try { header = normalizeRpcBlockHeader(raw, input.chainId); }
   catch { throw new ChainOperationError("source_inconsistent"); }
+  const { anchor, parentHash } = header;
   if (input.selector.kind === "number" && input.selector.blockNumber !== anchor.blockNumber) {
     throw new ChainOperationError("source_inconsistent");
   }
@@ -63,6 +65,7 @@ export const resolveConfiguredCanonicalBlock = async (input: Readonly<{
   canonicalBlockStates.set(block, Object.freeze({
     context: input.context,
     anchor,
+    parentHash,
     stateReference: canonicalBlockReference(anchor.blockHash),
     configuredChainProof,
   }));

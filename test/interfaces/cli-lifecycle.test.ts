@@ -24,6 +24,8 @@ import {
   type CliTerminalPort,
 } from "../../src/cli.js";
 import type { StdioMcpOwner } from "../../src/interfaces/index.js";
+import { createUniswapV4PoolsApplication } from "../../src/protocols/uniswap-v4/application.js";
+import { uniswapV4PoolsCapability } from "../../src/protocols/uniswap-v4/pools.js";
 import {
   jsonContentType,
   noStoreCacheControl,
@@ -48,6 +50,8 @@ import { createWalletFailure } from "../../src/wallet/operation-error.js";
 import { walletInterfaceErrorMappings } from "../../src/wallet/errors.js";
 import { walletAccountSelectionSchema } from "../../src/wallet/account-selection-contract.js";
 import { stockTokenTradeHistoryUnavailableFixture } from "./stock-token-trade-history-fixture.js";
+import { createCapabilityHarness, invokeBinding } from "../core/capability-harness.js";
+import { createExchangeFixture } from "../review/fixture.js";
 import {
   parseWalletManagementOperation,
   parseWalletReview,
@@ -306,6 +310,71 @@ describe("signing input acquisition and CLI cleanup", () => {
       await captured.close();
       await rm(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe("Uniswap V4 CLI pool listing", () => {
+  it.each([
+    { selector: ["--native"], format: [] },
+    { selector: ["--native"], format: ["--json"] },
+    { selector: ["0x1111111111111111111111111111111111111111"], format: [] },
+    { selector: ["0x1111111111111111111111111111111111111111"], format: ["--json"] },
+  ])("rejects an explicitly empty chain before backend creation with $selector $format", async ({ selector, format }) => {
+    const captured = capturedTerminal();
+    const runtime = new LifecycleRuntime({ events: captured.events });
+    const createRuntime = vi.fn(async () => runtime);
+
+    const result = await runCli(["uniswap-v4", "list-pools", ...selector, "--chain", "", ...format], {
+      ...dependencies(runtime, captured), createRuntime,
+    });
+
+    expect(result.exitCode).toBe(2);
+    expect(captured.errors.join("")).toContain("Error code: invalid_input");
+    expect(captured.output).toEqual([]);
+    expect(createRuntime).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { chainOption: [], chainId: "eip155:4663", json: false, native: true },
+    { chainOption: [], chainId: "eip155:4663", json: true, native: false },
+    { chainOption: ["--chain", "eip155:1"], chainId: "eip155:1", json: true, native: true },
+    { chainOption: ["--chain", "eip155:1"], chainId: "eip155:1", json: false, native: false },
+  ])("reads $chainId with chain option $chainOption, native=$native and json=$json", async ({ chainOption, chainId, json, native }) => {
+    const fixture = createExchangeFixture();
+    try {
+      const request = fixture.input.request;
+      if (!("stockTokenAddress" in request)) throw new Error("Expected a Stock Token fixture.");
+      const scope = chainId === "eip155:1"
+        ? createCapabilityHarness(undefined, chainId)
+        : { invocationAuthority: fixture.deps.invocationAuthority, ports: fixture.invocationPorts };
+      const binding = createUniswapV4PoolsApplication({
+        officialAssets: fixture.deps.officialAssets,
+        officialAssetObservationAuthority: fixture.deps.officialAssetObservationAuthority,
+        invocationAuthority: scope.invocationAuthority,
+        invocationPorts: scope.ports,
+      });
+      const captured = capturedTerminal();
+      const runtime = new LifecycleRuntime({ events: captured.events });
+      const open = runtime.openOwnerSession.bind(runtime);
+      const send = vi.fn(async (request: Parameters<RuntimeOwnerSession["send"]>[0]) =>
+        received(200, await invokeBinding(uniswapV4PoolsCapability, binding, request.body)));
+      vi.spyOn(runtime, "openOwnerSession").mockImplementation(async () => ({ ...await open(), send }));
+      const args = ["uniswap-v4", "list-pools", native ? "--native" : request.stockTokenAddress,
+        ...chainOption, ...(json ? ["--json"] : [])];
+
+      expect((await runCli(args, dependencies(runtime, captured))).exitCode).toBe(0);
+      expect(send).toHaveBeenCalledOnce();
+      expect(send.mock.calls[0]?.[0]).toMatchObject({
+        method: "POST", path: "/api/v1/internal/control/uniswap-v4/pool-queries",
+      });
+      expect(send.mock.calls[0]?.[0].body).toEqual({
+        ...(native ? { native: true } : { tokenAddress: request.stockTokenAddress }),
+        ...(chainOption.length === 0 ? {} : { chainId }),
+      });
+      if (json) expect(JSON.parse(captured.output.join(""))).toMatchObject({ ok: true, data: { chainId } });
+      else expect(captured.output.join("")).toContain(`Pool candidates on ${chainId}`);
+      expect(captured.errors).toEqual([]);
+    } finally { await fixture.close(); }
   });
 });
 

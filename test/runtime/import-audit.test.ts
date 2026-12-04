@@ -130,6 +130,12 @@ describe("module import audit", () => {
     expect(policy.runtimePackageOwners.get("@walletconnect/sign-client"))
       .toEqual(new Set([resolve("src/wallet")]));
     expect(policy.runtimePackageOwners.get("qrcode")).toEqual(new Set([resolve("src/wallet")]));
+    expect(policy.runtimePackageOwners.get("tslib")).toEqual(new Set());
+    expect(moduleViolations(
+      `import { __awaiter } from "tslib"; void __awaiter;`,
+      resolve("src/protocols/uniswap-v2/sdk.ts"),
+      policy,
+    )).toEqual(["src/protocols/uniswap-v2/sdk.ts:tslib:"]);
     expect(policy.runtimePackageOwners.get("viem")).toEqual(new Set([
       resolve("src/chain"),
       resolve("src/intelligence"),

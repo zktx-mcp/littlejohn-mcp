@@ -1,8 +1,8 @@
+import {createFixtureReviewApplication} from "../review/fixture.js";
 import Database from "better-sqlite3";
 import {describe,expect,it,vi} from "vitest";
 import {parseHash32,parseUnsignedDecimal} from "../../src/core/index.js";
 import {createSigningCodec} from "../../src/chain/evm-standard.js";
-import {createReviewApplication} from "../../src/review/application.js";
 import {createReceiptFixture,reserveFixtureSend} from "./fixture.js";
 
 const signal = new AbortController().signal;
@@ -10,19 +10,15 @@ type Fixture = Awaited<ReturnType<typeof createReceiptFixture>>;
 const bytes = (value:unknown) => Buffer.byteLength(JSON.stringify(value),"utf8");
 
 function initialFinality(f:Fixture) {
-  const resolve = f.deps.reads.resolveBlock.bind(f.deps.reads);
-  vi.spyOn(f.deps.reads,"resolveBlock").mockImplementation(async (context, selector) => {
-    const block = await resolve(context, selector);
-    if (selector.kind === "number" && BigInt(selector.blockNumber) === BigInt(f.block.number) - 1n) {
-      return {anchor:{...block.anchor, blockNumber:selector.blockNumber, blockHash:parseHash32("0x"+"39".repeat(32))}};
-    }
-    return block;
-  });
+  const previousNumber = BigInt(f.block.number) - 1n;
+  const previousHash = parseHash32("0x"+"39".repeat(32));
+  f.setHead({number:"0x"+previousNumber.toString(16), hash:previousHash, timestamp:f.block.timestamp});
+  f.setHead({...f.block, parentHash:previousHash});
   vi.spyOn(f.transactions,"finality").mockImplementation(async (_, block)=>({status:"included",head:{
-    ...block,blockNumber:parseUnsignedDecimal((BigInt(block.blockNumber)-1n).toString()),blockHash:parseHash32("0x"+"39".repeat(32))}}));
+    ...block,blockNumber:parseUnsignedDecimal(previousNumber.toString()),blockHash:previousHash}}));
 }
 function review(f:Fixture) {
-  return createReviewApplication({preparation:{...f.deps,transactions:f.transactions},receiptInvocationPorts:f.invocationPorts,
+  return createFixtureReviewApplication({preparation:{...f.deps,transactions:f.transactions},receiptInvocationPorts:f.invocationPorts,
     nativeUnitAuthority:f.nativeUnitAuthority,codec:f.codec,signingCodec:createSigningCodec(),
     walletRequests:{hasPendingRequest:()=>false,startRequest:async()=>{throw new Error("Unexpected wallet call");}},ledger:f.database.transactionLedgerStore()});
 }

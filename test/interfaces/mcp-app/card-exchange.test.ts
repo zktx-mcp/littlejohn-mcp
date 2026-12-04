@@ -1,10 +1,10 @@
+import {createFixtureReviewApplication} from "../../review/fixture.js";
 import {transactionAttempt} from "../../wallet/transaction-attempt-fixture.js";
 import {checkPrivateDiscard} from "./private-discard-check.js";
 import {PresentationWorkBudget} from "../../../src/interfaces/presentation-work.js";
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createReceiptFixture } from "../../receipt-activity/fixture.js";
-import { createReviewApplication } from "../../../src/review/application.js";
 import { createSigningCodec } from "../../../src/chain/evm-standard.js";
 import { exchangeReviewSchema } from "../../../src/review/contracts.js";
 import {createOwnerInstanceId} from "../../../src/runtime/runtime-identity.js";
@@ -27,7 +27,7 @@ const setup = async (blocked = false) => {
   const request = vi.fn(async () => { sent(); return transactionAttempt(base.deps.clock, response); });
   const readTransaction = vi.fn(base.transactions.readTransaction);
   const transactions = { ...base.transactions, readTransaction, ...(blocked ? { balance: async () => "0" } : {}) };
-  const application = createReviewApplication({ preparation: { ...base.deps, transactions },
+  const application = createFixtureReviewApplication({ preparation: { ...base.deps, transactions },
     receiptInvocationPorts: base.invocationPorts, nativeUnitAuthority: base.nativeUnitAuthority,
     codec: base.codec, signingCodec: createSigningCodec(), walletRequests: { hasPendingRequest: () => false, startRequest: request },
     ledger: base.database.transactionLedgerStore() });

@@ -1,26 +1,28 @@
+import {createRobinhoodExchangeDeployment, type RobinhoodExchangeDependencies} from "../../src/protocols/uniswap-v4/robinhood-execution.js";
+import {createReviewApplication} from "../../src/review/application.js";
+import type {ReceiptInspectionDependencies} from "../../src/receipt-activity/inspection.js";
 import {walletBoundAccountReferenceSchema} from "../../src/wallet/bound-account-contract.js";
 import { vi } from "vitest";
 import {activeWalletFixturePort} from "../wallet/account-fixture.js";
 import {ObservationAuthorityRegistry, createCanonicalClock, createCapabilityInvocationAuthority, createObservationAuthority, createObservationAuthorityIssuer, parseHash32, parseHexBytes, parseUnsignedDecimal, parseUtcTimestamp, sourceReferenceSchema} from "../../src/core/index.js";
-import {chainAnchorSchema} from "../../src/evm/primitives.js";
 import {contractAnalysisSchema, createContractAnalysisSourceClaim} from "../../src/intelligence/analysis-contract.js";
 import {dynamicFeeRequestCommitment} from "../../src/evm/transaction-request.js";
 import {keccak256FromHex} from "../../src/evm/keccak256.js";
-import {parseEvmAddress, type EvmAddress} from "../../src/evm/identities.js";
+import {parseEvmAddress, parseEvmChainId, type EvmAddress} from "../../src/evm/identities.js";
 import {requiredErc8056ObservationSchema} from "../../src/evm/token-standards.js";
 import {walletConnectionDataSchema} from "../../src/wallet/connection-contract.js";
-import { createChainInvocationLifecycle, createEvmAbiCodec } from "../../src/chain/index.js";
-import { normalizeRpcTransaction } from "../../src/chain/normalization.js";
+import { createChainInvocationLifecycle, createEvmAbiCodec, resolveConfiguredCanonicalBlock } from "../../src/chain/index.js";
+import { normalizeRpcBlockAnchor, normalizeRpcTransaction } from "../../src/chain/normalization.js";
 import { serializeDynamicFeeRequest } from "../../src/chain/transaction-reads.js";
 import {
   assertCommittedOfficialAssetSnapshot, officialAssetSnapshotRevisionSchema, officialAssetSourceDefinition,
   stockFactoryAdmissionManifest, stockFactoryVerificationSchema,
 } from "../../src/registry/index.js";
 import { officialAssetCandidateListDigest, officialAssetMemberSetDigest } from "../../src/registry/official-asset-contract.js";
-import { observeExchange, type ExchangePreparationDependencies } from "../../src/review/preparation.js";
+import {observeExchange, type ExchangeNetwork, type ExchangeSessionPorts} from "../../src/review/preparation.js";
 import { exchangeObservationInputSchema, exchangeObservationResultSchema } from "../../src/review/observation-contract.js";
 import { requestReviewLimits } from "../../src/review/request-limits.js";
-import { ExchangeCoordinator } from "../../src/review/coordinator.js";
+import { ExchangeCoordinator, type ExchangeCoordinatorDependencies } from "../../src/review/coordinator.js";
 import type { WalletRequestPort, WalletTransactionResponse } from "../../src/wallet/request-contract.js";
 import type { ReceivedWalletTransaction, TransactionReceiptAdmissionPort, WalletReceiptReservation } from "../../src/receipt-activity/admission.js";
 import { createReadyExchangeReview, exchangeDirectDecisionSchema, exchangeReviewSchema } from "../../src/review/contracts.js";
@@ -33,11 +35,30 @@ import { uniswapV4RequiredContractFunctions } from "../../src/protocols/uniswap-
 import { nativeAssetUnitDefinition } from "../../src/registry/native-asset.js";
 const unsupported = async (): Promise<never> => { throw new Error("Unexpected fixture port."); };
 const word = (value: bigint) => parseHexBytes(`0x${value.toString(16).padStart(64, "0")}`);
+export interface FixtureRpcHeader {
+  number: string;
+  hash: string;
+  timestamp: string;
+  parentHash?: string;
+}
 export const createExchangeFixture = (kind: "swap" | "erc20_approval" | "permit2_approval" = "swap", largeSession = false, topicDigest = "A".repeat(43)) => {
   let now = "2026-09-08T00:00:01.000Z";
   const clock = createCanonicalClock(() => now);
-  let block = chainAnchorSchema.parse({ chainId: "eip155:4663", blockNumber: "100", blockHash: `0x${"ab".repeat(32)}`, blockTimestamp: "2026-09-08T00:00:00.000Z" });
-  const originalBlock = block;
+  const chainId = parseEvmChainId("eip155:4663");
+  const originalSeconds = Date.parse("2026-09-08T00:00:00.000Z") / 1000;
+  let head: FixtureRpcHeader = { number: "0x64", hash: `0x${"ab".repeat(32)}`, timestamp: "0x" + originalSeconds.toString(16) };
+  const headers = new Map([[head.number, head]]);
+  let block = normalizeRpcBlockAnchor(head, chainId);
+  function setHead(header: FixtureRpcHeader) {
+    block = normalizeRpcBlockAnchor(header, chainId);
+    head = header;
+    headers.set(header.number, header);
+  }
+  const blockRequest = vi.fn(async (method: string, params: readonly unknown[]) => {
+    if (method === "eth_chainId") return "0x1237";
+    if (method !== "eth_getBlockByNumber" || typeof params[0] !== "string") throw new Error("Unexpected block lookup.");
+    return params[0] === "latest" ? head : headers.get(params[0]) ?? null;
+  });
   const pool = uniswapV4PoolCatalog[0]!;
   const account = parseEvmAddress(`0x${"12".repeat(20)}`);
   const member = { status: "active" as const, assetUid: parseHash32(`0x${"34".repeat(32)}`), contractAddress: pool.stockTokenAddress };
@@ -100,7 +121,7 @@ export const createExchangeFixture = (kind: "swap" | "erc20_approval" | "permit2
   });
   const estimate = vi.fn(async () => "100000");
   const simulate = vi.fn(async () => ({ status: "returned" as const, data: kind === "erc20_approval" ? word(1n) : parseHexBytes("0x") }));
-  const deps: ExchangePreparationDependencies = {
+  const deps: FixturePreparation = {
     clock, invocationAuthority: createCapabilityInvocationAuthority(clock, block.chainId), createInvocationPorts: () => ({ observations: sources }),
     activeWallet: activeWalletFixturePort(() => ({connection, connectionRevision: revision, sessionSource: session}), () => permissionRevision),
     chainInvocations: chain,
@@ -111,7 +132,9 @@ export const createExchangeFixture = (kind: "swap" | "erc20_approval" | "permit2
       verifyManyAtBlock: unsupported,
     },
     reads: {
-      observationAuthority: rpc, resolveBlock: async (_context, selector) => ({ anchor: selector.kind === "number" && selector.blockNumber === originalBlock.blockNumber ? originalBlock : block }), call: readsCall,
+      observationAuthority: rpc, resolveBlock: (context, selector) => resolveConfiguredCanonicalBlock({
+        context, selector, chainId, rpc: { request: blockRequest },
+      }), call: readsCall,
       readTokenDecimals: async () => ({ status: "observed", value: parseUnsignedDecimal("0") }),
       readTokenDisplayScaling: async (_context, _block, token) => requiredErc8056ObservationSchema.parse({
         asset: { kind: "erc20", chainId: block.chainId, address: token }, block,
@@ -139,10 +162,48 @@ export const createExchangeFixture = (kind: "swap" | "erc20_approval" | "permit2
         revision: officialAssetSnapshotRevisionSchema.parse(Buffer.alloc(16, 2).toString("base64url")),
         memberSetDigest: officialAssetMemberSetDigest(members), candidateListDigest: officialAssetCandidateListDigest(members)});
     },
+    setHead, blockRequest,
     advanceBlock: () => {
       now = "2026-09-08T00:00:02.000Z";
-      block = chainAnchorSchema.parse({ ...block, blockNumber: "101", blockHash: `0x${"cd".repeat(32)}`, blockTimestamp: "2026-09-08T00:00:01.000Z" });
+      setHead({ number: "0x65", hash: `0x${"cd".repeat(32)}`, parentHash: block.blockHash,
+        timestamp: "0x" + (originalSeconds + 1).toString(16) });
     },
     expire: () => { now = "2026-09-08T00:05:00.000Z"; },
     replaceConnection: () => { revision = parseUnsignedDecimal("2"); permissionRevision = parseUnsignedDecimal("2"); }, close: () => chain.close() };
 };
+
+type FixturePreparation = RobinhoodExchangeDependencies & ExchangeSessionPorts &
+  Pick<ExchangeNetwork, "chainInvocations" | "invocationAuthority" | "createInvocationPorts">;
+
+function fixtureExecution(preparation: FixturePreparation): ExchangeNetwork {
+  const deployment = createRobinhoodExchangeDeployment(preparation);
+  return {chainId: deployment.chainId, deployment, chainInvocations: preparation.chainInvocations, reads: preparation.reads, invocationAuthority: preparation.invocationAuthority,
+    createInvocationPorts: preparation.createInvocationPorts};
+}
+
+export function observeFixtureExchange(preparation: FixturePreparation, input: Parameters<typeof observeExchange>[2],
+  signal: AbortSignal, permission: Parameters<typeof observeExchange>[4]) {
+  return observeExchange(preparation, fixtureExecution(preparation), input, signal, permission);
+}
+
+export function createFixtureCoordinator(input: Pick<ExchangeCoordinatorDependencies, "wallet" | "materials"> & {
+  preparation: FixturePreparation; receipts: TransactionReceiptAdmissionPort;
+}) {
+  const scope = {...fixtureExecution(input.preparation), receipts: input.receipts};
+  return new ExchangeCoordinator({clock: input.preparation.clock, activeWallet: input.preparation.activeWallet,
+    materials: input.materials, wallet: input.wallet, networks: new Map([[scope.chainId, scope]])});
+}
+
+export function createFixtureReviewApplication(input: {
+  preparation: FixturePreparation; codec: ReceiptInspectionDependencies["codec"];
+  nativeUnitAuthority: ReceiptInspectionDependencies["nativeUnitAuthority"];
+  receiptInvocationPorts: ReceiptInspectionDependencies["chain"]["invocationPorts"];
+} & Pick<Parameters<typeof createReviewApplication>[0], "walletRequests" | "signingCodec" | "ledger">) {
+  const execution = fixtureExecution(input.preparation);
+  return createReviewApplication({
+    clock: input.preparation.clock, activeWallet: input.preparation.activeWallet,
+    signingCodec: input.signingCodec, walletRequests: input.walletRequests, ledger: input.ledger,
+    networks: [{codec: input.codec, nativeUnitAuthority: input.nativeUnitAuthority, execution,
+      chain: {...input.preparation, invocationPorts: input.receiptInvocationPorts}}],
+  });
+}

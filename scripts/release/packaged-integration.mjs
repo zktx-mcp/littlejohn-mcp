@@ -111,7 +111,7 @@ const exactPackagedToolSchemaNames = Object.freeze([
   "wallet_get_connection",
 ]);
 const expectedExactPackagedToolSchemaBundleSha256 =
-  "0f4d9b1a4bced245f4d55e84d26408e1ea02965bc9ca22105554a456b06ef352";
+  "b34fd5b5c9bc62f4c24359fa97825f2e3e1efa181b24954984414329299bdf43";
 
 // Independent oracle from the accepted complete invocation effects. Schema
 // digests deliberately exclude annotations and cannot establish these hints.
@@ -900,6 +900,13 @@ const readToolOperation = (toolResult) => {
     throw new TypeError("MCP wallet operation is unavailable.");
   }
   return operation;
+};
+
+const assertNoWalletQr = (result, label) => {
+  if (result?._meta?.["littlejohn/wallet-operation-qr"] !== undefined ||
+      JSON.stringify(result).includes('"qr"')) {
+    throw new TypeError(`${label} exposed a Wallet QR.`);
+  }
 };
 
 const canonicalToolText = (toolResult) => {
@@ -2380,10 +2387,10 @@ export const verifyPackagedIntegration = async (prepared) => {
     const readRegistryState = () => {
       const database = new DatabaseSync(resolve(dataDirectory, "littlejohn.sqlite3"), { readOnly: true });
       try {
-        return independentCanonicalJson({
+        return {
           snapshots: database.prepare("SELECT * FROM robinhood_asset_snapshot ORDER BY chain_id").all(),
           members: database.prepare("SELECT * FROM robinhood_asset ORDER BY chain_id, contract_address").all(),
-        });
+        };
       } finally { database.close(); }
     };
     const registryBeforeUnauthenticated = readRegistryState();
@@ -2401,7 +2408,7 @@ export const verifyPackagedIntegration = async (prepared) => {
         throw new TypeError(`Packaged ${specification.toolName} accepted an unauthenticated control read.`);
       }
     }
-    if (readRegistryState() !== registryBeforeUnauthenticated ||
+    if (independentCanonicalJson(readRegistryState()) !== independentCanonicalJson(registryBeforeUnauthenticated) ||
         (await owner.request("inspect")).officialAssetSourceRequestCount !== sourceCallsBeforeUnauthenticated ||
         fakeRpc.calls.length !== rpcCallsBeforeUnauthenticated) {
       throw new TypeError("Unauthenticated packaged Market controls reached a producer or changed the Registry snapshot.");
@@ -2512,6 +2519,10 @@ export const verifyPackagedIntegration = async (prepared) => {
     await owner.request("set_official_asset_source_availability", { available: false });
     try {
       const registryBeforeFailure = readRegistryState();
+      const snapshot = registryBeforeFailure.snapshots.find((row) => row["chain_id"] === expectedChainId);
+      if (snapshot?.["refresh_failed"] !== 0) {
+        throw new TypeError("Packaged Market failure check requires a current Registry snapshot.");
+      }
       const rpcCallsBeforeFailure = fakeRpc.calls.length;
       const sourceCallsBeforeFailure = (await owner.request("inspect")).officialAssetSourceRequestCount;
       for (const specification of packagedMarketCases) {
@@ -2535,9 +2546,15 @@ export const verifyPackagedIntegration = async (prepared) => {
           throw new TypeError(`Packaged ${specification.toolName} lost its complete CLI owning source failure.`);
         }
       }
-      if (readRegistryState() !== registryBeforeFailure || fakeRpc.calls.length !== rpcCallsBeforeFailure ||
+      const expectedRegistryAfterFailure = {
+        snapshots: registryBeforeFailure.snapshots.map((row) =>
+          row === snapshot ? { ...row, refresh_failed: 1 } : row),
+        members: registryBeforeFailure.members,
+      };
+      if (independentCanonicalJson(readRegistryState()) !== independentCanonicalJson(expectedRegistryAfterFailure) ||
+          fakeRpc.calls.length !== rpcCallsBeforeFailure ||
           (await owner.request("inspect")).officialAssetSourceRequestCount !== sourceCallsBeforeFailure + 3 * packagedMarketCases.length) {
-        throw new TypeError("Packaged Market source failures changed the admitted Registry, reached Chain reads or bypassed the source.");
+        throw new TypeError("Packaged Market source failures did not preserve the Registry with its refresh marked failed, reached Chain reads or bypassed the source.");
       }
     } finally { await owner.request("set_official_asset_source_availability", { available: true }); }
     const activity = await firstMcp.callTool("activity_list_transactions", {
@@ -2568,6 +2585,20 @@ export const verifyPackagedIntegration = async (prepared) => {
       !hasExactObjectKeys(chainStatus.structuredContent?.data, ["chainId", "latestBlock"])
     ) throw new TypeError("Packaged MCP chain status is invalid.");
     assertPackagedClaimsDigests(chainStatus.structuredContent, "Packaged MCP chain status");
+    const explicitChainStatus = await callSemanticRead(firstMcp, "read_get_chain_status", { chainId: expectedChainId });
+    if (independentCanonicalJson(explicitChainStatus.structuredContent?.data) !==
+        independentCanonicalJson(chainStatus.structuredContent.data)) {
+      throw new TypeError("Packaged MCP chain status changed its selected network on explicit input.");
+    }
+    assertPackagedClaimsDigests(explicitChainStatus.structuredContent, "Packaged explicit MCP chain status");
+    const rpcCallsBeforeUnavailableChain = fakeRpc.calls.length;
+    const unavailableChainStatus = await firstMcp.callToolResult("read_get_chain_status", { chainId: "eip155:1" });
+    assertPackagedDataWithoutUi(unavailableChainStatus, "Packaged unconfigured Ethereum chain status");
+    if (unavailableChainStatus.isError !== true || unavailableChainStatus.structuredContent?.ok !== false ||
+        unavailableChainStatus.structuredContent?.error?.code !== "chain_response_unavailable" ||
+        fakeRpc.calls.length !== rpcCallsBeforeUnavailableChain) {
+      throw new TypeError("Packaged MCP chain status did not reject unconfigured Ethereum without reading the default chain.");
+    }
 
     const accountBalance = await callSemanticRead(firstMcp, "read_get_account_balance", {
       account: { kind: "address", address: fakeRpc.semanticReads.account.address },
@@ -2886,13 +2917,49 @@ export const verifyPackagedIntegration = async (prepared) => {
       }
       return envelope;
     };
-    const walletExact = (operationId) =>
-      callOperationTool(appMcp, "wallet_get_operation", { operationId });
+    const walletExact = async (operationId) => {
+      const result = await callOperationTool(appMcp, "wallet_get_operation", { operationId });
+      assertNoWalletQr(result, "Packaged public Wallet operation lookup");
+      return result;
+    };
     const awaitWalletState = (operationId, state, label) => waitFor(
       () => walletExact(operationId),
       (result) => readToolOperation(result).state === state,
       label,
     );
+    const readWalletCard = async (client, envelope, operation) => {
+      const { cardId, cardOpenRequestId } = envelope;
+      const input = { kind: "card", cardId, cardOpenRequestId };
+      const card = await client.callToolResult("presentation_get_card", input);
+      if (card.isError === true) throw new TypeError("Packaged Wallet card lookup failed.");
+      assertOperationToolResultDescriptor(card, "presentation_get_card", input);
+      const presentation = card.structuredContent;
+      const projection = presentation?.display?.value;
+      const resultSha256 = createHash("sha256").update(independentCanonicalJson(operation), "utf8").digest("hex");
+      if (presentation?.state?.reference?.cardId !== cardId ||
+          presentation?.state?.record?.operationId !== operation.operationId ||
+          presentation?.display?.kind !== "operation" || projection?.kind !== "wallet" ||
+          projection?.operationId !== operation.operationId || projection?.state !== operation.state ||
+          projection?.resultSha256 !== resultSha256) {
+        throw new TypeError("Packaged Wallet card lost its exact public operation.");
+      }
+      return { card, resultSha256 };
+    };
+    const assertAppWalletCard = async (envelope, operation) => {
+      const { card, resultSha256 } = await readWalletCard(appMcp, envelope, operation);
+      if (operation.state !== "awaiting_wallet_approval") {
+        assertNoWalletQr(card, "Packaged terminal Wallet card");
+        return;
+      }
+      const privateQr = card._meta?.["littlejohn/wallet-operation-qr"];
+      if (!hasExactObjectKeys(privateQr, ["kind", "operationId", "qr", "resultSha256"]) ||
+          privateQr.kind !== "wallet_operation_qr" || privateQr.operationId !== operation.operationId ||
+          privateQr.resultSha256 !== resultSha256 || !Number.isSafeInteger(privateQr.qr?.size) ||
+          privateQr.qr.size <= 0 || privateQr.qr.rows?.length !== privateQr.qr.size) {
+        throw new TypeError("Packaged Wallet card omitted its exact active private QR.");
+      }
+      assertNoWalletQr({ structuredContent: card.structuredContent, content: card.content }, "Packaged Wallet card body");
+    };
     const startWallet = async (envelope) => {
       const { review } = envelope.decision;
       const toolName =
@@ -3120,18 +3187,17 @@ export const verifyPackagedIntegration = async (prepared) => {
       "Packaged cancellable Wallet connection",
     );
     const cancellableOperation = readToolOperation(cancellableActive);
-    const resultDescriptor =
-      cancellableActive?._meta?.["littlejohn/operation-tool-result"];
-    const privateQr = cancellableActive?._meta?.["littlejohn/wallet-operation-qr"];
-    if (
-      !hasExactObjectKeys(privateQr, ["kind", "operationId", "qr", "resultSha256"]) ||
-      privateQr.kind !== "wallet_operation_qr" ||
-      privateQr.operationId !== cancellableOperation.operationId ||
-      privateQr.resultSha256 !== resultDescriptor.resultSha256 ||
-      typeof privateQr.qr?.size !== "number" ||
-      privateQr.qr.rows?.length !== privateQr.qr.size ||
-      JSON.stringify(cancellableActive.structuredContent).includes("\"qr\"")
-    ) throw new TypeError("Packaged Wallet QR did not remain View-private.");
+    await assertAppWalletCard(cancellableReview, cancellableOperation);
+    const ordinaryCard = await readWalletCard(firstMcp, cancellableReview, cancellableOperation);
+    assertNoWalletQr(ordinaryCard.card, "Packaged ordinary MCP view of the active Wallet card");
+    const publicOperation = await callOperationTool(firstMcp, "wallet_get_operation", {
+      operationId: cancellableOperation.operationId,
+    });
+    assertNoWalletQr(publicOperation, "Packaged ordinary Wallet operation lookup");
+    const cardWithoutView = await callOperationTool(appMcp, "presentation_get_card", {
+      kind: "card", cardId: cancellableReview.cardId,
+    });
+    assertNoWalletQr(cardWithoutView, "Packaged Wallet card lookup without a View");
     await callOperationTool(appMcp, "wallet_cancel_operation", {
       operationId: cancellableOperation.operationId,
       reviewDigest: cancellableOperation.review.reviewDigest,
@@ -3144,17 +3210,18 @@ export const verifyPackagedIntegration = async (prepared) => {
       "Packaged Wallet cancellation",
     );
     if (
-      readToolOperation(cancelledResult).result !== null ||
-      JSON.stringify(cancelledResult).includes("\"qr\"")
+      readToolOperation(cancelledResult).result !== null
     ) throw new TypeError("Packaged cancelled Wallet operation retained authority.");
+    await assertAppWalletCard(cancellableReview, readToolOperation(cancelledResult));
 
     const connectionReview = await walletReview("connect");
     const connectionStart = await startWallet(connectionReview);
-    await awaitWalletState(
+    const activeConnectionResult = await awaitWalletState(
       connectionStart.operationId,
       "awaiting_wallet_approval",
       "Packaged Wallet approval",
     );
+    await assertAppWalletCard(connectionReview, readToolOperation(activeConnectionResult));
     await owner.request("approve");
     const completedConnectionResult = await awaitWalletState(
       connectionStart.operationId,
@@ -3166,9 +3233,9 @@ export const verifyPackagedIntegration = async (prepared) => {
       !hasExactObjectKeys(completedConnectionOperation.result, ["kind", "connectionId", "connectionRevision"]) ||
       completedConnectionOperation.result.kind !== "connected" ||
       typeof completedConnectionOperation.result.connectionId !== "string" ||
-      !/^(?:0|[1-9][0-9]*)$/u.test(completedConnectionOperation.result.connectionRevision) ||
-      JSON.stringify(completedConnectionResult).includes("\"qr\"")
+      !/^(?:0|[1-9][0-9]*)$/u.test(completedConnectionOperation.result.connectionRevision)
     ) throw new TypeError("Packaged Wallet connection terminal result is invalid.");
+    await assertAppWalletCard(connectionReview, completedConnectionOperation);
 
     const cliOperationResult = await runCommand(process.execPath, [
       "--input-type=module",

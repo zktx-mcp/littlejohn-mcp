@@ -1,3 +1,4 @@
+import {createFixtureReviewApplication} from "../review/fixture.js";
 import {transactionAttempt} from "../wallet/transaction-attempt-fixture.js";
 import Database from "better-sqlite3";
 import {PresentationWorkBudget} from "../../src/interfaces/presentation-work.js";
@@ -41,7 +42,6 @@ import { dirname, resolve } from "node:path";
 import { describe, it, expect, vi } from "vitest";
 import {ChainOperationError} from "../../src/chain/errors.js";
 import { createReceiptFixture } from "../receipt-activity/fixture.js";
-import { createReviewApplication } from "../../src/review/application.js";
 import { FixedHttpOwner } from "../../src/runtime/http-owner.js";
 import { loadOrCreateControlCredential, deriveRuntimeConfigurationMac } from "../../src/runtime/control-credential.js";
 import { readRuntimeConfiguration } from "../../src/runtime/configuration.js";
@@ -66,7 +66,7 @@ const fixture = async (signing?: ReturnType<typeof createSigningFixture>, readEx
   const base = await createReceiptFixture(receiptKind);
   const send = vi.fn(async () => transactionAttempt(base.deps.clock, Promise.resolve({status:"hash_returned",transactionHash:base.hash})));
   const clock = signing?.clock ?? base.deps.clock;
-  const application = createReviewApplication({ preparation: { ...base.deps, clock, activeWallet: signing?.activeWallet ?? base.deps.activeWallet, transactions: base.transactions },
+  const application = createFixtureReviewApplication({ preparation: { ...base.deps, clock, activeWallet: signing?.activeWallet ?? base.deps.activeWallet, transactions: base.transactions },
     receiptInvocationPorts: base.invocationPorts, nativeUnitAuthority: base.nativeUnitAuthority, codec: base.codec, signingCodec: createSigningCodec(),
     walletRequests: signing?.wallet ?? { hasPendingRequest: () => false, startRequest: send }, ledger: base.database.transactionLedgerStore() });
   const unexpected = async (): Promise<never> => { throw new Error("Unexpected Wallet/Token operation in request fixture"); };

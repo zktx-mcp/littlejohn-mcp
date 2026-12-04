@@ -145,7 +145,7 @@ describe("shared chain read processes", () => {
   it("validates the configured chain before resolving one canonical block", async () => {
     const rpc = new RecordingRpc((method) => method === "eth_chainId"
       ? "0x1237"
-      : { number: "0x2c", hash: blockHash, timestamp: "0x687787a4" });
+      : { number: "0x2c", hash: blockHash, timestamp: "0x687787a4", parentHash: "0x" + "CD".repeat(32) });
     const resolved = await runWithChainInvocation(async (context) => {
       const block = await resolveConfiguredCanonicalBlock({
         rpc,
@@ -154,7 +154,7 @@ describe("shared chain read processes", () => {
         context,
       });
       const state = readConfiguredCanonicalBlock({ context, block, chainId });
-      return Object.freeze({ block, stateReference: state.stateReference });
+      return Object.freeze({ block, stateReference: state.stateReference, parentHash: state.parentHash });
     });
     expect(resolved.block).toEqual({
       anchor: {
@@ -165,6 +165,7 @@ describe("shared chain read processes", () => {
       },
     });
     expect(Object.keys(resolved.block)).toEqual(["anchor"]);
+    expect(resolved.parentHash).toBe("0x" + "cd".repeat(32));
     expect(resolved.stateReference).toEqual({ blockHash, requireCanonical: true });
     expect(rpc.calls).toEqual([
       { method: "eth_chainId", params: [] },

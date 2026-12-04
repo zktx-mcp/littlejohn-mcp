@@ -1,3 +1,4 @@
+import {createFixtureReviewApplication} from "../review/fixture.js";
 import {transactionAttempt} from "../wallet/transaction-attempt-fixture.js";
 import { createSigningCodec } from "../../src/chain/evm-standard.js";
 import { mkdtemp, chmod, rm } from "node:fs/promises";
@@ -12,10 +13,8 @@ import { normalizeIncludedTransaction, normalizeRpcTransaction } from "../../src
 import { serializeDynamicFeeRequest, type TransactionChainReadPort } from "../../src/chain/transaction-reads.js";
 import { ProductDatabase } from "../../src/runtime/database.js";
 import { ReceiptActivity } from "../../src/receipt-activity/application.js";
-import { createReviewApplication } from "../../src/review/application.js";
 import { createReadyExchangeReview } from "../../src/review/contracts.js";
 import { createReviewedRequestReference } from "../../src/review/request-reference.js";
-import { observeExchange } from "../../src/review/preparation.js";
 import { createExchangeFixture } from "../review/fixture.js";
 import { uniswapV4ContractAddresses } from "../../src/protocols/uniswap-v4/client.js";
 
@@ -137,7 +136,7 @@ describe("transaction ledger and receipt process", () => {
   it("hands the same command through Review, one Wallet request, the ledger and its public read contract", async () => {
     const test = await fixture();
     const request = vi.fn(async () => transactionAttempt(test.deps.clock, Promise.resolve({status:"hash_returned",transactionHash:test.hash})));
-    const app = createReviewApplication({ preparation: { ...test.deps, transactions: test.transactions },
+    const app = createFixtureReviewApplication({ preparation: { ...test.deps, transactions: test.transactions },
       receiptInvocationPorts: test.invocationPorts, nativeUnitAuthority: test.nativeUnitAuthority,
       codec: test.codec, signingCodec: createSigningCodec(), walletRequests: { hasPendingRequest: () => false, startRequest: request },
       ledger: test.database.transactionLedgerStore() });
@@ -164,7 +163,7 @@ describe("transaction ledger and receipt process", () => {
     const ledger = test.database.transactionLedgerStore();
     const write = vi.fn(ledger.write.bind(ledger));
     const readTransaction = vi.spyOn(test.transactions, "readTransaction");
-    const app = createReviewApplication({preparation:{...test.deps,transactions:test.transactions},
+    const app = createFixtureReviewApplication({preparation:{...test.deps,transactions:test.transactions},
       receiptInvocationPorts:test.invocationPorts,nativeUnitAuthority:test.nativeUnitAuthority,codec:test.codec,signingCodec:createSigningCodec(),
       walletRequests:{hasPendingRequest:()=>false,startRequest:send},ledger:{...ledger,write}});
     try {
@@ -189,7 +188,7 @@ describe("transaction ledger and receipt process", () => {
   it("blocks an unobserved wallet hash, then permits replacement of an independently observed same-nonce transaction", async () => {
     const test = await fixture();
     const send = vi.fn(async (): Promise<never> => { throw new Error("Unexpected wallet handoff"); });
-    const app = createReviewApplication({preparation:{...test.deps,transactions:test.transactions}, receiptInvocationPorts:test.invocationPorts,
+    const app = createFixtureReviewApplication({preparation:{...test.deps,transactions:test.transactions}, receiptInvocationPorts:test.invocationPorts,
       nativeUnitAuthority:test.nativeUnitAuthority, codec:test.codec, signingCodec:createSigningCodec(),
       walletRequests:{hasPendingRequest:()=>false,startRequest:send},ledger:test.database.transactionLedgerStore()});
     const signal = new AbortController().signal;
@@ -229,7 +228,7 @@ describe("transaction ledger and receipt process", () => {
     const signal = new AbortController().signal;
     const walletRequest = vi.fn(async () => transactionAttempt(test.deps.clock,
       Promise.resolve({status:"hash_returned", transactionHash:test.hash})));
-    const app = createReviewApplication({preparation:{...test.deps, transactions:test.transactions},
+    const app = createFixtureReviewApplication({preparation:{...test.deps, transactions:test.transactions},
       receiptInvocationPorts:test.invocationPorts, nativeUnitAuthority:test.nativeUnitAuthority, codec:test.codec,
       signingCodec:createSigningCodec(), walletRequests:{hasPendingRequest:()=>false, startRequest:walletRequest}, ledger});
     const sql = new Database(test.path);
@@ -307,7 +306,7 @@ describe("transaction ledger and receipt process", () => {
     const ethereum = evmChainIdSchema.parse("eip155:1");
     const database = test.database;
     database.configuredChainStore().insertConfiguredChainIfAbsent(ethereum);
-    const app = createReviewApplication({preparation: test.deps, signingCodec: createSigningCodec(), walletRequests: {hasPendingRequest: () => false, startRequest: async () => {throw new Error("Stored reads cannot send.");}},
+    const app = createFixtureReviewApplication({preparation: test.deps, signingCodec: createSigningCodec(), walletRequests: {hasPendingRequest: () => false, startRequest: async () => {throw new Error("Stored reads cannot send.");}},
       codec: test.codec, nativeUnitAuthority: test.nativeUnitAuthority,
       receiptInvocationPorts: test.invocationPorts, ledger: database.transactionLedgerStore()});
     try {

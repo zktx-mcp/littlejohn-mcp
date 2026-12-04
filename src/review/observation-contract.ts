@@ -1,6 +1,6 @@
 import {createEvmCapabilitySuccessSchema} from "../evm/capability.js";
 import { z } from "zod";
-import {captureCanonicalJson, canonicalJsonStringify, getCapabilityDefinitionSnapshot, parseCapabilitySuccess, operationIdSchema, utcTimestampSchema, type CapabilitySuccess} from "../core/client.js";
+import {captureCanonicalJson, canonicalJsonStringify, deepFreezeValue, getCapabilityDefinitionSnapshot, parseCapabilitySuccess, operationIdSchema, utcTimestampSchema, type CapabilitySuccess} from "../core/client.js";
 import {defineEvmReadCapability} from "../evm/capability.js";
 import {productChainId} from "../registry/client.js";
 import { exchangeCommandSchema } from "./exchange.js";
@@ -16,6 +16,10 @@ export const exchangeObservationInputSchema = z.object({
 export type ExchangeObservationInput = z.infer<typeof exchangeObservationInputSchema>;
 export type TransactionObservation = ExchangeObservation | FeeReplacementObservation;
 const transactionObservationSchema = z.union([exchangeObservationSchema, feeReplacementObservationSchema]);
+export type TransactionObservationInput = z.input<typeof transactionObservationSchema>;
+export const admitTransactionObservation = (input: TransactionObservationInput): TransactionObservation =>
+  deepFreezeValue(transactionObservationSchema.parse(captureCanonicalJson(input)));
+
 export const exchangeObservationCapability = defineEvmReadCapability<ExchangeObservationInput, TransactionObservation>({
   capabilityId: exchangeObservationCapabilityId, contractVersion: "1",
   inputSchema: exchangeObservationInputSchema, dataSchema: transactionObservationSchema,

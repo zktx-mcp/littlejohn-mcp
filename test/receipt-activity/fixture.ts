@@ -1,3 +1,5 @@
+import {createRobinhoodExchangeDeployment} from "../../src/protocols/uniswap-v4/robinhood-execution.js";
+import {observeFixtureExchange} from "../review/fixture.js";
 import { mkdtemp, chmod, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -11,10 +13,8 @@ import { serializeDynamicFeeRequest, type TransactionChainReadPort } from "../..
 import { ProductDatabase } from "../../src/runtime/database.js";
 import type {EvmAccountIdentity} from "../../src/evm/identities.js";
 import { ReceiptActivity } from "../../src/receipt-activity/application.js";
-import { createReviewApplication } from "../../src/review/application.js";
 import { createReadyExchangeReview } from "../../src/review/contracts.js";
 import { createReviewedRequestReference } from "../../src/review/request-reference.js";
-import { observeExchange } from "../../src/review/preparation.js";
 import { createExchangeFixture } from "../review/fixture.js";
 import { uniswapV4ContractAddresses } from "../../src/protocols/uniswap-v4/client.js";
 
@@ -29,9 +29,9 @@ export const reserveFixtureSend = (activity: ReceiptActivity, account: EvmAccoun
 
 export const createReceiptFixture = async (kind: "swap" | "erc20_approval" | "permit2_approval" = "swap", topicDigest?: string) => {
   const base = createExchangeFixture(kind, false, topicDigest);
-  const original = await observeExchange(base.deps, base.input, new AbortController().signal, base.permission);
+  const original = await observeFixtureExchange(base.deps, base.input, new AbortController().signal, base.permission);
   if (!original.ok || "replacement" in original.review.data) throw new Error("Original exchange fixture required.");
-  const review = createReadyExchangeReview(original.review);
+  const review = createReadyExchangeReview(original.review, original.expectedEffect);
   const reference = createReviewedRequestReference(review, original.privateRequest);
   const data = original.review.data;
   const hash = parseHash32(`0x${"ad".repeat(32)}`);
@@ -68,7 +68,7 @@ export const createReceiptFixture = async (kind: "swap" | "erc20_approval" | "pe
   const included = () => normalizeIncludedTransaction(tx, receipt, block, reference.account.chainId);
   const transactions: TransactionChainReadPort = { ...base.deps.transactions, readTransaction: async () => ({ status: "included", value: included() }),
     finality: async () => ({ status: "finalized", head: data.block }) };
-  const dependencies = { chain: { ...base.deps, invocationPorts: base.invocationPorts,
+  const dependencies = { deployment: createRobinhoodExchangeDeployment(base.deps), chain: { ...base.deps, invocationPorts: base.invocationPorts,
     transactions,
   }, codec: base.codec, nativeUnitAuthority: base.nativeUnitAuthority };
   let activity = new ReceiptActivity(dependencies, database.transactionLedgerStore());

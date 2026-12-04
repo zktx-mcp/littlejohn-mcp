@@ -6,6 +6,7 @@ import { admitProtocolPackageDescriptor, protocolPackageContractVersionSchema } 
 import { uniswapProtocolFamily } from "../uniswap.js";
 import { createUniswapV4PoolsApplication } from "./application.js";
 import { uniswapV4PoolsCapability } from "./pools.js";
+import {createRobinhoodExchangeDeployment} from "./robinhood-execution.js";
 import { createUniswapV4Evm } from "./evm.js";
 import { ethereumV4Source, v4PriceDeployments, uniswapV4ContractAddresses, uniswapV4DeploymentSource, uniswapV4ProtocolId } from "./deployment.js";
 
@@ -45,6 +46,7 @@ export const uniswapV4PackageDescriptor = admitProtocolPackageDescriptor({
 export const uniswapV4PackageRegistration = Object.freeze({
   family: uniswapProtocolFamily, package: uniswapV4PackageDescriptor,
   capability: uniswapV4PoolsCapability, createApplication: createUniswapV4PoolsApplication,
+  createExchangeDeployment: createRobinhoodExchangeDeployment,
   createNativeOperations: createUniswapV4Evm,
   readPoolPrice: readUniswapV4PoolPrice,
   actions: uniswapV4ActionProfiles,

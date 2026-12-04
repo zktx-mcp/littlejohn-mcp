@@ -1,6 +1,6 @@
 import { pendingReplacementSchema } from "./pending-contract.js";
 import { z } from "zod";
-import {canonicalSha256, captureCanonicalJson, deepFreezeValue, hash32Schema, jsonObject, operationIdSchema, parseHash32, utcTimestampSchema, type CanonicalJson} from "../core/client.js";
+import {canonicalSha256, captureCanonicalJson, hash32Schema, jsonObject, operationIdSchema, parseHash32, utcTimestampSchema, type CanonicalJson} from "../core/client.js";
 import {chainAnchorSchema} from "../evm/primitives.js";
 import {evmAccountIdentitySchema} from "../evm/identities.js";
 import {erc20AssetIdentitySchema, canonicalUnsignedDecimalMaximumPattern, maximumTokenDecimals, uint256DecimalSchema} from "../evm/amounts.js";
@@ -94,8 +94,6 @@ export const feeReplacementObservationSchema = unsignedSchema.extend({ semanticC
     }
   });
 export type FeeReplacementObservation = z.infer<typeof feeReplacementObservationSchema>;
-export const admitFeeReplacementObservation = (value: unknown): FeeReplacementObservation =>
-  deepFreezeValue(feeReplacementObservationSchema.parse(captureCanonicalJson(value)));
 
 export const assertHigherReplacementFees = (previous: z.infer<typeof feeCapsSchema>, current: z.infer<typeof feeCapsSchema>): void => {
   const oldFees = feeCapsSchema.parse(previous);

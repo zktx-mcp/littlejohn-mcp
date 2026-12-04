@@ -83,6 +83,8 @@ export const runtimePackageSourceRoots = Object.freeze({
   "@walletconnect/sign-client": ["src/wallet"],
   "better-sqlite3": ["src/runtime", "src/wallet/walletconnect-storage.ts"],
   qrcode: ["src/wallet"],
+  // Consumer install pin for the reviewed Uniswap SDK dependency closure.
+  tslib: [],
   viem: ["src/chain", "src/intelligence"],
   zod: ["src"],
 } satisfies Readonly<Record<string, readonly string[]>>);
@@ -281,7 +283,7 @@ export const createPackageImportPolicy = (
   const buildPackageOwners = new Map<string, ReadonlySet<string>>();
   for (const name of Object.keys(manifest.dependencies)) {
     const sourceRoots = runtimePackageSourceRoots[name as keyof typeof runtimePackageSourceRoots];
-    if (sourceRoots === undefined || sourceRoots.length === 0) {
+    if (sourceRoots === undefined) {
       throw new TypeError(`Runtime package has no source owner: ${name}`);
     }
     runtimePackageOwners.set(
