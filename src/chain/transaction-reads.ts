@@ -3,6 +3,8 @@ import {chainAnchorSchema, type ChainAnchor} from "../evm/primitives.js";
 import {deriveEip155Reference, evmAddressSchema, type EvmAddress, type EvmChainId} from "../evm/identities.js";
 import {parseHash32, type Hash32, type HexBytes, type ObservationAuthority} from "../core/index.js";
 import { readConfiguredCanonicalBlock, type CanonicalBlock } from "./canonical-block.js";
+import { compareCanonicalBlocks } from "./block-order.js";
+import type {BlockIdentities} from "./block-identities.js";
 import { ChainOperationError } from "./errors.js";
 import type { ChainInvocationContext, ChainInvocationLifecycle } from "./invocation-lifecycle.js";
 import {
@@ -63,8 +65,8 @@ export interface TransactionChainReadPort {
   nonce(context: ChainInvocationContext, block: CanonicalBlock, account: EvmAddress): Promise<Readonly<{ confirmed: string; pending: string }>>;
   estimateGas(context: ChainInvocationContext, block: CanonicalBlock, call: DynamicFeeTransactionCall): Promise<string>;
   simulate(context: ChainInvocationContext, block: CanonicalBlock, request: DynamicFeeTransactionRequest): Promise<Readonly<{ status: "returned"; data: HexBytes }> | Readonly<{ status: "reverted" }>>;
-  readTransaction(context: ChainInvocationContext, hash: Hash32): Promise<TransactionReadResult>;
-  finality(context: ChainInvocationContext, block: ChainAnchor): Promise<Readonly<{ status: "included" | "safe" | "finalized"; head: ChainAnchor }>>;
+  readTransaction(context: ChainInvocationContext, hash: Hash32, headers: BlockIdentities): Promise<TransactionReadResult>;
+  finality(context: ChainInvocationContext, block: ChainAnchor, headers?: BlockIdentities): Promise<Readonly<{ status: "included" | "safe" | "finalized"; head: ChainAnchor }>>;
 }
 
 export const createTransactionChainReadPort = (input: {
@@ -119,7 +121,7 @@ export const createTransactionChainReadPort = (input: {
         throw error;
       }
     },
-    async readTransaction(context: ChainInvocationContext, hashInput: Hash32): Promise<TransactionReadResult> {
+    async readTransaction(context: ChainInvocationContext, hashInput: Hash32, headers: BlockIdentities): Promise<TransactionReadResult> {
       input.lifecycle.assertActiveContext(context);
       const hash = parseHash32(hashInput);
       const raw = await input.rpc.request("eth_getTransactionByHash", [hash], context.signal);
@@ -130,38 +132,41 @@ export const createTransactionChainReadPort = (input: {
       const receipt = await input.rpc.request("eth_getTransactionReceipt", [hash], context.signal);
       const block = await input.rpc.request("eth_getBlockByHash", [transaction.position.blockHash, false], context.signal);
       const value = normalized(() => normalizeIncludedTransaction(raw, receipt, block, input.chainId));
+      headers.observe(value.block);
       const canonicalRaw = await input.rpc.request("eth_getBlockByNumber", [unsignedDecimalToRpcQuantity(value.block.blockNumber), false], context.signal);
       const canonical = normalized(() => normalizeRpcBlockAnchor(canonicalRaw, input.chainId));
+      headers.observe(canonical);
       if (canonical.blockNumber !== value.block.blockNumber) throw new ChainOperationError("source_inconsistent");
-      return canonical.blockHash === value.block.blockHash
-        ? Object.freeze({ status: "included", value })
-        : Object.freeze({ status: "reorged", transaction, canonicalBlock: canonical });
+      if (canonical.blockHash !== value.block.blockHash) return Object.freeze({ status: "reorged", transaction, canonicalBlock: canonical });
+      if (compareCanonicalBlocks(canonical, value.block) !== 0) throw new ChainOperationError("source_inconsistent");
+      return Object.freeze({ status: "included", value });
     },
-    async finality(context: ChainInvocationContext, block: ChainAnchor) {
+    async finality(context: ChainInvocationContext, block: ChainAnchor, headers?: BlockIdentities) {
       input.lifecycle.assertActiveContext(context);
       assertCallChain(block.chainId);
       const canonical = chainAnchorSchema.parse(block);
       const currentRaw = await input.rpc.request("eth_getBlockByNumber", [unsignedDecimalToRpcQuantity(canonical.blockNumber), false], context.signal);
       if (currentRaw === null) throw new ChainOperationError("chain_response_unavailable");
       const current = normalized(() => normalizeRpcBlockAnchor(currentRaw, input.chainId));
-      if (current.blockHash !== canonical.blockHash || current.blockNumber !== canonical.blockNumber) {
-        throw new ChainOperationError("source_inconsistent");
-      }
+      headers?.observe(current);
+      if (compareCanonicalBlocks(current, canonical) !== 0) throw new ChainOperationError("source_inconsistent");
       const finalizedRaw = await input.rpc.request("eth_getBlockByNumber", ["finalized", false], context.signal);
       if (finalizedRaw === null) throw new ChainOperationError("chain_response_unavailable");
       const finalized = normalized(() => normalizeRpcBlockAnchor(finalizedRaw, input.chainId));
-      if (finalized.blockNumber === canonical.blockNumber && finalized.blockHash !== canonical.blockHash) {
-        throw new ChainOperationError("source_inconsistent");
-      }
-      if (BigInt(finalized.blockNumber) >= BigInt(canonical.blockNumber)) return Object.freeze({ status: "finalized" as const, head: finalized });
+      headers?.observe(finalized);
+      const finalizedOrder = compareCanonicalBlocks(finalized, canonical);
+      if (finalizedOrder === null) throw new ChainOperationError("source_inconsistent");
+      if (finalizedOrder >= 0) return Object.freeze({ status: "finalized" as const, head: finalized });
       const safeRaw = await input.rpc.request("eth_getBlockByNumber", ["safe", false], context.signal);
       if (safeRaw === null) throw new ChainOperationError("chain_response_unavailable");
       const safe = normalized(() => normalizeRpcBlockAnchor(safeRaw, input.chainId));
-      if (BigInt(safe.blockNumber) < BigInt(finalized.blockNumber) ||
-          (safe.blockNumber === canonical.blockNumber && safe.blockHash !== canonical.blockHash)) {
+      headers?.observe(safe);
+      const safeOrder = compareCanonicalBlocks(safe, canonical);
+      const tagOrder = compareCanonicalBlocks(safe, finalized);
+      if (safeOrder === null || tagOrder === null || tagOrder < 0) {
         throw new ChainOperationError("source_inconsistent");
       }
-      return Object.freeze({ status: BigInt(safe.blockNumber) >= BigInt(canonical.blockNumber) ? "safe" as const : "included" as const, head: safe });
+      return Object.freeze({ status: safeOrder >= 0 ? "safe" as const : "included" as const, head: safe });
     },
   });
 };

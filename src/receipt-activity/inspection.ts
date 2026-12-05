@@ -1,10 +1,13 @@
 import {CapabilityBindingRegistry, CapabilityRegistry, bindCapability, captureCanonicalJson, parseUnsignedDecimal, type ObservationAuthority, type ObservationWriter, type CanonicalClock, type CapabilityInvocationAuthority, type InvocationBoundaryPorts} from "../core/index.js";
 import {canonicalAmountSchema, type CanonicalAmount} from "../evm/amounts.js";
+import {erc20TransferTopic0} from "../evm/erc20-events.js";
 import {dynamicFeeRequestCommitment, type DynamicFeeTransactionRequest} from "../evm/transaction-request.js";
-import type {Hash32, ObservationId} from "../core/index.js";
+import type {Hash32, ObservationId, UnsignedDecimal} from "../core/index.js";
 import type {ChainAnchor} from "../evm/primitives.js";
 import {type EvmAddress, type EvmChainId} from "../evm/identities.js";
 import { createErc20CallEncoder, decodeAbiUint256Result } from "../chain/index.js";
+import { compareCanonicalBlocks } from "../chain/block-order.js";
+import {BlockIdentities} from "../chain/block-identities.js";
 import { dynamicFeeRequestFromTransaction } from "../chain/transaction-reads.js";
 import type { NormalizedIncludedTransaction } from "../chain/normalization.js";
 import type { ChainInvocationContext } from "../chain/invocation-lifecycle.js";
@@ -16,14 +19,14 @@ import { receiptActivityErrorRegistry, ReceiptActivityError } from "./errors.js"
 import { createUniswapV4EventDecoder } from "../protocols/uniswap-v4/events.js";
 import type { UniswapV4ExpectedEffect } from "../protocols/uniswap-v4/effects.js";
 import { nativeAssetUnitFor } from "../registry/native-asset.js";
-import { receiptInspectionCapability, qualifiedReceiptInspectionCapability, ethereumOrdinaryReceiptInspectionCapability, receiptInspectionEvidence, admitReceiptInspection, type ReceiptInspectionSuccess } from "./contracts.js";
-import { receiptInspectionDataSchema, receiptFinalityClaim, receiptQuantityClaim, receiptUnitsClaim, receiptPostStateClaim, compareReceiptRequest, type RawReceiptFacts, type IncludedReceiptData, type ReceiptInspectionInput, type ReceiptUnitValue, type ReceiptAmount } from "./data.js";
+import { receiptInspectionCapability, qualifiedReceiptInspectionCapability, ethereumOrdinaryReceiptInspectionCapability, observedReceiptInspectionCapability, observedReceiptQuantityClaim, receiptInspectionEvidence, admitReceiptInspection, type ReceiptInspectionSuccess, type ReceiptDetailReads } from "./contracts.js";
+import { receiptFinalityClaim, receiptQuantityClaim, receiptUnitsClaim, receiptPostStateClaim, compareReceiptRequest, type RawReceiptFacts, type IncludedReceiptData, type ReceiptInspectionInput, type ReceiptUnitValue, type ReceiptAmount } from "./data.js";
 import type { EvmAbiCodec } from "../chain/index.js";
-import { evaluateReceiptEffects, usesQualifiedEthereumReceipt } from "./verification.js";
+import { evaluateReceiptEffects, usesQualifiedEthereumReceipt, usesObservedSwapOrApproval } from "./verification.js";
 import {isQualifiedUsdcUnit, isAdmittedReceiptUnit, ordinaryUsdcLogCoverage, qualifiedReceiptLogFacts, type ReceiptTokenUnitRead} from "./qualified-observations.js";
 
 import {nativeV4Currency} from "../protocols/uniswap-v4/identity.js";
-import {ethereumMainnetId, ethereumUsdc} from "../registry/client.js";
+import {ethereumMainnetId, ethereumUsdc, productChainId} from "../registry/client.js";
 import {nativeTransferReportSchema, type NativeSwapReceipt} from "./native-swap.js";
 
 export interface ReceiptDeployment {
@@ -70,21 +73,19 @@ const ordinaryReceiptLogs = (dependencies: ReceiptInspectionDependencies, value:
   const {transaction, receipt} = value;
   const deployment = dependencies.deployment;
   const deltas = new Map<EvmAddress, bigint>();
-  if (receipt.status === "success") for (const log of receipt.logs) {
-    const event = log.decodedEvent;
-    if (event.kind !== "erc20_transfer") continue;
-    const difference = (event.to === transaction.from ? BigInt(event.amountRaw) : 0n) -
-      (event.from === transaction.from ? BigInt(event.amountRaw) : 0n);
-    if (difference !== 0n) deltas.set(event.token, (deltas.get(event.token) ?? 0n) + difference);
-  }
-  const movements = [...deltas].filter(([, delta]) => delta !== 0n).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
-    .map(([token, delta]) => ({ direction: delta < 0n ? "sent" as const : "received" as const,
-      amount: { asset: { kind: "erc20" as const, chainId: transaction.chainScope, address: token }, raw: parseUnsignedDecimal((delta < 0n ? -delta : delta).toString()) } }));
   const decoder = createUniswapV4EventDecoder(dependencies.codec);
   const events: RawReceiptFacts["events"][number][] = [];
   let eventCoverage: "complete" | "unavailable" = deployment && (!deployment.nativePoolId || conditions) ? "complete" : "unavailable";
   for (const log of receipt.logs) {
     const event = log.decodedEvent;
+    if (event.kind === "erc20_transfer" && receipt.status === "success") {
+      const difference = (event.to === transaction.from ? BigInt(event.amountRaw) : 0n) -
+        (event.from === transaction.from ? BigInt(event.amountRaw) : 0n);
+      if (difference !== 0n) deltas.set(event.token, (deltas.get(event.token) ?? 0n) + difference);
+    } else if (event.kind === "not_decoded" && transaction.chainScope === productChainId && conditions &&
+        log.topics[0] === erc20TransferTopic0 && (conditions.kind === "swap"
+          ? log.address === conditions.tokenIn || log.address === conditions.tokenOut
+          : log.address === conditions.token)) eventCoverage = "unavailable";
     if (event.kind === "erc20_approval" && event.owner === transaction.from) events.push({
       kind: "erc20_approval", owner: event.owner, spender: event.spender,
       amount: { asset: { kind: "erc20", chainId: transaction.chainScope, address: event.token }, raw: event.amountRaw },
@@ -101,6 +102,9 @@ const ordinaryReceiptLogs = (dependencies: ReceiptInspectionDependencies, value:
       });
     } catch { eventCoverage = "unavailable"; }
   }
+  const movements = [...deltas].filter(([, delta]) => delta !== 0n).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
+    .map(([token, delta]) => ({ direction: delta < 0n ? "sent" as const : "received" as const,
+      amount: { asset: { kind: "erc20" as const, chainId: transaction.chainScope, address: token }, raw: parseUnsignedDecimal((delta < 0n ? -delta : delta).toString()) } }));
   return {movements, events, eventCoverage};
 };
 
@@ -154,12 +158,10 @@ const unavailableTransferReadCodes = new Set(["source_unavailable", "chain_respo
 
 const readDetails = async (dependencies: ReceiptInspectionDependencies, value: NormalizedIncludedTransaction, initial: Detail, context: ChainInvocationContext,
   observations: ObservationWriter, qualified: boolean, recordInitial: () => void,
-  retainDetail: (detail: Detail) => void): Promise<{detail: Detail; failure?: {error: unknown}}> => {
+  retainDetail: (detail: Detail) => void, comparisonReads: ReceiptDetailReads): Promise<{detail: Detail; failure?: {error: unknown}}> => {
   const { chain } = dependencies;
   const block = await chain.reads.resolveBlock(context, { kind: "number", blockNumber: value.block.blockNumber });
-  if (block.anchor.blockHash !== value.block.blockHash || (qualified && (
-      block.anchor.chainId !== value.block.chainId || block.anchor.blockNumber !== value.block.blockNumber ||
-      block.anchor.blockTimestamp !== value.block.blockTimestamp))) throw new ReceiptActivityError("source_inconsistent");
+  if (compareCanonicalBlocks(block.anchor, value.block) !== 0) throw new ReceiptActivityError("source_inconsistent");
   if (qualified) recordInitial();
   const conditions = initial.raw.conditions;
   const affected = conditions === null ? [] : conditions.kind === "swap"
@@ -190,7 +192,7 @@ const readDetails = async (dependencies: ReceiptInspectionDependencies, value: N
   }
   const tokens = [...new Set([...affected, ...initial.raw.movements.flatMap((entry) => entry.amount.asset.kind === "erc20" ? [entry.amount.asset.address] : []),
     ...initial.raw.events.flatMap((entry) => entry.kind !== "swap" && entry.amount.asset.kind === "erc20" ? [entry.amount.asset.address] : [])])];
-  const units = new Map<EvmAddress, ReceiptUnitValue["decimals"]>();
+  const units = comparisonReads.units;
   const tokenUnitReads: ReceiptTokenUnitRead[] = [];
   let inconsistentTokenUnits = false;
   for (const token of qualified ? tokens.sort() : tokens) {
@@ -232,15 +234,20 @@ const readDetails = async (dependencies: ReceiptInspectionDependencies, value: N
     };
     const deployment = dependencies.deployment;
     if (!deployment) throw new ReceiptActivityError("source_inconsistent");
+    let balance: UnsignedDecimal | undefined;
+    let allowance: UnsignedDecimal | undefined;
     try {
-      const balance = decodeAbiUint256Result(await call(token, encoder.balanceOf(value.transaction.from)));
-      const allowance = decodeAbiUint256Result(await call(token, deployment.allowances.erc20Allowance(value.transaction.from, deployment.permit2)));
+      balance = decodeAbiUint256Result(await call(token, encoder.balanceOf(value.transaction.from)));
+      allowance = decodeAbiUint256Result(await call(token, deployment.allowances.erc20Allowance(value.transaction.from, deployment.permit2)));
       const permit = deployment.allowances.decodePermitAllowance(await call(deployment.permit2, deployment.allowances.permitAllowance(value.transaction.from, token, deployment.router)));
       const amount = (raw: string) => ({ asset: { kind: "erc20" as const, chainId: value.block.chainId, address: token }, raw: parseUnsignedDecimal(raw) });
       postState.push({ status: "observed", token, balance: amount(balance), erc20Allowance: amount(allowance),
         permit2Allowance: amount(permit.amount), permit2Expiration: permit.expiration });
     } catch (error) {
       if (context.signal.aborted) throw error;
+      if (balance !== undefined) {
+        comparisonReads.incompletePostState.set(token, {balance, ...(allowance !== undefined && {erc20Allowance: allowance})});
+      }
       postState.push({ status: "unavailable", token });
     }
   }
@@ -251,11 +258,11 @@ const readDetails = async (dependencies: ReceiptInspectionDependencies, value: N
 };
 
 const publishFacts = (dependencies: ReceiptInspectionDependencies, detail: Detail, observations: ObservationWriter,
-  finalityObservationId: IncludedReceiptData["finalityObservationId"], initialQuantityId?: ObservationId) => {
+  finalityObservationId: IncludedReceiptData["finalityObservationId"], observedEffects: boolean, initialQuantityId?: ObservationId): IncludedReceiptData => {
   const { raw, units } = detail;
   const evidence = receiptInspectionEvidence;
   const quantityId = initialQuantityId ?? recordReceiptObservation(observations, evidence.quantity,
-    dependencies.chain.transactions.observationAuthority, receiptQuantityClaim(raw), raw.block);
+    dependencies.chain.transactions.observationAuthority, observedEffects ? observedReceiptQuantityClaim(raw) : receiptQuantityClaim(raw), raw.block);
   const nativeAssetUnitDefinition = nativeAssetUnitFor(raw.block.chainId);
   if (!nativeAssetUnitDefinition) throw new ReceiptActivityError("source_inconsistent");
   const nativeId = recordReceiptObservation(observations, evidence.native, dependencies.nativeUnitAuthority,
@@ -292,19 +299,23 @@ const publishFacts = (dependencies: ReceiptInspectionDependencies, detail: Detai
       permit2Allowance: amount(entry.permit2Allowance, detail.postStateObservationId), permit2Expiration: parseUnsignedDecimal(entry.permit2Expiration) }),
     effectComparison: "unavailable" as const,
   };
-  const verification = evaluateReceiptEffects(complete);
-  return receiptInspectionDataSchema.parse({ ...complete, effectComparison: verification.comparison, additionalTokenEffects: verification.additionalTokenEffects });
+  const verification = evaluateReceiptEffects(complete, observedEffects ? "decoded_events" : "complete_logs");
+  return { ...complete, effectComparison: verification.comparison, additionalTokenEffects: verification.additionalTokenEffects };
 };
 
 export const createReceiptInspector = (dependencies: ReceiptInspectionDependencies) => Object.freeze({
-  async inspect(input: ReceiptInspectionInput, context: ChainInvocationContext, publish: (value: ReceiptInspectionSuccess) => Promise<void>,
-    observeStatus: (status: ReceiptInspectionSuccess["data"]["status"]) => void): Promise<ReceiptInspectionSuccess> {
-    const observed = await dependencies.chain.transactions.readTransaction(context, input.transactionHash);
+  async inspect(input: ReceiptInspectionInput, context: ChainInvocationContext,
+    publish: (value: ReceiptInspectionSuccess, reads: ReceiptDetailReads | undefined) => Promise<void>,
+    observeStatus: (status: ReceiptInspectionSuccess["data"]["status"]) => void,
+    headers = new BlockIdentities(input.account.chainId)): Promise<ReceiptInspectionSuccess> {
+    const observed = await dependencies.chain.transactions.readTransaction(context, input.transactionHash, headers);
     observeStatus(observed.status);
     const initial = observed.status === "included" ? factsFromReceipt(dependencies, input, observed.value) : undefined;
-    const definition = initial && usesQualifiedEthereumReceipt(initial.raw)
-      ? qualifiedReceiptInspectionCapability : initial?.raw.usdcLogCoverage !== undefined
+    const observedEffects = observed.status === "reorged" || (initial !== undefined && usesObservedSwapOrApproval(initial.raw));
+    const definition = observedEffects ? observedReceiptInspectionCapability :
+      initial && usesQualifiedEthereumReceipt(initial.raw) ? qualifiedReceiptInspectionCapability : initial?.raw.usdcLogCoverage !== undefined
         ? ethereumOrdinaryReceiptInspectionCapability : receiptInspectionCapability;
+    let comparisonReads: ReceiptDetailReads | undefined;
     let detailFailure: {error: unknown} | undefined;
     const binding = bindCapability({
       definition, errorRegistry: receiptActivityErrorRegistry,
@@ -314,7 +325,7 @@ export const createReceiptInspector = (dependencies: ReceiptInspectionDependenci
           let detail: Exclude<ReceiptInspectionSuccess["data"], {status: "included"}>;
           if (observed.status === "not_found") detail = { account: input.account, transactionHash: input.transactionHash, status: "not_found" as const };
           else if (observed.status === "reorged") detail = { account: input.account, transactionHash: input.transactionHash,
-            status: "reorged" as const, nonce: observed.transaction.nonce, canonicalBlock: observed.canonicalBlock };
+            status: "reorged" as const, actualSender: observed.transaction.from, nonce: observed.transaction.nonce, canonicalBlock: observed.canonicalBlock };
           else {
             let actualRequestCommitment = null;
             try { actualRequestCommitment = dynamicFeeRequestCommitment(dynamicFeeRequestFromTransaction(observed.transaction)); } catch { /* Unsupported envelope. */ }
@@ -324,19 +335,20 @@ export const createReceiptInspector = (dependencies: ReceiptInspectionDependenci
           }
           const target = observations.bind(receiptInspectionEvidence.quantity.declaration);
           observations.record(target.slot, {source: dependencies.chain.transactions.observationAuthority,
-            claims: [{role: target.roles.value, value: receiptQuantityClaim(detail)}]});
+            claims: [{role: target.roles.value, value: observedEffects ? observedReceiptQuantityClaim(detail) : receiptQuantityClaim(detail)}]});
           return {status: "success", data: detail};
         }
 
         if (!initial) throw new TypeError("The included receipt observation is missing.");
         let detail = initial;
+        comparisonReads = {units: new Map(), incompletePostState: new Map()};
         const qualified = definition === qualifiedReceiptInspectionCapability;
         let initialQuantityId: ObservationId | undefined;
         try {
           const result = await readDetails(dependencies, observed.value, detail, context, observations, qualified, () => {
             initialQuantityId = recordReceiptObservation(observations, receiptInspectionEvidence.quantity,
               dependencies.chain.transactions.observationAuthority, receiptQuantityClaim(detail.raw), detail.raw.block);
-          }, partial => {detail = partial;});
+          }, partial => {detail = partial;}, comparisonReads);
           detail = result.detail;
           detailFailure = result.failure;
         } catch (error) {
@@ -352,7 +364,7 @@ export const createReceiptInspector = (dependencies: ReceiptInspectionDependenci
         let raw = detail.raw;
         let finalityId: IncludedReceiptData["finalityObservationId"] = null;
         try {
-          raw = {...raw, finality: await dependencies.chain.transactions.finality(context, raw.block)};
+          raw = {...raw, finality: await dependencies.chain.transactions.finality(context, raw.block, headers)};
         } catch (error) {
           const code = normalizeReceiptActivityFailure(error, context.signal).error.code;
           if (context.signal.aborted || code === "source_inconsistent") return {status: "failure", code, issues: []};
@@ -362,14 +374,14 @@ export const createReceiptInspector = (dependencies: ReceiptInspectionDependenci
           finalityId = observations.record(bound.slot, {source: dependencies.chain.transactions.observationAuthority,
             claims: [{role: bound.roles.value, value: captureCanonicalJson(receiptFinalityClaim(raw)), chainAnchor: raw.block}]});
         }
-        return {status: "success", data: publishFacts(dependencies, {...detail, raw}, observations, finalityId, initialQuantityId)};
+        return {status: "success", data: publishFacts(dependencies, {...detail, raw}, observations, finalityId, observedEffects, initialQuantityId)};
       },
     });
     const result = await new CapabilityBindingRegistry(new CapabilityRegistry([definition]), [binding])
       .invoke(definition, input, {signal: context.signal});
     if (!result.ok) throw new ReceiptActivityError(result.error.code);
     const inspection = admitReceiptInspection(input, result);
-    await publish(inspection);
+    await publish(inspection, comparisonReads);
     if (detailFailure) throw detailFailure.error;
     return inspection;
   },

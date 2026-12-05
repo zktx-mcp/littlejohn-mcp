@@ -138,7 +138,7 @@ export function createEthereumExchangeDeployment(deps: EthereumExchangeDependenc
     chainId:ethereumMainnetId,poolManager:deployment.poolManager,permit2:deployment.permit2,router:deployment.router,
     nativePoolId:parseHash32(pool.poolId),decode:evm.decode,allowances:evm,
     actions:{
-      swap({input, initial, connection, session, reviewedGasLimit}) {
+      swap({input, headers, initial, connection, session, reviewedGasLimit}) {
         const request=ethereumExchangeRequestSchema.parse(input.request);
         if (request.poolId!==pool.poolId) throw new ExchangeError("exchange_pool_unsupported");
         const account=initial.account;
@@ -153,7 +153,7 @@ export function createEthereumExchangeDeployment(deps: EthereumExchangeDependenc
           const observed=await observeAtBlock(context,block,account.address,{input:intent.input.token,output:intent.output.token},true);
           const {state}=observed;
           if (!state.slot0 || state.slot0.sqrtPriceX96==="0") throw new ExchangeError("exchange_conditions_unmet");
-          const predecessor=request.replaces===undefined ? undefined : await readPendingReplacement(pendingDependencies,context,request.replaces,account);
+          const predecessor=request.replaces===undefined ? undefined : await readPendingReplacement(pendingDependencies,context,request.replaces,account,headers);
           if (predecessor===undefined ? state.confirmedNonce!==state.pendingNonce : predecessor.request.nonce!==state.confirmedNonce) {
             throw new ExchangeError("exchange_conditions_unmet");
           }
@@ -180,11 +180,11 @@ export function createEthereumExchangeDeployment(deps: EthereumExchangeDependenc
           },unsigned,session);
         };
       },
-      replace_fees({input,initial,connection,session}) {
+      replace_fees({input,headers,initial,connection,session}) {
         const request=feeReplacementRequestSchema.parse(input.request);
         const account=initial.account;
         return async (context,block) => {
-          const pending=await readPendingReplacement(pendingDependencies,context,request.transactionHash,account);
+          const pending=await readPendingReplacement(pendingDependencies,context,request.transactionHash,account,headers);
           const {conditions}=pending;
           higherFees(pending.reference.fees,request.fees);
           const tokens=conditions.kind==="swap" ? {input:conditions.tokenIn,output:conditions.tokenOut} : {input:conditions.token};

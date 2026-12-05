@@ -29,6 +29,7 @@ import { ledgerRevisionSchema, ledgerRevisionMaximum } from "../receipt-activity
 import { ReceiptActivityError } from "../receipt-activity/errors.js";
 import { receiptActivityLimits } from "../receipt-activity/limits.js";
 import { recordReceiptInspection, type LedgerInspectionInput, type LedgerInspectionCommit, transactionLedgerRecordSchema, assertLedgerTransition, type TransactionLedgerRecord, type TransactionLedgerStore } from "../receipt-activity/contracts.js";
+import {getChainOperationFailure} from "../chain/errors.js";
 
 import {canonicalJsonStringify, captureCanonicalJson, compareCodePointSequences, isStrictlyOrderedUnique, decodeCanonicalBase64Url, deepFreezeValue, operationIdByteLength, operationIdSchema, parseHash32, parseCapabilityDataAt, parseUtcTimestamp, sha256Bytes, tokenDisplayTextLimits, type CanonicalJson, type UnsignedDecimal, type UtcTimestamp} from "../core/index.js";
 import {erc20AssetIdentitySchema} from "../evm/amounts.js";
@@ -1969,16 +1970,17 @@ export class ProductDatabase {
         }
         const scanChanged = input.scanRevision !== undefined && input.scanRevision !== revision;
         const status = input.inspection.data.status;
-        const matchedHold = (status === "pending" || status === "included") && input.recovery &&
-          this.readSendHold(input.account) === input.recovery.generation ? input.recovery : null;
+        const correlated = input.recovery && this.readSendHold(input.account) === input.recovery.generation ? input.recovery : null;
+        const matchedHold = status === "pending" || status === "included" ? correlated : null;
 
-        const {record, foreignSender} = recordReceiptInspection(stored, input, matchedHold, clock);
+        const {record, foreignSender} = recordReceiptInspection(stored, input, matchedHold, clock, correlated?.reorg ?? null);
         const nextRevision = record && !foreignSender ? this.persistLedgerChange(stored, record, revision) : revision;
         if (matchedHold) this.releaseSendHold(input.account, matchedHold.generation);
-        return {record, revision:nextRevision, scanChanged, released:matchedHold !== null, foreignSender};
+        return {record, revision:nextRevision, scanChanged, hold:matchedHold ? "released" : correlated ? "retained" : null, foreignSender};
       });
     } catch (error) {
       if (error instanceof ReceiptActivityError) throw error;
+      if (getChainOperationFailure(error)?.error.code === "source_inconsistent") throw new ReceiptActivityError("source_inconsistent");
       throw storageError(error);
     }
   }

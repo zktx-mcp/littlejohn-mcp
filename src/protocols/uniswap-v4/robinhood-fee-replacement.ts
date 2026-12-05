@@ -15,12 +15,12 @@ import type { ExchangeActionContext, ExchangeBlockReader } from "../../review/pr
 import type { RobinhoodExchangeDependencies } from "./robinhood-execution.js";
 
 export function readRobinhoodFeeReplacement(dependencies: RobinhoodExchangeDependencies,
-  {input, signal, initial, connection, session}: ExchangeActionContext): ExchangeBlockReader {
+  {input, headers, signal, initial, connection, session}: ExchangeActionContext): ExchangeBlockReader {
   const request = feeReplacementRequestSchema.parse(input.request);
   const account = initial.account;
   return async (chainContext, block) => {
     const {reads, transactions, evm} = dependencies;
-    const pending = await readPendingReplacement(dependencies, chainContext, request.transactionHash, account);
+    const pending = await readPendingReplacement(dependencies, chainContext, request.transactionHash, account, headers);
     const nonce = await transactions.nonce(chainContext, block, account.address);
     if (nonce.confirmed !== pending.request.nonce) throw new ExchangeError("exchange_replacement_unavailable");
     try { assertHigherReplacementFees(pending.reference.fees, request.fees); }

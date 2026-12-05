@@ -34,6 +34,7 @@ const readCapabilityConstructionRules = Object.freeze([
   { ownerFile: resolve("src/token-catalog/contract-schema.ts"), capabilityName: "tokenInspectCapability" },
   { ownerFile: resolve("src/protocols/uniswap-v4/pools.ts"), capabilityName: "uniswapV4PoolsCapability" },
   { ownerFile: resolve("src/receipt-activity/contracts.ts"), capabilityName: "receiptInspectionCapability" },
+  { ownerFile: resolve("src/receipt-activity/contracts.ts"), capabilityName: "observedReceiptInspectionCapability" },
   { ownerFile: resolve("src/receipt-activity/contracts.ts"), capabilityName: "qualifiedReceiptInspectionCapability" },
   { ownerFile: resolve("src/receipt-activity/contracts.ts"), capabilityName: "ethereumOrdinaryReceiptInspectionCapability" },
   { ownerFile: resolve("src/review/observation-contract.ts"), capabilityName: "exchangeObservationCapability" },
@@ -563,7 +564,8 @@ const readCapabilityConstructionViolations = (program: ts.Program): readonly str
       versionProperty !== undefined &&
       ts.isPropertyAssignment(versionProperty) &&
       ts.isStringLiteral(versionProperty.initializer) &&
-      versionProperty.initializer.text === (capabilityName === "ethereumOrdinaryReceiptInspectionCapability" ? "5" :
+      versionProperty.initializer.text === (capabilityName === "observedReceiptInspectionCapability" ? "6" :
+        capabilityName === "ethereumOrdinaryReceiptInspectionCapability" ? "5" :
         capabilityName === "qualifiedReceiptInspectionCapability" ? "4" :
         capabilityName === "uniswapV4PoolsCapability" || capabilityName === "receiptInspectionCapability" || capabilityName === "ethereumExchangeObservationCapability" ? "2" : "1");
   };

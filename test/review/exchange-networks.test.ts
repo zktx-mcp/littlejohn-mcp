@@ -1,3 +1,4 @@
+import {BlockIdentities} from "../../src/chain/block-identities.js";
 import Database from "better-sqlite3";
 import {describe, expect, it, vi} from "vitest";
 import {createChainInvocationLifecycle, createErc20CallEncoder} from "../../src/chain/index.js";
@@ -99,7 +100,7 @@ describe("exchange network ownership", () => {
       expect(()=>owner.recordWalletTransaction(reservation,{reference:eth.reference,transactionHash:eth.hash,receivedAt:deps.clock.now()})).toThrow();
       raw.exec("DROP TRIGGER refuse_first_hash");
       expect(await start()).toMatchObject({state:"blocked",failure:{error:{code:"exchange_transaction_unobserved"}}});
-      expect(readHash.mock.calls).toEqual([[expect.anything(),eth.hash]]);
+      expect(readHash.mock.calls).toEqual([[expect.anything(),eth.hash,expect.any(BlockIdentities)]]);
       expect(ledger.readSendHold(eth.account)).toBe(generation);
       expect(ledger.read(eth.account,eth.hash)).toBeNull();
       expect(otherHold).not.toHaveBeenCalled();

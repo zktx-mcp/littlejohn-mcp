@@ -13,6 +13,8 @@ import { normalizeIncludedTransaction, normalizeRpcTransaction } from "../../src
 import { serializeDynamicFeeRequest, type TransactionChainReadPort } from "../../src/chain/transaction-reads.js";
 import { ProductDatabase } from "../../src/runtime/database.js";
 import { ReceiptActivity } from "../../src/receipt-activity/application.js";
+import { receiptActivityFailureCode } from "../../src/receipt-activity/errors.js";
+import { getRuntimeOperationFailure } from "../../src/runtime/errors.js";
 import { createReadyExchangeReview } from "../../src/review/contracts.js";
 import { createReviewedRequestReference } from "../../src/review/request-reference.js";
 import { createExchangeFixture } from "../review/fixture.js";
@@ -29,6 +31,31 @@ const reconcile = async (test: Awaited<ReturnType<typeof fixture>>) => {
 };
 const qty = (value: string | bigint) => `0x${BigInt(value).toString(16)}`;
 describe("transaction ledger and receipt process", () => {
+  it.each(["legacy", "dynamic"] as const)("retains the receipt gas charge for a discounted %s transaction", async kind => {
+    const test = await fixture();
+    try {
+      if (kind === "dynamic") {
+        test.receive();
+        // The reviewed type-2 request has a priority cap of one wei per gas.
+        test.receipt.effectiveGasPrice = "0x0";
+      } else {
+        Object.assign(test.tx, {type: "0x1", gasPrice: "0x9"});
+        test.receipt.type = "0x1";
+        test.receipt.effectiveGasPrice = "0x3";
+      }
+      const {account} = test.reference;
+      const result = await test.activity.inspect(account, test.hash, new AbortController().signal);
+      expect(result).toMatchObject({status: "observed", record: {inspection: {data: {
+        status: "included", execution: "success", requestComparison: kind === "dynamic" ? "matched" : "unavailable",
+        fees: {gasUsed: "21000", effectiveGasPrice: kind === "dynamic" ? "0" : "3",
+          amount: {raw: kind === "dynamic" ? "0" : "63000"}},
+      }}}});
+      await test.reopen();
+      expect(test.activity.get(account, test.hash)).toEqual(result.record);
+      expect(test.activity.list(account).records).toEqual([result.record]);
+    } finally { await test.close(); }
+  });
+
   it("reads a large ledger and rejects corrupt or orphaned rows when accessed", async () => {
     const test = await fixture(); const raw = new Database(test.path);
     try {
@@ -278,6 +305,245 @@ describe("transaction ledger and receipt process", () => {
       expect(saved()).toEqual(original);
       expect(walletRequest).toHaveBeenCalledTimes(1);
     } finally {sql.close();await app.close();await test.close();}
+  });
+
+  it.each(["reorged", "included"] as const)("leaves another account's first reorg lookup unrecorded and admits the sender's %s lookup", async next => {
+    const test = await fixture();
+    const sender = test.reference.account;
+    const other = {...sender, address: parseEvmAddress("0x" + "46".repeat(20))};
+    const signal = new AbortController().signal;
+    try {
+      const included = normalizeIncludedTransaction(test.tx, test.receipt, test.block, sender.chainId);
+      const reorg = {status: "reorged" as const, transaction: included.transaction,
+        canonicalBlock: {...included.block, blockHash: parseHash32("0x" + "e9".repeat(32))}};
+      const read = vi.spyOn(test.transactions, "readTransaction").mockResolvedValueOnce(reorg);
+      expect(await test.activity.inspect(other, test.hash, signal)).toMatchObject({
+        status: "unavailable", observation: "reorged", record: null, failure: {error: {code: "source_inconsistent"}},
+      });
+      expect(test.activity.currentRevision(other)).toBe("0");
+      expect(test.activity.list(other).records).toEqual([]);
+      expect(test.activity.get(sender, test.hash)).toBeNull();
+
+      if (next === "reorged") read.mockResolvedValueOnce(reorg);
+      const result = await test.activity.inspect(sender, test.hash, signal);
+      expect(result).toMatchObject({status: "observed", record: {account: sender, origin: {kind: "user_lookup"},
+        observedTransaction: next === "reorged" ? null : {sender: sender.address, nonce: "1"},
+        inspection: {data: {status: next, nonce: "1"}}}});
+      expect(test.activity.currentRevision(sender)).toBe("1");
+      await test.reopen();
+      expect(test.activity.get(sender, test.hash)).toEqual(result.record);
+      expect(test.activity.list(sender).records).toEqual([result.record]);
+      expect(test.activity.get(other, test.hash)).toBeNull();
+    } finally { await test.close(); }
+  });
+
+  it("compares the sender and nonce of a subsequent observation with the stored reorg", async () => {
+    const test = await fixture();
+    const account = test.reference.account;
+    const signal = new AbortController().signal;
+    try {
+      const included = normalizeIncludedTransaction(test.tx, test.receipt, test.block, account.chainId);
+      const read = vi.spyOn(test.transactions, "readTransaction").mockResolvedValueOnce({status: "reorged", transaction: included.transaction,
+        canonicalBlock: {...included.block, blockHash: parseHash32("0x" + "e9".repeat(32))}});
+      const first = await test.activity.inspect(account, test.hash, signal);
+      expect(first).toMatchObject({status: "observed", record: {observedTransaction: null, inspection: {
+        data: {status: "reorged", actualSender: account.address, nonce: "1"}}}});
+      await test.reopen();
+      const revision = test.activity.currentRevision(account);
+      const other = parseEvmAddress("0x" + "46".repeat(20));
+      read.mockResolvedValueOnce({status: "pending", transaction: normalizeRpcTransaction({...test.tx, from:other,
+        blockHash:null, blockNumber:null, transactionIndex:null}, account.chainId)});
+      await expect(reconcile(test)).rejects.toSatisfy((error: unknown) => receiptActivityFailureCode(error) === "source_inconsistent");
+      expect(test.activity.currentRevision(account)).toBe(revision);
+      test.tx.nonce = "0x8";
+      expect(await test.activity.inspect(account, test.hash, signal)).toMatchObject({
+        status: "unavailable", observation: "included", failure: {error: {code: "source_inconsistent"}}, record: first.record,
+      });
+      expect(test.activity.currentRevision(account)).toBe(revision);
+      expect(test.activity.list(account).records).toEqual([first.record]);
+      test.tx.nonce = "0x1";
+      expect(await test.activity.inspect(account, test.hash, signal)).toMatchObject({status: "observed",
+        record: {observedTransaction: {sender: account.address, nonce: "1"}, inspection: {data: {status: "included", nonce: "1"}}}});
+    } finally { await test.close(); }
+  });
+
+  it("checks a delayed pending observation against a reorg admitted during the same live hold", async () => {
+    const test = await fixture();
+    const account = test.reference.account;
+    const signal = new AbortController().signal;
+    let resume!: () => void, started!: () => void;
+    const paused = new Promise<void>(resolve => {resume = resolve;});
+    const reading = new Promise<void>(resolve => {started = resolve;});
+    let delayed: Promise<unknown> | undefined;
+    try {
+      const reservation = reserveFixtureSend(test.activity, account);
+      expect(() => test.activity.recordWalletTransaction(reservation,{
+        reference:test.reference, transactionHash:test.hash, receivedAt:null,
+      })).toThrow();
+      test.activity.releaseWalletTransaction(reservation);
+      const store = test.database.transactionLedgerStore();
+      const generation = store.readSendHold(account);
+      expect(generation).not.toBeNull();
+      const pending = {...test.tx, blockHash:null, blockNumber:null, transactionIndex:null};
+      const other = parseEvmAddress("0x" + "46".repeat(20));
+      const included = normalizeIncludedTransaction(test.tx,test.receipt,test.block,account.chainId);
+      const canonicalBlock = {...included.block,blockHash:parseHash32("0x"+"e9".repeat(32))};
+      const reorg = {status:"reorged" as const,transaction:included.transaction,canonicalBlock};
+      const read = vi.spyOn(test.transactions,"readTransaction")
+        .mockImplementationOnce(async () => {
+          started();
+          await paused;
+          return {status:"pending",transaction:normalizeRpcTransaction({...pending,from:other}, account.chainId)};
+        }).mockResolvedValueOnce(reorg);
+      const revision = test.activity.currentRevision(account);
+      delayed = reconcile(test);
+      await reading;
+      await reconcile(test);
+      expect(test.activity.get(account,test.hash)).toBeNull();
+      resume();
+      await expect(delayed).rejects.toSatisfy((error: unknown) => receiptActivityFailureCode(error) === "source_inconsistent");
+      for (const change of [{transaction:{...included.transaction,nonce:parseUnsignedDecimal("8")}},
+        {canonicalBlock:{...canonicalBlock,blockTimestamp:test.deps.clock.now()}}]) {
+        read.mockResolvedValueOnce({...reorg,...change});
+        await expect(reconcile(test)).rejects.toSatisfy((error: unknown) => receiptActivityFailureCode(error) === "source_inconsistent");
+      }
+      expect(test.activity.get(account,test.hash)).toBeNull();
+      expect(test.activity.currentRevision(account)).toBe(revision);
+      expect(store.readSendHold(account)).toBe(generation);
+      read.mockResolvedValueOnce({status:"pending",transaction:normalizeRpcTransaction(pending,account.chainId)});
+      expect(await reconcile(test)).toEqual([{status:"pending",transactionHash:test.hash,nonce:"1"}]);
+      expect(test.activity.get(account,test.hash)?.origin.kind).toBe("wallet_recovered");
+      expect(store.readSendHold(account)).toBeNull();
+    } finally {
+      resume();
+      if (delayed) await Promise.allSettled([delayed]);
+      await test.close();
+    }
+  });
+
+  it("does not retain a reorg observation whose ledger write rolled back", async () => {
+    const test = await fixture();
+    const account = test.reference.account;
+    const db = new Database(test.path);
+    const signal = new AbortController().signal;
+    try {
+      const reservation = reserveFixtureSend(test.activity, account);
+      expect(() => test.activity.recordWalletTransaction(reservation,{
+        transactionHash:test.hash, reference:test.reference, receivedAt:null,
+      })).toThrow();
+      test.activity.releaseWalletTransaction(reservation);
+      const store = test.database.transactionLedgerStore();
+      const generation = store.readSendHold(account);
+      expect(generation).not.toBeNull();
+      const included = normalizeIncludedTransaction(test.tx,test.receipt,test.block,account.chainId);
+      const read = vi.spyOn(test.transactions,"readTransaction").mockResolvedValueOnce({status:"reorged",transaction:included.transaction,
+        canonicalBlock:{...included.block,blockHash:parseHash32("0x"+"e9".repeat(32))}});
+      db.exec("CREATE TRIGGER reject_reorg BEFORE INSERT ON transaction_ledger BEGIN SELECT RAISE(ABORT,'fixture'); END");
+      expect(await test.activity.inspect(account,test.hash,signal)).toMatchObject({
+        status:"unavailable",record:null,failure:{error:{code:"runtime_state_unavailable"}},
+      });
+      expect(store.readSendHold(account)).toBe(generation);
+      db.exec("DROP TRIGGER reject_reorg");
+      const other = parseEvmAddress("0x"+"46".repeat(20));
+      read.mockResolvedValueOnce({status:"pending",transaction:normalizeRpcTransaction({...test.tx, from:other,
+        blockHash:null, blockNumber:null, transactionIndex:null},account.chainId)});
+      expect(await reconcile(test)).toEqual([]);
+      expect(store.readSendHold(account)).toBeNull();
+      expect(test.activity.get(account,test.hash)).toBeNull();
+    } finally { db.close(); await test.close(); }
+  });
+
+  it("preserves a successor hold when an in-flight lookup of the same hash returns", async () => {
+    const test = await fixture();
+    const account = test.reference.account;
+    const store = test.database.transactionLedgerStore();
+    const hold = () => {
+      const reservation = reserveFixtureSend(test.activity,account);
+      expect(() => test.activity.recordWalletTransaction(reservation,{
+        reference:test.reference,transactionHash:test.hash,receivedAt:null,
+      })).toThrow();
+      test.activity.releaseWalletTransaction(reservation);
+      const generation = store.readSendHold(account);
+      expect(generation).not.toBeNull();
+      return generation;
+    };
+    let resume!: () => void, started!: () => void;
+    const paused = new Promise<void>(resolve => {resume = resolve;});
+    const reading = new Promise<void>(resolve => {started = resolve;});
+    let delayed: Promise<unknown> | undefined;
+    try {
+      const first = hold();
+      const other = parseEvmAddress("0x"+"46".repeat(20));
+      const foreign = {status:"pending" as const,transaction:normalizeRpcTransaction({...test.tx, from:other,
+        blockHash:null,blockNumber:null,transactionIndex:null},account.chainId)};
+      vi.spyOn(test.transactions,"readTransaction").mockImplementationOnce(async () => {started(); await paused; return foreign;})
+        .mockResolvedValueOnce(foreign);
+      delayed = reconcile(test);
+      await reading;
+      expect(await reconcile(test)).toEqual([]);
+      expect(store.readSendHold(account)).toBeNull();
+      const second = hold();
+      expect(second).not.toBe(first);
+      resume();
+      await delayed;
+      expect(store.readSendHold(account)).toBe(second);
+      expect(test.activity.sendHold(account)).toBe("known_hash");
+      expect(test.activity.get(account,test.hash)).toBeNull();
+    } finally {
+      resume();
+      if (delayed) await Promise.allSettled([delayed]);
+      await test.close();
+    }
+  });
+
+  it("recovers a held hash only when its pending nonce agrees with the displaced transaction", async () => {
+    const test = await fixture();
+    const account = test.reference.account;
+    const signal = new AbortController().signal;
+    try {
+      const reservation = reserveFixtureSend(test.activity, account);
+      expect(() => test.activity.recordWalletTransaction(reservation, {
+        transactionHash: test.hash, reference: test.reference, receivedAt: null,
+      })).toThrow();
+      test.activity.releaseWalletTransaction(reservation);
+      const store = test.database.transactionLedgerStore();
+      const generation = store.readSendHold(account);
+      expect(generation).not.toBeNull();
+      const included = normalizeIncludedTransaction(test.tx, test.receipt, test.block, account.chainId);
+      const read = vi.spyOn(test.transactions, "readTransaction").mockResolvedValue({status: "reorged", transaction: included.transaction,
+        canonicalBlock: {...included.block, blockHash: parseHash32("0x" + "e9".repeat(32))}});
+      await reconcile(test);
+      expect(test.activity.get(account, test.hash)).toBeNull();
+      const prior = await test.activity.inspect(account, test.hash, signal);
+      expect(prior).toMatchObject({status: "observed",
+        record: {origin: {kind: "user_lookup"}, observedTransaction: null, inspection: {data: {status: "reorged", nonce: "1"}}}});
+      expect(store.readSendHold(account)).toBe(generation);
+      expect(test.activity.sendHold(account)).toBe("known_hash");
+      const revision = test.activity.currentRevision(account);
+      const pending = {...test.tx, blockHash: null, blockNumber: null, transactionIndex: null};
+      read.mockResolvedValue({status: "pending", transaction: normalizeRpcTransaction({...pending, nonce: "0x8"}, account.chainId)});
+      const events: TransactionDependencyEvent[] = [];
+      await expect(test.activity.reconcileAccount(account, signal, event => events.push(event)))
+        .rejects.toSatisfy((error: unknown) => receiptActivityFailureCode(error) === "source_inconsistent");
+      expect(events.map(event => event.kind)).toEqual(["begin"]);
+      expect(test.activity.get(account, test.hash)).toEqual(prior.record);
+      expect(test.activity.currentRevision(account)).toBe(revision);
+      expect(store.readSendHold(account)).toBe(generation);
+      read.mockResolvedValue({status: "pending", transaction: normalizeRpcTransaction(pending, account.chainId)});
+      expect(await reconcile(test)).toEqual([{status: "pending", transactionHash: test.hash, nonce: "1"}]);
+      expect(store.readSendHold(account)).toBeNull();
+      await test.reopen();
+      const recovered = test.activity.get(account, test.hash);
+      expect(recovered).toMatchObject({origin: {kind: "wallet_recovered"}, observedTransaction: {sender: account.address, nonce: "1"},
+        inspection: {data: {status: "reorged", nonce: "1"}}});
+      const db = new Database(test.path);
+      try {
+        db.prepare("UPDATE transaction_ledger SET record_json = ? WHERE transaction_hash = ?").run(
+          canonicalJsonStringify(captureCanonicalJson({...recovered, observedTransaction: {sender: account.address, nonce: "8"}})), test.hash);
+        expect(() => test.activity.get(account, test.hash)).toThrowError(expect.toSatisfy(
+          (error: unknown) => getRuntimeOperationFailure(error)?.error.code === "runtime_state_unavailable"));
+      } finally { db.close(); }
+    } finally { await test.close(); }
   });
 
   it("preserves a wallet hash's owner and the independent receipt of a different sender", async () => {

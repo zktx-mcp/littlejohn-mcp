@@ -4,7 +4,9 @@ import {ChainOperationError} from "../../src/chain/errors.js";
 import {createPinnedEvmReadPort} from "../../src/chain/protocol-reads.js";
 import {createBoundedRpcRequester} from "../../src/chain/rpc.js";
 import {normalizeIncludedTransaction,normalizeRpcBlockAnchor,normalizeRpcTransaction} from "../../src/chain/normalization.js";
-import {serializeDynamicFeeRequest} from "../../src/chain/transaction-reads.js";
+import {createTransactionChainReadPort,serializeDynamicFeeRequest} from "../../src/chain/transaction-reads.js";
+import {exchangeFailureCode} from "../../src/review/errors.js";
+import {ReceiptActivity} from "../../src/receipt-activity/application.js";
 import type {NativeSwapReceipt} from "../../src/receipt-activity/native-swap.js";
 import {createReceiptInspector} from "../../src/receipt-activity/inspection.js";
 import {createGethNativeTransferSource} from "../../src/receipt-activity/geth-transfer-source.js";
@@ -33,7 +35,7 @@ import {createPresentationSnapshot} from "../../src/runtime/presentation-snapsho
 import {createOperationId} from "../../src/runtime/operation-id.js";
 import {createOwnerInstanceId} from "../../src/runtime/runtime-identity.js";
 import {walletConnectionDataSchema} from "../../src/wallet/connection-contract.js";
-import {createReceiptLedgerFixture} from "../receipt-activity/fixture.js";
+import {createReceiptLedgerFixture,reserveFixtureSend} from "../receipt-activity/fixture.js";
 import {activeWalletFixturePort} from "../wallet/account-fixture.js";
 import {transactionAttempt} from "../wallet/transaction-attempt-fixture.js";
 import {canonicalJsonStringify, captureCanonicalJson} from "../../src/core/client.js";
@@ -92,12 +94,11 @@ async function setup(otherToken = parseEvmAddress("0x"+"ce".repeat(20)), traceFe
   const receipt={transactionHash:hash,...position,type:"0x2",status:"0x1",cumulativeGasUsed:"0x5208",gasUsed:"0x5208",
     effectiveGasPrice:"0x5",contractAddress:null};
   const lifecycle=createChainInvocationLifecycle(signal);
-  let sameTimeChild = false;
+  let latest = block;
   const rpc=createBoundedRpcRequester({url:"https://ethereum.invalid",fetch:async(_url,init)=>{
     const {method,params,id}=JSON.parse(String(init?.body));
     if (method!=="eth_chainId" && method!=="eth_getBlockByNumber") throw Error("Unplanned fixture RPC: "+method);
-    const head= sameTimeChild && params[0]==="latest"
-      ? {...block, number:"0x65", hash:"0x"+"ec".repeat(32), parentHash:block.hash} : block;
+    const head = params[0] === "latest" ? latest : block;
     return new Response(JSON.stringify({jsonrpc:"2.0",id,result:method==="eth_chainId"?"0x1":head}));
   }});
   const source=deps.transactions.observationAuthority;
@@ -111,7 +112,7 @@ async function setup(otherToken = parseEvmAddress("0x"+"ce".repeat(20)), traceFe
     [usdc]:deployment.codes.usdc,[deployment.usdcImplementation]:deployment.codes.usdcImplementation,
   }));
   const word=(n:bigint)=>codec.encodeParameters([{type:"uint256"}],[n]);
-  const state={erc20:100n,permit:100n,paused:false,blacklisted:false,admin:parseEvmAddress("0x"+"ef".repeat(20)),
+  const state={balance:100n,erc20:100n,permit:100n,paused:false,blacklisted:false,admin:parseEvmAddress("0x"+"ef".repeat(20)),
     value:"10000000", walletResponse:{status:"wallet_rejected"} as WalletTransactionResponse,
     receiptFinality:"finalized" as "safe"|"finalized", receiptDecimals:"6" as string|null, receiptAllowanceUnavailable:false, otherUnitFails:false, otherUnitMalformed:false,
     onReceiptDecimals:undefined as (()=>void|Promise<void>)|undefined,
@@ -147,7 +148,7 @@ async function setup(otherToken = parseEvmAddress("0x"+"ce".repeat(20)), traceFe
       let value;
       if (method===selector("paused()") && request.to===usdc) value=word(state.paused?1n:0n);
       else if (method===selector("isBlacklisted(address)") && request.to===usdc) value=word(state.blacklisted?1n:0n);
-      else if (method===selector("balanceOf(address)") && request.to===usdc) value=word(100n);
+      else if (method===selector("balanceOf(address)") && request.to===usdc) value=word(state.balance);
       else if (method===selector("allowance(address,address)") && request.to===usdc) {
         if (state.receiptAllowanceUnavailable && wallet.mock.calls.length>0) return {status:"reverted" as const};
         value=word(state.erc20);
@@ -166,7 +167,7 @@ async function setup(otherToken = parseEvmAddress("0x"+"ce".repeat(20)), traceFe
     balance:async()=>state.value,
     estimateGas:vi.fn(async()=>"21000"),
     simulate:vi.fn(async(..._args: Parameters<typeof deps.transactions.simulate>)=>({status:"returned" as const,data:word(1n)})),
-    readTransaction:vi.fn(async()=>state.predecessor??{status:"not_found" as const}),
+    readTransaction:vi.fn<typeof deps.transactions.readTransaction>(async()=>state.predecessor??{status:"not_found" as const}),
     finality:async()=>({status:state.receiptFinality,head:anchor}),
   };
   const active=await deps.activeWallet.capture();
@@ -200,7 +201,7 @@ async function setup(otherToken = parseEvmAddress("0x"+"ce".repeat(20)), traceFe
       inputAmount:direction==="sell"?"0.00000000000000001":"0.00001",outputAmount:direction==="sell"?"0.00002":"0.00000000000000002"},
     fees:{maxFeePerGas:"10",maxPriorityFeePerGas:"1"},deadline:"2027-01-01T00:00:00.000Z",...(gasLimit?{gasLimit}:{}),
   });
-  return {app,createApp,readTransfers,codec,request,state,tx,calls,wallet,account,hash,ledger,clock:deps.clock,setTime:base.setTime,
+  return {app,createApp,readTransfers,codec,request,state,tx,calls,wallet,account,hash,ledger,block,lifecycle,clock:deps.clock,setTime:base.setTime,
     inspectWithoutDeployment: () => lifecycle.run(signal, context =>
       createReceiptInspector({chain,codec,nativeUnitAuthority}).inspect({account,transactionHash:hash,reference:null},
         context,async()=>{},()=>{})),
@@ -208,7 +209,12 @@ async function setup(otherToken = parseEvmAddress("0x"+"ce".repeat(20)), traceFe
       normalizeIncludedTransaction({...wire,hash,input:wire.data,...position},
         {...receipt,from:account.address,to:wire.to,logs:logs.map((log,index)=>({...position,transactionHash:hash,
           logIndex:"0x"+index.toString(16),removed:false,...log}))},block,ethereumMainnetId),
-    useSameTimeChild(){sameTimeChild=true;},
+    advanceHead(number: string, seconds: number) {
+      const next = {...block, number, hash:"0x"+"ec".repeat(32),
+        timestamp:"0x"+(BigInt(block.timestamp)+BigInt(seconds)).toString(16),
+        parentHash:number === "0x65" ? block.hash : "0x"+"ed".repeat(32)};
+      latest = next;
+    },
     async close(){await app.close();await lifecycle.close();await base.close();await ledger.close();}};
 }
 
@@ -426,6 +432,39 @@ describe("qualified Ethereum V4 exchange",()=>{
       f.state.value="210010";
       expect(await f.app.exchange.start(f.request("sell","sent","21000"),signal)).toMatchObject({state:"ready_for_wallet_review"});
       expect(f.tx.estimateGas).toHaveBeenCalledOnce();
+    } finally {await f.close();}
+  });
+  it("retains an Ethereum replacement swap Review if the predecessor contradicts its block", async () => {
+    const f = await setup();
+    try {
+      const initial = await f.app.exchange.start(f.request("sell","sent"),signal);
+      if (initial.state !== "ready_for_wallet_review") throw Error(JSON.stringify(initial));
+      f.app.exchange.cancel(initial.observation.data.operationId);
+      const wire = serializeDynamicFeeRequest(f.tx.simulate.mock.calls[0]![2]);
+      const position = {blockNumber:f.block.number,blockHash:f.block.hash,transactionIndex:"0x0"};
+      let pending = true;
+      const differentTime = {...f.block,timestamp:"0x"+(BigInt(f.block.timestamp)+1n).toString(16)};
+      const port = createTransactionChainReadPort({chainId:ethereumMainnetId,lifecycle:f.lifecycle,
+        observationAuthority:f.tx.observationAuthority,rpc:{request:async method => {
+          if (method === "eth_getTransactionByHash") return {...wire,hash:f.hash,input:wire.data,...(pending ?
+            {blockNumber:null,blockHash:null,transactionIndex:null} : position)};
+          if (method === "eth_getTransactionReceipt") return {transactionHash:f.hash,from:wire.from,to:wire.to,type:"0x2",...position,
+            status:"0x1",cumulativeGasUsed:"0x5208",gasUsed:"0x5208",effectiveGasPrice:"0x5",contractAddress:null,logs:[]};
+          if (method === "eth_getBlockByHash" || method === "eth_getBlockByNumber") return differentTime;
+          throw Error("Unexpected predecessor RPC " + method);
+        }}});
+      f.tx.readTransaction.mockImplementation(port.readTransaction);
+      const request = ethereumExchangeRequestSchema.parse({...f.request("buy","sent"),replaces:f.hash,fees:{maxFeePerGas:"12",maxPriorityFeePerGas:"2"}});
+      const review = await f.app.exchange.start(request,signal);
+      if (review.state !== "ready_for_wallet_review") throw Error(JSON.stringify(review));
+      pending = false;
+      const confirm = () => f.app.exchange.confirm({review,initiatedBy:"cli"},signal);
+      await expect(confirm()).rejects.toSatisfy((e: unknown)=>exchangeFailureCode(e)==="source_inconsistent");
+      expect(f.app.exchange.get(review.observation.data.operationId)).toEqual(review);
+      expect(f.wallet).not.toHaveBeenCalled();
+      pending = true;
+      expect(await confirm()).toMatchObject({kind:"wallet_result",outcome:{status:"wallet_rejected"}});
+      expect(f.wallet).toHaveBeenCalledOnce();
     } finally {await f.close();}
   });
   it("preserves a pending Ethereum call for a fee-only replacement and allows a reviewed new call at its nonce",async()=>{
@@ -1192,21 +1231,181 @@ describe("qualified Ethereum V4 exchange",()=>{
     } finally {await f.close();}
   });
 
-  it("preserves the review when an Ethereum child has its parent's timestamp",async()=>{
+  it.each(["0x65", "0x66"])("preserves the review when Ethereum block %s repeats the review timestamp",async number=>{
     const f=await setup();
     try {
       const review=await f.app.exchange.start(f.request("sell","received"),signal);
       if (review.state!=="ready_for_wallet_review") throw Error(JSON.stringify(review));
-      f.useSameTimeChild();
+      f.advanceHead(number, 0);
       await expect(f.app.exchange.confirm({review,initiatedBy:"cli"},signal)).rejects.toThrow("Required source evidence is inconsistent.");
       expect(f.app.exchange.get(review.observation.data.operationId)).toEqual(review);
       expect(f.wallet).not.toHaveBeenCalled();
     } finally {await f.close();}
   });
 
+  it("sends the reviewed Ethereum request after height and time both advance",async()=>{
+    const f=await setup();
+    try {
+      const review=await f.app.exchange.start(f.request("sell","received"),signal);
+      if (review.state!=="ready_for_wallet_review") throw Error(JSON.stringify(review));
+      f.advanceHead("0x66", 1);
+      expect(await f.app.exchange.confirm({review,initiatedBy:"cli"},signal)).toMatchObject({kind:"wallet_result"});
+      expect(f.wallet).toHaveBeenCalledTimes(1);
+    } finally {await f.close();}
+  });
+
 });
 
 describe("Ethereum receipt evidence across execution settings", () => {
+  it("rejects a change in decimals on a repeated ordinary Ethereum receipt", async () => {
+    const f = await setup();
+    const subject = {account:f.account, transactionHash:f.hash};
+    let app = f.app;
+    try {
+      const review = await app.exchange.start(f.request("sell","received"),signal);
+      if (review.state !== "ready_for_wallet_review") throw Error(JSON.stringify(review));
+      const wire = serializeDynamicFeeRequest(f.tx.simulate.mock.calls[0]![2]);
+      expect(await app.exchange.confirm({review,initiatedBy:"cli"},signal)).toMatchObject({outcome:{status:"wallet_rejected"}});
+      const transfer = {address:usdc,topics:[keccak256FromUtf8("Transfer(address,address,uint256)"),
+        slotWord(deployment.poolManager),slotWord(f.account.address)],data:f.codec.encodeParameters([{type:"uint256"}],[20n])};
+      f.state.predecessor = {status:"included",value:f.include(wire,[transfer])};
+      await app.close();
+      app = f.createApp(false);
+      f.state.receiptFinality = "safe";
+      const inspect = () => app.activity.inspect(subject, signal);
+      expect((await inspect()).status).toBe("observed");
+      const first = app.activity.get(subject)!;
+      expect(first.inspection).toMatchObject({meta:{contractVersion:"5"}, data:{conditions:null,postState:[],
+        finality:{status:"safe"},movements:[{amount:{raw:"20",decimals:{value:"6"}}}]}});
+      const display = (row: typeof first) => transactionRecordSections(row).flatMap(s => s.lines);
+      expect(display(first)).toContain("Received: 0.00002 USDC.");
+      const store = () => f.ledger.database.transactionLedgerStore();
+      const revision = store().revision(f.account);
+      f.state.receiptDecimals = "7";
+      f.state.receiptFinality = "finalized";
+      expect(await inspect()).toMatchObject({status:"unavailable",failure:{error:{code:"source_inconsistent"}}});
+      await app.close();
+      await f.ledger.reopen();
+      app = f.createApp(false);
+      expect(app.activity.get(subject)).toEqual(first);
+      expect(store().revision(f.account)).toBe(revision);
+      expect(store().listReconciliation(f.account,null,1)).toHaveLength(1);
+      f.state.receiptDecimals = "6";
+      expect((await inspect()).status).toBe("observed");
+      const saved = app.activity.get(subject)!;
+      expect(display(saved)).toContain("Received: 0.00002 USDC.");
+      expect(saved.inspection?.data).toMatchObject({finality:{status:"finalized"}});
+      expect(store().listReconciliation(f.account,null,1)).toEqual([]);
+      expect(BigInt(store().revision(f.account))).toBe(BigInt(revision)+1n);
+    } finally {await app.close(); await f.close();}
+  });
+
+  it.each([7n,100n])("compares a delayed wallet lookup's partial USDC balance %s with its starting receipt", async balance => {
+    const f = await setup();
+    const subject = {account:f.account,transactionHash:f.hash};
+    let enter!: () => void, resume!: () => void;
+    const entered = new Promise<void>(resolve => {enter = resolve;});
+    const gate = new Promise<void>(resolve => {resume = resolve;});
+    let confirmation: ReturnType<typeof f.app.exchange.confirm> | undefined;
+    try {
+      f.state.erc20 = 0n;
+      f.state.receiptFinality = "safe";
+      const review = await f.app.exchange.start(f.request("buy","sent"),signal);
+      if (review.state !== "ready_for_wallet_review") throw Error(JSON.stringify(review));
+      const wire = serializeDynamicFeeRequest(f.tx.simulate.mock.calls[0]![2]);
+      const approval = {address:usdc,topics:[keccak256FromUtf8("Approval(address,address,uint256)"),
+        slotWord(f.account.address),slotWord("0x"+"be".repeat(20))],data:f.codec.encodeParameters([{type:"uint256"}],[10n])};
+      f.state.predecessor = {status:"included",value:f.include(wire,[approval])};
+      expect((await f.app.activity.inspect(subject,signal)).status).toBe("observed");
+      const read = f.tx.readTransaction.getMockImplementation()!;
+      // Pause the first receipt lookup after the wallet hash and its reference have been recorded.
+      let waiting = true;
+      f.tx.readTransaction.mockImplementation(async (...args) => {
+        if (waiting && f.wallet.mock.calls.length) {
+          waiting = false; enter(); await gate;
+        }
+        return read(...args);
+      });
+      f.state.walletResponse = {status:"hash_returned",transactionHash:f.hash};
+      f.state.receiptAllowanceUnavailable = true;
+      confirmation = f.app.exchange.confirm({review,initiatedBy:"cli"},signal);
+      expect(await Promise.race([entered.then(() => true), confirmation.then(() => false)])).toBe(true);
+      const store = () => f.ledger.database.transactionLedgerStore();
+      expect(store().read(f.account,f.hash)).toMatchObject({origin:{kind:"wallet"},
+        inspection:{meta:{contractVersion:"4"},data:{effectComparison:"unavailable",postState:[{balance:{raw:"100"}}]}}});
+      expect((await f.app.activity.inspect(subject,signal)).status).toBe("observed");
+      const latest = store().read(f.account,f.hash)!;
+      expect(latest.inspection?.data).toMatchObject({requestComparison:"matched",effectComparison:"mismatched",
+        postState:[{status:"unavailable"}],finality:{status:"safe"}});
+      const revision = store().revision(f.account);
+      f.state.balance = balance;
+      f.state.receiptFinality = "finalized";
+      resume();
+      expect(await confirmation).toMatchObject({outcome:{status:"hash_returned",recording:"recorded",
+        lookup:balance === 100n ? "completed" : "failed"}});
+      await f.app.close();
+      await f.ledger.reopen();
+      if (balance === 100n) {
+        const saved = store().read(f.account,f.hash)!;
+        expect(saved.inspection?.data).toMatchObject({effectComparison:"mismatched",finality:{status:"finalized"}});
+        expect(BigInt(store().revision(f.account))).toBe(BigInt(revision)+1n);
+        expect(store().listReconciliation(f.account,null,1)).toEqual([]);
+      } else {
+        expect(store().read(f.account,f.hash)).toEqual(latest);
+        expect(store().revision(f.account)).toBe(revision);
+        expect(store().listReconciliation(f.account,null,1)).toEqual([latest]);
+      }
+      expect(store().readSendHold(f.account)).toBeNull();
+    } finally {resume(); try {await confirmation;} finally {await f.close();}}
+  });
+
+  it("checks the qualified USDC balance even when the following allowance read reverts", async () => {
+    const f = await setup();
+    const scan = vi.spyOn(ReceiptActivity.prototype,"reconcileAccount");
+    try {
+      f.state.erc20 = 0n;
+      f.state.receiptFinality = "safe";
+      const review = await f.app.exchange.start(f.request("buy","sent"),signal);
+      if (review.state !== "ready_for_wallet_review") throw Error(JSON.stringify(review));
+      const wire = serializeDynamicFeeRequest(f.tx.simulate.mock.calls[0]![2]);
+      const topic = (address: string) => "0x"+address.slice(2).padStart(64,"0");
+      f.state.predecessor = {status:"included",value:f.include(wire,[{address:usdc,
+        topics:[keccak256FromUtf8("Approval(address,address,uint256)"),topic(f.account.address),topic(deployment.permit2)],
+        data:f.codec.encodeParameters([{type:"uint256"}],[10n])}])};
+      f.state.walletResponse = {status:"hash_returned",transactionHash:f.hash};
+      expect(await f.app.exchange.confirm({review,initiatedBy:"cli"},signal)).toMatchObject({outcome:{recording:"recorded",lookup:"completed"}});
+      const subject = {account:f.account,transactionHash:f.hash};
+      const store = () => f.ledger.database.transactionLedgerStore();
+      const before = store().read(f.account,f.hash)!;
+      expect(before.inspection).toMatchObject({meta:{contractVersion:"4"},data:{effectComparison:"matched",finality:{status:"safe"},
+        postState:[{status:"observed",token:usdc,balance:{raw:"100"}}]}});
+      if (before.origin.kind !== "wallet") throw Error("Expected the original wallet reference");
+      const reference = before.origin.reference;
+      const owner = scan.mock.contexts[0];
+      if (!(owner instanceof ReceiptActivity)) throw Error("Expected the Review's receipt owner.");
+      const hold = reserveFixtureSend(owner,f.account);
+      expect(() => owner.recordWalletTransaction(hold,{reference,transactionHash:f.hash,receivedAt:null})).toThrow();
+      const revision = store().revision(f.account), generation = store().readSendHold(f.account);
+      expect(generation).not.toBeNull();
+      f.state.receiptFinality = "finalized";
+      f.state.receiptAllowanceUnavailable = true;
+      f.state.balance = 7n;
+      expect(await f.app.activity.inspect(subject,signal)).toMatchObject({status:"unavailable",failure:{error:{code:"source_inconsistent"}}});
+      expect(store().read(f.account,f.hash)).toEqual(before);
+      expect(store().revision(f.account)).toBe(revision);
+      expect(store().listReconciliation(f.account,null,1)).toEqual([before]);
+      expect(store().readSendHold(f.account)).toBe(generation);
+      f.state.balance = 100n;
+      expect(await f.app.activity.inspect(subject,signal)).toMatchObject({status:"observed",failure:null});
+      await f.ledger.reopen();
+      const saved = store().read(f.account,f.hash)!;
+      expect(saved.inspection).toEqual(before.inspection);
+      expect(saved.finalityUpdate?.claim.finality.status).toBe("finalized");
+      expect(BigInt(store().revision(f.account))).toBe(BigInt(revision)+1n);
+      expect(store().listReconciliation(f.account,null,1)).toEqual([]);
+      expect(store().readSendHold(f.account)).toBeNull();
+    } finally {scan.mockRestore(); await f.close();}
+  });
   it.each([
     {firstQualified:false, nextQualified:true, kind:"transfer", missing:false},
     {firstQualified:true, nextQualified:false, kind:"transfer", missing:false},

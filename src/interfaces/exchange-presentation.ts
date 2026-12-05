@@ -1,7 +1,7 @@
 import type {IncludedReceiptData, ReceiptAmount} from "../receipt-activity/data.js";
 import {nativeTransferRole, type NativeSwapReceipt} from "../receipt-activity/native-swap.js";
 import type {UniswapV4ExpectedEffect} from "../protocols/uniswap-v4/effects.js";
-import { ethereumUsdc, ethereumUsdcDecimals, nativeAssetUnitDefinition, productUsdgAsset } from "../registry/client.js";
+import { ethereumUsdc, ethereumUsdcDecimals, nativeAssetUnitDefinition, productChainId, productUsdgAsset } from "../registry/client.js";
 import {nativeV4Currency} from "../protocols/uniswap-v4/identity.js";
 import {v4DeadlineInstant} from "../protocols/uniswap-v4/values.js";
 import { formatAmount } from "../evm/amounts.js";
@@ -175,10 +175,14 @@ export const transactionRecordSections = (record: ActivityTransactionRecord): re
   if (data?.status === "pending") result.push({title: copy.label.transactionDetails, details: true,
     lines: [`${copy.label.nonce}: ${data.nonce}. ${copy.label.requestCheck}: ${copy.comparison[record.requestComparison]}.`]});
   const usdcCoverage = data?.status === "included" ? data.usdcLogCoverage : undefined;
+  const incompleteRobinhoodLogs = data?.status === "included" && data.block.chainId === productChainId &&
+    data.conditions !== null && data.execution === "success" && data.eventCoverage !== "complete";
   if (data?.status === "included") result.push(
     {title: copy.label.accountAndFees, lines: [
       ...(data.nativeSwap && data.conditions?.kind === "swap"
         ? nativePaymentLines(data.requestComparison === "matched", data.conditions, data.nativeSwap, poolRefundCharge(data)) : []),
+      ...(incompleteRobinhoodLogs
+        ? ["Relevant receipt logs could not all be decoded. Token amounts shown are based on decoded logs."] : []),
       ...(usdcCoverage?.transfers === false ? ["USDC transfer coverage is incomplete."] : []),
       ...data.movements.map(({direction, amount}) => {
         const label = direction === "sent" ? copy.label.sent : copy.label.received;
@@ -215,6 +219,8 @@ export const transactionRecordSections = (record: ActivityTransactionRecord): re
     {title: copy.label.transactionDetails, details: true, lines: [
       `${copy.label.block}: ${data.block.blockNumber}.`,
       `Gas charged: ${data.fees.gasUsed} at ${data.fees.effectiveGasPrice} wei/gas.`,
+      ...(incompleteRobinhoodLogs ? data.events.flatMap(event => event.kind === "swap"
+        ? [`Decoded Swap: pool ${event.poolId}, sender ${event.sender}.`] : []) : []),
       "These balances and allowances corroborate the result; they are not transaction-attributable deltas.",
       ...data.postState.flatMap(entry => entry.status === "unavailable" ? [`${copy.label.token} ${entry.token}: ${copy.label.unavailable}.`] : [
         `${copy.label.balance}: ${amountText(entry.balance)}.`, `Token allowance to Permit2: ${amountText(entry.erc20Allowance)}.`,

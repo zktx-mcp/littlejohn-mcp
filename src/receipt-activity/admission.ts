@@ -1,4 +1,5 @@
 import type {TransactionChainReadPort} from "../chain/transaction-reads.js";
+import type {BlockIdentities} from "../chain/block-identities.js";
 import { z } from "zod";
 import {evmAccountIdentitySchema, type EvmAccountIdentity} from "../evm/identities.js";
 import {hash32Schema, jsonObject, utcTimestampSchema} from "../core/client.js";
@@ -55,6 +56,6 @@ export interface TransactionReceiptAdmissionPort {
   // One bounded command emits begin, zero or more dependencies, then complete.
   // The observer cannot configure execution or storage. Failure emits no complete.
   reconcileAccount(account: EvmAccountIdentity, signal: AbortSignal,
-    observe: (event: TransactionDependencyEvent) => void): Promise<void>;
+    observe: (event: TransactionDependencyEvent) => void, headers?: BlockIdentities): Promise<void>;
   currentRevision(account: EvmAccountIdentity): string;
 }

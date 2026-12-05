@@ -1,4 +1,4 @@
-import {ethereumMainnetId, ethereumUsdc} from "../registry/client.js";
+import {ethereumMainnetId, ethereumUsdc, productChainId} from "../registry/client.js";
 import {ethereumEthUsdcPool, ethereumV4Execution} from "../protocols/uniswap-v4/deployment.js";
 import {isEthereumV4Approval} from "../protocols/uniswap-v4/effects.js";
 import {compareNativeSwap, swapAmountsMatch} from "./native-swap.js";
@@ -14,6 +14,10 @@ export function usesQualifiedEthereumReceipt(value: Pick<IncludedReceiptData, "b
 
 type Comparison = IncludedReceiptData["effectComparison"];
 type Expected = NonNullable<IncludedReceiptData["conditions"]>;
+
+export function usesObservedSwapOrApproval(value: Pick<IncludedReceiptData, "block" | "execution" | "conditions">): boolean {
+  return value.block.chainId === productChainId && value.execution === "success" && value.conditions !== null;
+}
 
 function tokenDelta(value: IncludedReceiptData, token: string, direction: "sent" | "received"): bigint {
   return value.movements.reduce((sum, entry) => entry.amount.asset.kind === "erc20" && entry.amount.asset.address === token
@@ -60,7 +64,7 @@ function compareQualifiedEffects(value: IncludedReceiptData, expected: Expected,
   return complete ? "matched" : "unavailable";
 }
 
-export const evaluateReceiptEffects = (value: IncludedReceiptData) => {
+export const evaluateReceiptEffects = (value: IncludedReceiptData, proof: "complete_logs" | "decoded_events") => {
   const expected = value.conditions;
   const evidence = value.positionedLogs ? qualifiedReceiptLogFacts(value.positionedLogs, value.actualSender) : undefined;
   const allowed = expected?.kind === "swap" ? [expected.tokenIn, expected.tokenOut] : [];
@@ -70,15 +74,26 @@ export const evaluateReceiptEffects = (value: IncludedReceiptData) => {
   if (value.execution === "reverted") return result("not_executed");
   if (value.requestComparison !== "matched" || expected === null) return result("unavailable");
   if (evidence) return result(compareQualifiedEffects(value, expected, evidence, additionalTokenEffects));
-  if (value.eventCoverage !== "complete" || (value.nativeSwap && !value.nativeSwap.transfers)) return result("unavailable");
+  const completeLogs = value.eventCoverage === "complete";
   const completeDetails = value.metadataComplete && value.postState.every(entry => entry.status === "observed") &&
     [...value.movements.map(entry => entry.amount), ...value.events.flatMap(entry => entry.kind === "swap" ? [] : [entry.amount])]
       .every(amount => "decimals" in amount && amount.decimals.status === "available");
-  if (!value.nativeSwap && !completeDetails) return result("unavailable");
-  if (additionalTokenEffects || value.actualSender !== value.account.address) return result("mismatched");
+  if (proof === "complete_logs" && (!completeLogs || (value.nativeSwap ? !value.nativeSwap.transfers : !completeDetails))) {
+    return result("unavailable");
+  }
+  if (value.actualSender !== value.account.address) return result("mismatched");
+  // Under partial coverage, another transfer of the reviewed token can change its net amount.
+  if (additionalTokenEffects && (completeLogs || expected.kind === "swap" ||
+      value.movements.some(({amount}) => amount.asset.kind !== "erc20" || amount.asset.address !== expected.token))) {
+    return result("mismatched");
+  }
   if (expected.kind === "swap") {
     const swaps = value.events.filter((entry) => entry.kind === "swap");
-    if (swaps.length !== 1 || swaps[0]!.poolId !== expected.poolId || swaps[0]!.sender !== expected.router) return result("mismatched");
+    if (swaps.length > 1 || swaps.some(swap => swap.poolId !== expected.poolId || swap.sender !== expected.router)) {
+      return result("mismatched");
+    }
+    if (!completeLogs || (value.nativeSwap ? !value.nativeSwap.transfers : !completeDetails)) return result("unavailable");
+    if (swaps.length === 0) return result("mismatched");
     const paid = tokenDelta(value, expected.tokenIn, "sent");
     const received = tokenDelta(value, expected.tokenOut, "received");
     if (value.nativeSwap) {
@@ -98,9 +113,9 @@ export const evaluateReceiptEffects = (value: IncludedReceiptData) => {
     return result(swapAmountsMatch(expected, paid, received) ? "matched" : "mismatched");
   }
   const approvals = value.events.filter((entry) => entry.kind !== "swap");
-  if (value.events.some((entry) => entry.kind === "swap") || approvals.length !== 1) return result("mismatched");
-  const approval = approvals[0]!;
-  if (!approvalIdentityMatches(approval, expected, value.actualSender)) return result("mismatched");
-  if (approval.amount.raw !== expected.allowance) return result("mismatched");
-  return result(completeDetails ? "matched" : "unavailable");
+  if (value.events.some((entry) => entry.kind === "swap") || approvals.length > 1 ||
+      approvals.some(approval => !approvalIdentityMatches(approval, expected, value.actualSender) ||
+        approval.amount.raw !== expected.allowance)) return result("mismatched");
+  if (!completeLogs || !completeDetails) return result("unavailable");
+  return result(approvals.length === 1 ? "matched" : "mismatched");
 };

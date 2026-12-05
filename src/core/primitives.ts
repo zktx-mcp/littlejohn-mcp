@@ -227,7 +227,7 @@ export type HexBytes = z.infer<typeof hexBytesSchema>;
 export const utcTimestampSchema = primitiveSchemas.utcTimestamp;
 export type UtcTimestamp = z.infer<typeof utcTimestampSchema>;
 
-export const contractVersionSchema = z.enum(["1", "2", "3", "4", "5", "6"]);
+export const contractVersionSchema = z.enum(["1", "2", "3", "4", "5", "6", "7"]);
 export type ContractVersion = z.infer<typeof contractVersionSchema>;
 
 export const fixedIdentifierSchema = primitiveSchemas.fixedIdentifier;

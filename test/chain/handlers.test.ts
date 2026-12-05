@@ -153,6 +153,21 @@ function expectSuccess<Value extends { readonly ok: boolean }>(
   expect(value.ok).toBe(true);
 }
 
+async function inspectIncluded(
+  chain: "robinhood" | "ethereum", transaction: object, receipt: object,
+) {
+  const configuration = readRuntimeConfiguration({LITTLEJOHN_MCP_ETHEREUM_RPC_URL: "https://ethereum.example"});
+  const network = chain === "robinhood" ? configuration.rpc : configuration.ethereumRpc!;
+  const chainId = chain === "robinhood" ? "0x1237" : "0x1";
+  const service = createHarness([
+    rpcValue("eth_chainId", chainId),
+    rpcValue("eth_getTransactionByHash", {...transaction, chainId}),
+    rpcValue("eth_getTransactionReceipt", receipt),
+    rpcValue("eth_getBlockByHash", block("0x10")),
+  ], disconnectedWallet(), network);
+  return service.invoke(transactionInspectCapability, {transactionHash, chainId: network.chain.chainId});
+}
+
 describe("Robinhood Chain read handlers", () => {
   it("owns explicit resolution and complete active target continuity", async () => {
     const explicit = (await createAddressTargetResolver({
@@ -813,6 +828,58 @@ describe("Robinhood Chain read handlers", () => {
     expectSuccess(result);
     expect(result.data.inclusion).toMatchObject({status: "included", receipt: {
       totalNetworkFee: expected === null ? null : {raw: expected, asset: {kind: "native", chainId: network.chain.chainId}},
+    }});
+  });
+
+  it.each([
+    ["robinhood", "0x0", "0x3", "63000"],
+    ["robinhood", "0x1", "0x3", "63000"],
+    ["robinhood", "0x2", "0x3", "63000"],
+    ["robinhood", "0x2", "0x0", "0"],
+    ["robinhood", "0x2", "0x9", "189000"],
+    ["robinhood", "0x0", "0xa", null],
+    ["robinhood", "0x2", "0xa", null],
+    ["ethereum", "0x0", "0x9", "189000"],
+    ["ethereum", "0x2", "0x5", "105000"],
+    ["ethereum", "0x0", "0x3", null],
+    ["ethereum", "0x2", "0x3", null],
+    ["ethereum", "0x2", "0xa", null],
+  ] as const)("compares %s type %s fee terms with receipt price %s", async (chain, type, effectiveGasPrice, total) => {
+    const tx = {...includedTransaction(), type, gasPrice: "0x9",
+      ...(type === "0x0" ? {} : {accessList: []}),
+      ...(type === "0x2" ? {maxFeePerGas: "0x9", maxPriorityFeePerGas: "0x5"} : {})};
+    const result = await inspectIncluded(chain, tx, {...includedReceipt(), type, effectiveGasPrice});
+    if (total === null) {
+      expect(result).toMatchObject({ok: false, error: {code: "source_inconsistent"}});
+      return;
+    }
+    expectSuccess(result);
+    expect(result.data.fee).toMatchObject(type === "0x2"
+      ? {kind: "dynamic", maxFeePerGas: {numerator: {raw: "9"}}, maxPriorityFeePerGas: {numerator: {raw: "5"}}}
+      : {kind: "legacy", gasPrice: {numerator: {raw: "9"}}});
+    expect(result.data.inclusion).toMatchObject({status: "included", receipt: {
+      gasUsed: {raw: "21000"}, effectiveGasPrice: {numerator: {raw: BigInt(effectiveGasPrice).toString()}},
+      totalNetworkFee: {raw: total},
+    }});
+  });
+
+  it.each([
+    ["0x0", contract, true],
+    ["0x0", null, true],
+    ["0x1", contract, true],
+    ["0x1", null, false],
+  ] as const)("binds CREATE status %s and reported address %s independently", async (status, contractAddress, admitted) => {
+    const result = await inspectIncluded("robinhood", {...includedTransaction(), to: null, gasPrice: "0x1"},
+      {...includedReceipt(), to: null, status, contractAddress, effectiveGasPrice: "0x1", logs: []});
+    if (!admitted) {
+      expect(result).toMatchObject({ok: false, error: {code: "source_inconsistent"}});
+      return;
+    }
+    expectSuccess(result);
+    expect(result.data.inclusion).toMatchObject({status: "included", receipt: {
+      status: status === "0x0" ? "reverted" : "success",
+      createdContract: contractAddress === null ? {kind: "none"} : {kind: "address", address: contractAddress},
+      totalNetworkFee: {raw: "21000"},
     }});
   });
 

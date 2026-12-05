@@ -7,6 +7,7 @@ import type { ExchangeWalletOutcome } from "./response-contract.js";
 import {addUtcMilliseconds, canonicalSha256, canonicalJsonStringify, captureCanonicalJson, deepFreezeValue, operationIdSchema, parseUtcTimestamp} from "../core/index.js";
 import {evmAccountIdentitySchema, sameEvmAccountIdentity, type EvmAccountIdentity} from "../evm/identities.js";
 import { normalizePinnedEvmReadFailure } from "../chain/index.js";
+import {BlockIdentities} from "../chain/block-identities.js";
 import { createOperationId } from "../runtime/operation-id.js";
 import {
   transactionDependencyEventSchema,
@@ -88,8 +89,9 @@ export class ExchangeCoordinator {
       let published = false;
       try {
         const replacing = replacementTarget(request) !== undefined;
-        const dependencies = await this.#reconcile(scope.receipts, target.account, currentSignal, replacing);
-        const result = await observeExchange(this.#dependencies, scope, { request, operationId, createdAt, actionExpiresAt: expiresAt }, currentSignal, target.permission);
+        const headers = new BlockIdentities(requestedChainId);
+        const dependencies = await this.#reconcile(scope.receipts, target.account, currentSignal, replacing, headers);
+        const result = await observeExchange(this.#dependencies, scope, { request, operationId, createdAt, actionExpiresAt: expiresAt }, currentSignal, target.permission, headers);
         this.#assertOpen(currentSignal);
         if (!result.ok) return deepFreezeValue(exchangeReviewSchema.parse({ state: "blocked", operationId, createdAt, request, failure: result }));
         this.#assertDependencies(dependencies, result.review.data.state.confirmedNonce, replacing);
@@ -235,8 +237,10 @@ export class ExchangeCoordinator {
       }
       const {receipts} = scope;
       const replacing = replacementTarget(material.command) !== undefined;
-      const dependencies = await this.#reconcile(receipts, data.intent.account, signal, replacing);
-      const refusal = await revalidateExchange(this.#dependencies, scope, material, signal);
+      const headers = new BlockIdentities(scope.chainId);
+      headers.observe(material.review.observation.data.block);
+      const dependencies = await this.#reconcile(receipts, data.intent.account, signal, replacing, headers);
+      const refusal = await revalidateExchange(this.#dependencies, scope, material, signal, headers);
       this.#assertOpen(signal);
       if (refusal !== null) {
         confirmedRefusal = !["source", "transport", "runtime", "internal"].includes(refusal.error.category);
@@ -337,7 +341,8 @@ export class ExchangeCoordinator {
     return { account, expiresAt: current.connection.expiresAt, permission: current.permission };
   }
 
-  async #reconcile(receipts: TransactionReceiptAdmissionPort, account: EvmAccountIdentity, signal: AbortSignal, replacing: boolean): Promise<DependencyObservation> {
+  async #reconcile(receipts: TransactionReceiptAdmissionPort, account: EvmAccountIdentity, signal: AbortSignal,
+    replacing: boolean, headers: BlockIdentities): Promise<DependencyObservation> {
     if (this.#dependencies.wallet.hasPendingRequest()) throw new ExchangeError("state_conflict");
     if (receipts.sendHold(account) === "unresolved") throw new ExchangeError("exchange_send_on_hold");
     let began = false;
@@ -356,6 +361,7 @@ export class ExchangeCoordinator {
         if (complete) throw new ExchangeError("state_conflict");
         if (event.kind === "begin") {
           if (began || !sameEvmAccountIdentity(event.account, account) || event.block.chainId !== account.chainId) throw new ExchangeError("state_conflict");
+          headers.observe(event.block);
           began = true;
           initialRevision = event.revision;
         } else {
@@ -380,7 +386,7 @@ export class ExchangeCoordinator {
             }
           }
         }
-      });
+      }, headers);
     } catch (error) {
       const code = exchangeFailureCode(error) ?? normalizeReceiptActivityFailure(error, signal).error.code;
       throw new ExchangeError(code);

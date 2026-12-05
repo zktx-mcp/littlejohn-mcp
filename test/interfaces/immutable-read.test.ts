@@ -177,7 +177,7 @@ describe("immutable read transport", () => {
       const reply = await consumer.client.callTool({name: "activity_list_transactions", arguments: input});
       expect(reply.isError).not.toBe(true);
       const reference = admitPresentationSnapshotResource(reply.structuredContent);
-      expect(reference.descriptor.contractVersion).toBe("6");
+      expect(reference.descriptor.contractVersion).toBe("7");
       expect(reply._meta?.["littlejohn/operation-tool-result"]).toBeUndefined();
       const pieces: Buffer[] = [];
       for (let index = 0; index < reference.descriptor.resultChunkCount; index += 1) {

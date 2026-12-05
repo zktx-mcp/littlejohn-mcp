@@ -18,7 +18,7 @@ import type { ExchangeActionContext, ExchangeBlockReader } from "../../review/pr
 import type { RobinhoodExchangeDependencies } from "./robinhood-execution.js";
 
 export async function readRobinhoodSwap(dependencies: RobinhoodExchangeDependencies,
-  {input, signal, initial, connection, session, reviewedGasLimit}: ExchangeActionContext): Promise<ExchangeBlockReader> {
+  {input, headers, signal, initial, connection, session, reviewedGasLimit}: ExchangeActionContext): Promise<ExchangeBlockReader> {
   const request = parseExchangeRequest(input.request);
   const pool = (() => {
     try { return getUniswapV4PoolCandidate(request.poolId); }
@@ -56,7 +56,7 @@ export async function readRobinhoodSwap(dependencies: RobinhoodExchangeDependenc
       const nativeBalance = await transactions.balance(chainContext, block, account.address);
       const nonce = await transactions.nonce(chainContext, block, account.address);
       const predecessor = request.replaces === undefined ? undefined :
-        await readPendingReplacement(dependencies, chainContext, request.replaces, account);
+        await readPendingReplacement(dependencies, chainContext, request.replaces, account, headers);
       if (predecessor === undefined ? nonce.confirmed !== nonce.pending : predecessor.request.nonce !== nonce.confirmed) {
         throw new ExchangeError("exchange_conditions_unmet");
       }

@@ -2052,8 +2052,19 @@ rather than reconstructing it from a summary or requesting domain effects during
 presentation. Numeric storage and waiting bounds belong to `NUMERIC_POLICY.md`.
 
 Explicit inspection and account reconciliation use the same SQLite transition.
-It reads the row by chain and transaction hash and compares the newly observed
+Receipt/Activity and Review share Chain's block identity check for the duration
+of an exchange start or direct confirmation. Each standalone receipt command
+uses a separate check. It retains the height and timestamp of each distinct block hash
+observed on the selected chain across candidate pages, including displaced
+blocks and headers read to determine finality. The ledger checks the starting
+and current rows against these observations before writing. A contradiction
+stops the command and preserves earlier committed rows.
+The transition reads the row by chain and transaction hash and compares the newly observed
 sender and nonce with any independently recorded identity before releasing a hold.
+While a returned hash is correlated with a live hold, the owner retains the
+sender, nonce and canonical block from its last admitted reorg observation.
+This also covers a reconciliation scan that has not created a ledger row.
+Only a committed observation updates that generation's correlation.
 Only the row's owner can update it. Public reads remain scoped to the requested
 account. A correlated recovery records its time and releases the matching hold
 in the same commit. An intervening account revision invalidates

@@ -1,3 +1,4 @@
+import {BlockIdentities} from "../../src/chain/block-identities.js";
 import { describe, expect, it } from "vitest";
 import {createCanonicalClock, createObservationAuthority, parseHash32, sourceReferenceSchema} from "../../src/core/index.js";
 import {dynamicFeeTransactionCallSchema, dynamicFeeRequestCommitment, admitDynamicFeeTransactionRequest} from "../../src/evm/transaction-request.js";
@@ -27,6 +28,7 @@ class TransactionRpc implements RpcRequester {
   finalized: unknown = { number: "0x64", hash: blockHash, timestamp: "0x65920080" };
   safe: unknown = this.finalized;
   canonicalHash = blockHash;
+  canonicalTimestamp = "0x65920080";
   transaction: unknown = transaction;
   async request<Method extends ChainRpcMethod>(method: Method, params: ChainRpcRequestMap[Method]): Promise<unknown> {
     this.calls.push({ method, params });
@@ -34,7 +36,7 @@ class TransactionRpc implements RpcRequester {
     if (method === "eth_getBlockByNumber") {
       if (params[0] === "finalized") return this.finalized;
       if (params[0] === "safe") return this.safe;
-      return { number: "0x64", hash: this.canonicalHash, timestamp: "0x65920080" };
+      return { number: "0x64", hash: this.canonicalHash, timestamp: this.canonicalTimestamp };
     }
     if (method === "eth_getBlockByHash") return { number: "0x64", hash: blockHash, timestamp: "0x65920080", transactions: [hash] };
     if (method === "eth_getBalance") return "0x20000000000001";
@@ -99,12 +101,14 @@ describe("transaction chain reads", () => {
     const test = create();
     try {
       await test.lifecycle.run(new AbortController().signal, async (context) => {
-        const included = await test.port.readTransaction(context, hash);
+        const included = await test.port.readTransaction(context, hash, new BlockIdentities(chainId));
         expect(included.status).toBe("included");
+        test.rpc.canonicalTimestamp = "0x65920081";
+        await expect(test.port.readTransaction(context, hash, new BlockIdentities(chainId))).rejects.toSatisfy((error: unknown) => getChainOperationFailure(error)?.error.code === "source_inconsistent");
         test.rpc.canonicalHash = differentHash;
-        expect((await test.port.readTransaction(context, hash)).status).toBe("reorged");
+        expect((await test.port.readTransaction(context, hash, new BlockIdentities(chainId))).status).toBe("reorged");
         test.rpc.transaction = { ...transaction, hash: differentHash };
-        await expect(test.port.readTransaction(context, hash)).rejects.toSatisfy((error: unknown) => getChainOperationFailure(error)?.error.code === "source_inconsistent");
+        await expect(test.port.readTransaction(context, hash, new BlockIdentities(chainId))).rejects.toSatisfy((error: unknown) => getChainOperationFailure(error)?.error.code === "source_inconsistent");
       });
     } finally { await test.lifecycle.close(); }
   });
@@ -123,6 +127,28 @@ describe("transaction chain reads", () => {
         await expect(test.port.finality(context, block.anchor)).rejects.toSatisfy((error: unknown) => getChainOperationFailure(error)?.error.code === "chain_response_unavailable");
         test.rpc.finalized = { number: "0x64", hash: differentHash, timestamp: "0x65920080" };
         await expect(test.port.finality(context, block.anchor)).rejects.toSatisfy((error: unknown) => getChainOperationFailure(error)?.error.code === "source_inconsistent");
+        test.rpc.finalized = { number: "0x65", hash: differentHash, timestamp: "0x65920080" };
+        expect((await test.port.finality(context, block.anchor)).status).toBe("finalized");
+        test.rpc.canonicalTimestamp = "0x65920081";
+        await expect(test.port.finality(context, block.anchor)).rejects.toSatisfy((error: unknown) => getChainOperationFailure(error)?.error.code === "source_inconsistent");
+      });
+    } finally { await test.lifecycle.close(); }
+  });
+
+  it("rejects contradictory safe and finalized tags even when both precede the transaction", async () => {
+    const test = create();
+    try {
+      await test.lifecycle.run(new AbortController().signal, async context => {
+        const block = await resolveConfiguredCanonicalBlock({rpc:test.rpc, chainId, selector:{kind:"latest"}, context});
+        test.rpc.finalized = {number:"0x62", hash:differentHash, timestamp:"0x6592007d"};
+        const safe = {number:"0x63", hash:"0x"+"ba".repeat(32), timestamp:"0x6592007e"};
+        test.rpc.safe = safe;
+        expect((await test.port.finality(context, block.anchor)).status).toBe("included");
+        for (const contradiction of [{hash:differentHash}, {number:"0x62"}, {timestamp:"0x6592007c"}]) {
+          test.rpc.safe = {...safe, ...contradiction};
+          await expect(test.port.finality(context, block.anchor)).rejects.toSatisfy(
+            (error: unknown) => getChainOperationFailure(error)?.error.code === "source_inconsistent");
+        }
       });
     } finally { await test.lifecycle.close(); }
   });

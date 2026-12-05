@@ -148,8 +148,15 @@ describe("direct exchange confirmation", () => {
       // A numbered response and a later head response may describe the same height differently.
       const numbered = {...original, hash: hash[numberedHash], timestamp: quantity(time + numberedSeconds), ...parent(earlierParent)};
       const read = t.base.blockRequest.getMockImplementation()!;
-      t.base.blockRequest.mockImplementation(async (method, params) =>
-        method === "eth_getBlockByNumber" && params[0] === original.number ? numbered : read(method, params));
+      let reconciled = false;
+      t.base.blockRequest.mockImplementation(async (method, params) => {
+        // Keep reconciliation consistent so each case exercises direct revalidation.
+        if (method === "eth_getBlockByNumber" && params[0] === "latest" && !reconciled) {
+          reconciled = true;
+          return original;
+        }
+        return method === "eth_getBlockByNumber" && params[0] === original.number ? numbered : read(method, params);
+      });
       t.base.setHead({number: quantity(height + gap), hash: hash[latestHash], timestamp: quantity(time + seconds), ...parent(latestParent)});
       if (outcome === "send") {
         expect(await t.confirm()).toMatchObject({kind: "wallet_result", outcome: {status: "wallet_rejected"}});

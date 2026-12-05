@@ -2,6 +2,7 @@ import {dynamicFeeRequestCommitment} from "../evm/transaction-request.js";
 import {type EvmAccountIdentity} from "../evm/identities.js";
 import {type Hash32} from "../core/index.js";
 import { dynamicFeeRequestFromTransaction } from "../chain/transaction-reads.js";
+import type { BlockIdentities } from "../chain/block-identities.js";
 import type { ChainInvocationContext } from "../chain/invocation-lifecycle.js";
 import type { CanonicalClock } from "../core/index.js";
 import type { TransactionChainReadPort } from "../chain/transaction-reads.js";
@@ -14,8 +15,9 @@ export const readPendingReplacement = async (
   context: ChainInvocationContext,
   hash: Hash32,
   account: EvmAccountIdentity,
+  headers: BlockIdentities,
 ) => {
-  const observed = await dependencies.transactions.readTransaction(context, hash);
+  const observed = await dependencies.transactions.readTransaction(context, hash, headers);
   if (observed.status !== "pending" || observed.transaction.chainScope !== account.chainId ||
       observed.transaction.from !== account.address) throw new ExchangeError("exchange_replacement_unavailable");
   try {

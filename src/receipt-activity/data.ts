@@ -3,13 +3,14 @@ import {ethereumMainnetId, ethereumUsdc, productChainId} from "../registry/clien
 import { z } from "zod";
 import {canonicalAmountSchema, erc20AssetIdentitySchema, uint256DecimalSchema, type CanonicalAmount} from "../evm/amounts.js";
 import {chainAnchorSchema} from "../evm/primitives.js";
-import {evmAccountIdentitySchema, evmAddressSchema, sameEvmAccountIdentity} from "../evm/identities.js";
+import {compareCanonicalBlocks} from "../chain/block-order.js";
+import {evmAccountIdentitySchema, evmAddressSchema, sameEvmAccountIdentity, type EvmAddress} from "../evm/identities.js";
 import { hash32Schema, jsonObject, observationIdSchema, utcTimestampSchema, canonicalJsonStringify, captureCanonicalJson, isStrictlyOrderedUnique } from "../core/client.js";
 import { readCapabilityLimits } from "../evm/read-limits.js";
 import { isEthereumV4Approval, uniswapV4ExpectedEffectSchema } from "../protocols/uniswap-v4/effects.js";
 import { nativeAssetUnitFor } from "../registry/native-asset.js";
 import { reviewedRequestReferenceSchema } from "../review/request-reference.js";
-import { evaluateReceiptEffects, usesQualifiedEthereumReceipt } from "./verification.js";
+import { evaluateReceiptEffects, usesQualifiedEthereumReceipt, usesObservedSwapOrApproval } from "./verification.js";
 import {isAdmittedReceiptUnit, qualifiedReceiptLogFacts, qualifiedReceiptLogsSchema, qualifiedReceiptUnitReadsSchema, usdcLogCoverageSchema} from "./qualified-observations.js";
 
 import {ethereumEthUsdcPool} from "../protocols/uniswap-v4/client.js";
@@ -36,10 +37,8 @@ const observedFinality = jsonObject({status: z.enum(["included", "safe", "finali
 export const receiptFinalityClaimSchema = jsonObject({
   ...subject, block: chainAnchorSchema, actualRequestCommitment: hash32Schema.nullable(), finality: observedFinality,
 }).strict().superRefine(({account, block, finality: {status, head}}, context) => {
-  const height = BigInt(head.blockNumber), included = BigInt(block.blockNumber);
-  if (account.chainId !== block.chainId || head.chainId !== block.chainId ||
-      (status === "included" ? height >= included : height < included) ||
-      (height === included && (head.blockHash !== block.blockHash || head.blockTimestamp !== block.blockTimestamp))) {
+  const order = compareCanonicalBlocks(head, block);
+  if (account.chainId !== block.chainId || order === null || (status === "included" ? order >= 0 : order < 0)) {
     context.addIssue({code:"custom", message:"Finality head does not support the transaction inclusion."});
   }
 });
@@ -80,17 +79,15 @@ const inclusion = jsonObject({
   nativeUnitsObservationId: observationIdSchema,
 }).strict();
 export type IncludedReceiptData = z.infer<typeof inclusion>;
-const nonIncludedReceiptStates = [
-  jsonObject({ ...subject, status: z.literal("not_found") }).strict(),
-  jsonObject({ ...subject, status: z.literal("pending"), nonce: uint256DecimalSchema,
-    actualSender: evmAddressSchema, actualRequestCommitment: hash32Schema.nullable(), requestComparison: receiptRequestComparisonSchema }).strict(),
-  jsonObject({ ...subject, status: z.literal("reorged"), nonce: uint256DecimalSchema,
-    canonicalBlock: chainAnchorSchema }).strict(),
-] as const;
-const receiptInspectionData = z.discriminatedUnion("status", [...nonIncludedReceiptStates, inclusion]);
-export type ReceiptInspectionData = z.infer<typeof receiptInspectionData>;
+const notFound = jsonObject({ ...subject, status: z.literal("not_found") }).strict();
+const pending = jsonObject({ ...subject, status: z.literal("pending"), nonce: uint256DecimalSchema,
+  actualSender: evmAddressSchema, actualRequestCommitment: hash32Schema.nullable(), requestComparison: receiptRequestComparisonSchema }).strict();
+const reorged = jsonObject({ ...subject, status: z.literal("reorged"), nonce: uint256DecimalSchema, canonicalBlock: chainAnchorSchema }).strict();
+export type ReceiptInspectionData = IncludedReceiptData | z.infer<typeof notFound | typeof pending> |
+  (z.infer<typeof reorged> & {actualSender?: EvmAddress});
 
-function validateReceiptInspectionData(value: ReceiptInspectionData, context: z.RefinementCtx) {
+function validateReceiptInspectionData(value: ReceiptInspectionData, context: z.RefinementCtx,
+  proof: "complete_logs" | "decoded_events" = "complete_logs") {
   if (context.issues.length > 0 || value.status !== "included") return;
   const invalid = () => context.addIssue({ code: "custom", message: "Receipt accounting or its source binding is inconsistent." });
   if (value.block.chainId !== value.account.chainId || value.fees.payer !== value.actualSender ||
@@ -176,7 +173,7 @@ function validateReceiptInspectionData(value: ReceiptInspectionData, context: z.
   for (const entry of value.postState) if (entry.status === "observed") {
     if ([entry.balance, entry.erc20Allowance, entry.permit2Allowance].some((amount) => amount.asset.kind !== "erc20" || amount.asset.address !== entry.token)) invalid();
   }
-  const verification = evaluateReceiptEffects(value);
+  const verification = evaluateReceiptEffects(value, proof);
   if (value.effectComparison !== verification.comparison || value.additionalTokenEffects !== verification.additionalTokenEffects) invalid();
   if (value.execution === "reverted" ? value.effectComparison !== "not_executed" || value.movements.length !== 0 :
     value.effectComparison === "not_executed") invalid();
@@ -192,14 +189,26 @@ function validateReceiptInspectionData(value: ReceiptInspectionData, context: z.
   if (value.conditions?.kind === "swap" && value.conditions.payer !== value.actualSender) invalid();
 }
 
-export const receiptInspectionDataSchema = receiptInspectionData.superRefine(validateReceiptInspectionData);
 const inclusionWithoutUsdcCoverage = inclusion.omit({usdcLogCoverage:true});
 export const unscopedReceiptInspectionDataSchema = z.discriminatedUnion("status", [
-  ...nonIncludedReceiptStates, inclusionWithoutUsdcCoverage,
+  notFound, pending, reorged, inclusionWithoutUsdcCoverage,
 ]).superRefine(validateReceiptInspectionData);
 export const qualifiedReceiptInspectionDataSchema = inclusionWithoutUsdcCoverage.superRefine(validateReceiptInspectionData);
 export const ethereumOrdinaryReceiptInspectionDataSchema = inclusion.extend({execution:z.literal("success"),
   usdcLogCoverage:usdcLogCoverageSchema}).superRefine(validateReceiptInspectionData);
+export const observedReceiptInspectionDataSchema = z.discriminatedUnion("status", [
+  reorged.extend({actualSender: evmAddressSchema}),
+  inclusionWithoutUsdcCoverage.extend({execution: z.literal("success"), conditions: uniswapV4ExpectedEffectSchema}),
+]).superRefine((value, context) => {
+  if (value.status === "reorged") {
+    if (value.canonicalBlock.chainId !== value.account.chainId) {
+      context.addIssue({code:"custom", message:"The replacement block belongs to another chain."});
+    }
+  } else {
+    if (!usesObservedSwapOrApproval(value)) context.addIssue({code:"custom", message:"A supported Robinhood action is required."});
+    validateReceiptInspectionData(value, context, "decoded_events");
+  }
+});
 
 export const receiptInspectionInputSchema = jsonObject({
   ...subject,

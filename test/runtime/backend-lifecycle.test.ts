@@ -110,7 +110,7 @@ describe("compiled independent backend", () => {
     const retiredUri = await (async () => {
       const db = await ProductDatabase.open(join(directory,"littlejohn.sqlite3"),parseUtcTimestamp(new Date().toISOString()));
       try {
-        const snapshot = db.presentationSnapshotStore().commit({contractId:"activity.get_transaction",contractVersion:"5",
+        const snapshot = db.presentationSnapshotStore().commit({contractId:"activity.get_transaction",contractVersion:"6",
           normalizedInput:input,admittedResult:null});
         if (snapshot.status !== "available") throw new Error("Expected a stored snapshot from the retired contract.");
         return createPresentationSnapshotResource(snapshot.value,input).descriptor.snapshotUri;
@@ -205,7 +205,7 @@ describe("compiled independent backend", () => {
         const display = structured(reply)?.["display"] as {kind?:string;resource?:{descriptor:{contractVersion:string; snapshotUri:string; resultChunkCount:number}}};
         expect(display?.kind).toBe("snapshot");
         const descriptor = display.resource!.descriptor;
-        expect(descriptor.contractVersion).toBe("6");
+        expect(descriptor.contractVersion).toBe("7");
         const bytes: Buffer[] = [];
         for (let index=0; index<descriptor.resultChunkCount; index++) {
           const chunk = await app.callTool({name:"presentation_get_snapshot_chunk",arguments:{snapshotUri:descriptor.snapshotUri,index}});

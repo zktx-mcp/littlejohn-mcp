@@ -768,7 +768,7 @@ describe("activity snapshots from the installed ledger contract", () => {
   it("rejects an unregistered Activity version on an otherwise valid stored snapshot", async () => {
     const test = await setup();
     const stored = test.database.presentationSnapshotStore().commit({
-      contractId: "activity.get_transaction", contractVersion: "5",
+      contractId: "activity.get_transaction", contractVersion: "6",
       normalizedInput: {account: {chainId: "eip155:1", address: "0x" + "46".repeat(20)}, transactionHash: "0x" + "11".repeat(32)},
       admittedResult: null,
     });
@@ -798,7 +798,7 @@ describe("activity snapshots from the installed ledger contract", () => {
     };
     const create = async () => {
       const card = await app.startRead({capabilityId:"activity.get_transaction",input},test.owner.signal);
-      await vi.waitFor(()=>expect(test.database.presentationCardStore().read(card.cardId)).toMatchObject({preparationState:"completed",contractVersion:"6"}));
+      await vi.waitFor(()=>expect(test.database.presentationCardStore().read(card.cardId)).toMatchObject({preparationState:"completed",contractVersion:"7"}));
       return card.cardId;
     };
     try {
@@ -882,7 +882,7 @@ describe("activity snapshots from the installed ledger contract", () => {
       for (const list of [false,true]) {
         const capabilityId = list ? "activity.list_transactions" : "activity.get_transaction";
         const created = await app.startRead({capabilityId,input:list ? {account:f.account,cursor:null} : {account:f.account,transactionHash:f.hash}},test.owner.signal);
-        await vi.waitFor(()=>expect(test.database.presentationCardStore().read(created.cardId)).toMatchObject({preparationState:"completed",contractVersion:"6"}));
+        await vi.waitFor(()=>expect(test.database.presentationCardStore().read(created.cardId)).toMatchObject({preparationState:"completed",contractVersion:"7"}));
         const {display} = (await app.open(anotherOpening(created))).presentation;
         if (display.kind !== "snapshot") throw new Error("Missing activity snapshot");
         const snapshot = test.database.presentationSnapshotStore().read(display.resource.descriptor.snapshotId);
@@ -910,11 +910,11 @@ describe("activity snapshots from the installed ledger contract", () => {
         const {created} = before[0]!;
         const saved = (await offline.open(anotherOpening(created))).presentation;
         expect(cardPresentationSchema.safeParse(saved).success).toBe(true);
-        expect(cardPresentationSchema.safeParse({...saved,state:{...saved.state,record:{...saved.state.record,contractVersion:"5"}}}).success).toBe(false);
+        expect(cardPresentationSchema.safeParse({...saved,state:{...saved.state,record:{...saved.state.record,contractVersion:"6"}}}).success).toBe(false);
         const raw = new Database(test.path);
         try {
           const changed = raw.prepare("UPDATE presentation_card SET record_json=replace(record_json,?,?) WHERE card_id=? AND instr(record_json,?)>0")
-            .run('"contractVersion":"6"', '"contractVersion":"5"', created.cardId, '"contractVersion":"6"');
+            .run('"contractVersion":"7"', '"contractVersion":"6"', created.cardId, '"contractVersion":"7"');
           expect(changed.changes).toBe(1);
         } finally {raw.close();}
         await offline.close();

@@ -121,7 +121,7 @@ export const createExchangeFixture = (kind: "swap" | "erc20_approval" | "permit2
   });
   const estimate = vi.fn(async () => "100000");
   const simulate = vi.fn(async () => ({ status: "returned" as const, data: kind === "erc20_approval" ? word(1n) : parseHexBytes("0x") }));
-  const deps: FixturePreparation = {
+  const deps: FixturePreparation & {chainInvocations: typeof chain} = {
     clock, invocationAuthority: createCapabilityInvocationAuthority(clock, block.chainId), createInvocationPorts: () => ({ observations: sources }),
     activeWallet: activeWalletFixturePort(() => ({connection, connectionRevision: revision, sessionSource: session}), () => permissionRevision),
     chainInvocations: chain,

@@ -240,8 +240,8 @@ describe("runtime support manifest authority", () => {
       ],
       [
         interfaceCapabilityCatalogSchema,
-        3_320,
-        "02d0eea0e7ab52429b4b2e1670548d8519757f218d5f8f591d4a7281e6299918",
+        3_327,
+        "100bf496e3ec9911430e2644ee71508974540223c0b7f04723315e242aa69a94",
       ],
     ] as const) {
       const projection = outputSchema(schema);

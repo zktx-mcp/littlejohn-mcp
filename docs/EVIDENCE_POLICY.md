@@ -531,7 +531,11 @@ never elapsed time. A stronger finality observation may accompany a retained
 receipt for the same account, hash, inclusion and request commitment. Its
 original RPC source, observation time, anchor and claim must replay against the
 original observation ID and source digest. Each effect retains its original
-receipt evidence. A recovered wallet hash carries the first receipt UTC when
+receipt evidence. A stored effect comparison is verified under the receipt
+contract that issued it. For a decoded Robinhood action, an independently
+observed contradiction can establish a mismatch with incomplete log coverage.
+Missing transfers can still leave the net quantity unknown.
+A recovered wallet hash carries the first receipt UTC when
 known and the time of actual recovery. A missing first UTC remains unknown.
 Missing hashes and an advanced nonce do not identify an
 unknown replacement or establish success of a particular hash. Request and effect

@@ -66,21 +66,6 @@ const includedTransaction = () => ({
   transactionIndex: "0x3",
 });
 
-const legacyIncludedTransaction = () => ({
-  hash: transactionHash,
-  from: addressA,
-  to: addressB,
-  value: "0x20000000000001",
-  input: "0xAABB",
-  nonce: "0x0",
-  gas: "0x5208",
-  type: "0x0",
-  gasPrice: "0x2",
-  blockNumber: "0x20000000000001",
-  blockHash,
-  transactionIndex: "0x3",
-});
-
 const receiptLog = (logIndex = "0x0") => ({
   address: addressB,
   topics: [erc20TransferTopic0, topicAddress(addressA), topicAddress(addressB)],
@@ -301,33 +286,6 @@ describe("RPC normalization", () => {
     expect(() => normalizeIncludedTransaction(
       includedTransaction(),
       { ...receipt(), cumulativeGasUsed: "0x5207" },
-      block(),
-    )).toThrow(TypeError);
-    expect(() => normalizeIncludedTransaction(
-      legacyIncludedTransaction(),
-      {
-        ...receipt(),
-        type: "0x0",
-        effectiveGasPrice: "0x1",
-      },
-      block(),
-    )).toThrow(TypeError);
-    expect(() => normalizeIncludedTransaction(
-      {
-        ...includedTransaction(),
-        maxFeePerGas: "0x5",
-        maxPriorityFeePerGas: "0x2",
-      },
-      { ...receipt(), effectiveGasPrice: "0x1" },
-      block(),
-    )).toThrow(TypeError);
-    expect(() => normalizeIncludedTransaction(
-      {
-        ...includedTransaction(),
-        maxFeePerGas: "0x5",
-        maxPriorityFeePerGas: "0x2",
-      },
-      { ...receipt(), effectiveGasPrice: "0x6" },
       block(),
     )).toThrow(TypeError);
     expect(() => normalizeIncludedTransaction(

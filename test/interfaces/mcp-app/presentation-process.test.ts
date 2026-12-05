@@ -525,14 +525,14 @@ it("compares access to a retired Activity descriptor, model part and App chunk",
   const service = new McpAppPresentationService(store, createMcpAppResource("<!doctype html><main>Little John</main>"),
     {read: async () => { throw new Error("Unexpected live Review lookup."); }});
   const normalizedInput = {account: {chainId: "eip155:1", address: "0x" + "12".repeat(20)}, transactionHash: "0x" + "ab".repeat(32)};
-  for (const contractVersion of ["5", "6"]) {
+  for (const contractVersion of ["5", "6", "7"]) {
     const row = store.commit({contractId: "activity.get_transaction", contractVersion, normalizedInput, admittedResult: null});
     if (row.status !== "available") throw new Error("A stored Activity snapshot is required.");
     const {snapshotUri} = createPresentationSnapshotResource(row.value, normalizedInput).descriptor;
     const descriptor = await service.readSnapshotResource(snapshotUri);
     const model = await service.getResultPart({snapshotUri, index: 0, partIndex: 0});
     const app = await service.getResultChunk(snapshotUri, 0);
-    if (contractVersion === "5") {
+    if (contractVersion !== "7") {
       expect(descriptor).toMatchObject({kind: "presentation_unavailable", reason: "snapshot_inconsistent"});
       expect(model).toMatchObject({kind: "presentation_unavailable", reason: "snapshot_inconsistent"});
       expect(app).toMatchObject({kind: "presentation_unavailable", reason: "snapshot_inconsistent"});

@@ -1,6 +1,10 @@
+import {BlockIdentities} from "../../src/chain/block-identities.js";
 import {createFixtureReviewApplication} from "../review/fixture.js";
 import Database from "better-sqlite3";
 import {ChainOperationError} from "../../src/chain/errors.js";
+import {createChainInvocationLifecycle} from "../../src/chain/invocation-lifecycle.js";
+import {createTransactionChainReadPort} from "../../src/chain/transaction-reads.js";
+import {receiptFinalityClaimSchema} from "../../src/receipt-activity/data.js";
 import {describe,expect,it,vi} from "vitest";
 import {parseHash32,parseUnsignedDecimal,parseUtcTimestamp} from "../../src/core/index.js";
 import {admitReceiptInspection,ledgerFinality,toActivityTransactionRecord,transactionLedgerRecordSchema} from "../../src/receipt-activity/contracts.js";
@@ -74,8 +78,9 @@ describe("independent receipt evidence in the current ledger", () => {
     const f = await createNativeReceiptFixture(mismatch);
     try {
       const anchor = f.included.block;
-      const head = {...anchor,blockNumber:parseUnsignedDecimal("110"),blockHash:parseHash32("0x"+"11".repeat(32))};
-      const future = {...head,blockNumber:parseUnsignedDecimal("112"),blockHash:parseHash32("0x"+"12".repeat(32))};
+      f.fixture.setTime(utc(20));
+      const head = {...anchor,blockNumber:parseUnsignedDecimal("110"),blockHash:parseHash32("0x"+"11".repeat(32)),blockTimestamp:utc(10)};
+      const future = {...head,blockNumber:parseUnsignedDecimal("112"),blockHash:parseHash32("0x"+"12".repeat(32)),blockTimestamp:utc(12)};
       const finality = vi.spyOn(f.scope.chain.transactions,"finality");
       finality.mockResolvedValue({status:"safe",head});
       const first = await f.activity.inspect(f.account,f.hash,signal);
@@ -84,12 +89,75 @@ describe("independent receipt evidence in the current ledger", () => {
         query.kind==="number" && query.blockNumber===head.blockNumber ? {...head,blockHash:future.blockHash} : anchor}));
       expect(await f.activity.inspect(f.account,f.hash,signal)).toMatchObject({status:"unavailable",failure:{error:{code:"source_inconsistent"}}});
       expect(f.activity.get(f.account,f.hash)).toEqual(first.record);
+      for (const conflictingHead of [{...future,blockHash:head.blockHash}, {...future,blockTimestamp:utc(8)}]) {
+        finality.mockResolvedValue({status:"finalized",head:conflictingHead});
+        vi.mocked(f.scope.chain.reads.resolveBlock).mockImplementation(async (_,query)=>({anchor:
+          query.kind==="number" && query.blockNumber===future.blockNumber ? conflictingHead : query.kind==="number" && query.blockNumber===head.blockNumber ? head : anchor}));
+        expect(await f.activity.inspect(f.account,f.hash,signal)).toMatchObject({status:"unavailable",failure:{error:{code:"source_inconsistent"}}});
+        expect(f.activity.get(f.account,f.hash)).toEqual(first.record);
+      }
+      finality.mockResolvedValue({status:"finalized",head:future});
       vi.mocked(f.scope.chain.reads.resolveBlock).mockImplementation(async (_,query)=>({anchor:
         query.kind==="number" && query.blockNumber===future.blockNumber ? future : query.kind==="number" && query.blockNumber===head.blockNumber ? head : anchor}));
       const next = await f.activity.inspect(f.account,f.hash,signal);
       expect(next.record?.inspection?.data).toMatchObject({effectComparison:"mismatched",finality:{status:"finalized",head:future}});
       expect(next.record?.finalityUpdate).toBeNull();
     } finally {await f.close();}
+  });
+
+  it("retains the safe inspection and its reconciliation candidate when an RPC finalized head contradicts the inclusion", async () => {
+    const f = await createNativeReceiptFixture(mismatch);
+    const lifecycle = createChainInvocationLifecycle(signal);
+    const sql = new Database(f.fixture.path);
+    const block = f.fixture.block;
+    const timestamp = BigInt(block.timestamp);
+    const quantity = (n: bigint) => "0x" + n.toString(16);
+    let finalized = {number:"0x63", hash:f.previousBlock.blockHash, timestamp:quantity(timestamp-12n)};
+    const tags: unknown[] = [];
+    const {finality} = createTransactionChainReadPort({
+      lifecycle, chainId:f.account.chainId, observationAuthority:f.scope.chain.transactions.observationAuthority,
+      rpc:{request:async (method, params) => {
+        if (method !== "eth_getBlockByNumber") throw Error("Unexpected finality read: "+method);
+        tags.push(params[0]);
+        if (params[0] === "finalized") return finalized;
+        if (params[0] === "safe" || params[0] === block.number) return block;
+        throw Error("Unexpected finality tag: "+params[0]);
+      }},
+    });
+    const activity = new ReceiptActivity({...f.scope,chain:{...f.scope.chain,chainInvocations:lifecycle,
+      transactions:{...f.scope.chain.transactions,finality}}},f.fixture.database.transactionLedgerStore());
+    try {
+      const before = (await activity.inspect(f.account,f.hash,signal)).record!;
+      const proof = ledgerFinality(before)!.claim;
+      expect(proof.finality.status).toBe("safe");
+      expect(tags).toEqual(["0x64","finalized","safe"]);
+      const revision = activity.currentRevision(f.account);
+      const candidate = () => sql.prepare("SELECT reconciliation_candidate FROM transaction_ledger").get();
+      expect(candidate()).toEqual({reconciliation_candidate:1});
+      const nextHash = parseHash32("0x"+"e2".repeat(32));
+      for (const head of [
+        {...proof.block, blockNumber:parseUnsignedDecimal("101"), blockTimestamp:utc(1)},
+        {...proof.block, blockNumber:parseUnsignedDecimal("102"), blockHash:nextHash, blockTimestamp:parseUtcTimestamp("2026-09-07T23:59:59.000Z")},
+        {...proof.block, blockNumber:parseUnsignedDecimal("102"), blockHash:nextHash},
+      ]) {
+        finalized = {number:quantity(BigInt(head.blockNumber)), hash:head.blockHash, timestamp:quantity(BigInt(Date.parse(head.blockTimestamp)/1000))};
+        tags.length = 0;
+        const result = await activity.inspect(f.account,f.hash,signal);
+        expect(result).toMatchObject({status:"unavailable", failure:{error:{code:"source_inconsistent"}}});
+        expect(tags).toEqual(["0x64","finalized"]);
+        expect(activity.get(f.account,f.hash)).toEqual(before);
+        expect(activity.currentRevision(f.account)).toBe(revision);
+        expect(candidate()).toEqual({reconciliation_candidate:1});
+        expect(receiptFinalityClaimSchema.safeParse({...proof,finality:{status:"finalized",head}}).success).toBe(false);
+      }
+      const next = {...proof.block, blockNumber:parseUnsignedDecimal("102"), blockHash:nextHash, blockTimestamp:utc(2)};
+      finalized = {number:"0x66", hash:nextHash, timestamp:quantity(timestamp+2n)};
+      f.blocks.set(next.blockNumber,next);
+      f.fixture.setTime(utc(5));
+      const recovered = await activity.inspect(f.account,f.hash,signal);
+      expect(ledgerFinality(recovered.record!)!.claim.finality).toEqual({status:"finalized",head:next});
+      expect(candidate()).toEqual({reconciliation_candidate:0});
+    } finally {sql.close(); await activity.close(); await lifecycle.close(); await f.close();}
   });
 
   it.each(["canonical", "orphaned", "unavailable", "changed during comparison", "inclusion and orphaned"] as const)(
@@ -233,6 +301,154 @@ describe("independent receipt evidence in the current ledger", () => {
     } finally {await f.close();}
   });
 
+  it("rejects a timestamp change while acquiring the ordinary receipt's post-state block", async () => {
+    const f = await createReceiptFixture();
+    const account = f.reference.account;
+    const candidates = () => f.database.transactionLedgerStore().listReconciliation(account,null,25).map(row => row.transactionHash);
+    try {
+      f.receive();
+      const finality = vi.spyOn(f.transactions,"finality").mockImplementation(async (_,head) => ({status:"safe",head}));
+      const before = await f.activity.inspect(account,f.hash,signal);
+      expect(before).toMatchObject({status:"observed",record:{inspection:{data:{effectComparison:"matched",finality:{status:"safe"}}}}});
+      const revision = f.activity.currentRevision(account);
+      expect(candidates()).toEqual([f.hash]);
+
+      finality.mockImplementation(async (_,head) => ({status:"finalized",head}));
+      f.setTime(utc(5));
+      f.setHead({...f.block,timestamp:"0x"+(BigInt(f.block.timestamp)+1n).toString(16)});
+      // Only the numbered post-state read contradicts the inclusion.
+      f.setHead({number:"0x65",hash:"0x"+"dc".repeat(32),timestamp:"0x"+(BigInt(f.block.timestamp)+2n).toString(16)});
+      expect(await f.activity.inspect(account,f.hash,signal)).toMatchObject({
+        status:"unavailable",observation:"included",failure:{error:{code:"source_inconsistent"}},
+      });
+      expect(finality).toHaveBeenCalledTimes(1);
+      expect(f.activity.get(account,f.hash)).toEqual(before.record);
+      expect(f.activity.currentRevision(account)).toBe(revision);
+      expect(candidates()).toEqual([f.hash]);
+
+      f.setHead(f.block);
+      const recovered = await f.activity.inspect(account,f.hash,signal);
+      expect(recovered.status).toBe("observed");
+      expect(ledgerFinality(recovered.record!)?.claim.finality.status).toBe("finalized");
+      expect(candidates()).toEqual([]);
+    } finally {await f.close();}
+  });
+
+  it.each(["0x62","0x66"])("checks both canonical heights when a Robinhood transaction moves to %s", async number => {
+    const f = await createReceiptFixture();
+    const account = f.reference.account;
+    const candidates = () => f.database.transactionLedgerStore().listReconciliation(account,null,25).map(row => row.transactionHash);
+    try {
+      f.receive();
+      const finality = vi.spyOn(f.transactions,"finality").mockImplementation(async (_,head) => ({status:"safe",head}));
+      const before = await f.activity.inspect(account,f.hash,signal);
+      expect(before).toMatchObject({status:"observed",record:{inspection:{data:{finality:{status:"safe"}}}}});
+      const revision = f.activity.currentRevision(account);
+      expect(candidates()).toEqual([f.hash]);
+
+      const old = {...f.block};
+      const hash = parseHash32("0x"+"da".repeat(32));
+      const replacementHash = parseHash32("0x"+"db".repeat(32));
+      const seconds = BigInt(old.timestamp) + 5n;
+      const timestamp = "0x"+seconds.toString(16);
+      Object.assign(f.block,{number,hash,timestamp});
+      const position = {blockNumber:number,blockHash:hash};
+      Object.assign(f.tx,position);
+      Object.assign(f.receipt,position);
+      for (const log of f.receipt.logs) Object.assign(log,position);
+      f.setTime(utc(10));
+      finality.mockImplementation(async (_,head) => ({status:"finalized",head}));
+
+      const inspect = async (oldHeightHash: string, oldHeightTimestamp: string) => {
+        const replacement = {number:old.number,hash:oldHeightHash,timestamp:oldHeightTimestamp};
+        f.setHead(replacement);
+        f.setHead(f.block);
+        if (BigInt(old.number) > BigInt(number)) f.setHead(replacement);
+        return f.activity.inspect(account,f.hash,signal);
+      };
+      const reversedTime = seconds + (BigInt(number) > BigInt(old.number) ? 1n : -1n);
+      for (const [oldHeightHash,oldHeightTime] of [[hash,timestamp],[replacementHash,"0x"+reversedTime.toString(16)]] as const) {
+        expect(await inspect(oldHeightHash,oldHeightTime)).toMatchObject({
+          status:"unavailable",observation:"included",failure:{error:{code:"source_inconsistent"}},
+        });
+        expect(f.activity.get(account,f.hash)).toEqual(before.record);
+        expect(f.activity.currentRevision(account)).toBe(revision);
+        expect(candidates()).toEqual([f.hash]);
+      }
+      const moved = await inspect(replacementHash,timestamp);
+      expect(moved).toMatchObject({status:"observed",record:{inspection:{data:{
+        block:{blockHash:hash,blockNumber:BigInt(number).toString()},effectComparison:"matched",finality:{status:"finalized"},
+      }}}});
+      expect(candidates()).toEqual([]);
+    } finally {await f.close();}
+  });
+
+  it("retains the identity of a reorg's canonical block across later reads", async () => {
+    const f = await createReceiptFixture();
+    const {account} = f.reference;
+    const displaced = parseHash32("0x"+"a7".repeat(32));
+    const replacement = parseHash32("0x"+"de".repeat(32));
+    const otherFork = parseHash32("0x"+"dc".repeat(32));
+    const timestamp = BigInt(f.block.timestamp);
+    const quantity = (n: bigint) => "0x"+n.toString(16);
+    let canonical = {...f.block, hash:replacement};
+    let finalized = canonical;
+    const port = createTransactionChainReadPort({
+      lifecycle:f.deps.chainInvocations, chainId:account.chainId, observationAuthority:f.transactions.observationAuthority,
+      rpc:{request:async (method, params) => {
+        if (method === "eth_getTransactionByHash" && params[0] === f.hash) return f.tx;
+        if (method === "eth_getTransactionReceipt" && params[0] === f.hash) return f.receipt;
+        if (method === "eth_getBlockByHash" && params[0] === f.block.hash) return f.block;
+        if (method === "eth_getBlockByNumber" && params[0] === canonical.number) return canonical;
+        if (method === "eth_getBlockByNumber" && params[0] === "finalized") return finalized;
+        throw Error("Unexpected block read: "+method+" "+params[0]);
+      }},
+    });
+    Object.assign(f.transactions,{readTransaction:port.readTransaction,finality:port.finality});
+    const observe = (number:string, hash:typeof replacement, time:bigint, reorg:boolean,
+      finalHead?: typeof canonical) => {
+      const position = {blockNumber:number,blockHash:reorg ? displaced : hash};
+      Object.assign(f.tx,position);
+      Object.assign(f.receipt,position);
+      for (const log of f.receipt.logs) Object.assign(log,position);
+      Object.assign(f.block,{number,hash:position.blockHash,timestamp:quantity(time)});
+      canonical = {...f.block,hash,transactions:reorg ? [] : [f.hash]};
+      finalized = finalHead ?? canonical;
+      f.setHead(canonical);
+      return f.activity.inspect(account,f.hash,signal);
+    };
+    try {
+      f.setTime(utc(10));
+      const original = await observe("0x64",replacement,timestamp,true);
+      expect(original).toMatchObject({status:"observed",record:{inspection:{data:{
+        status:"reorged",canonicalBlock:{blockNumber:"100",blockHash:replacement,blockTimestamp:utc(0)},
+      }}}});
+      const revision = f.activity.currentRevision(account);
+      await f.reopen();
+
+      const badHead = {...canonical,number:"0x67",timestamp:quantity(timestamp+3n)};
+      const contradictory = [
+        () => observe("0x66",replacement,timestamp+2n,false),
+        () => observe("0x64",replacement,timestamp+1n,false),
+        () => observe("0x64",replacement,timestamp+1n,true),
+        () => observe("0x66",otherFork,timestamp+2n,false,badHead),
+      ];
+      for (const read of contradictory) {
+        expect(await read()).toMatchObject({status:"unavailable",failure:{error:{code:"source_inconsistent"}}});
+        expect(f.activity.get(account,f.hash)).toEqual(original.record);
+        expect(f.activity.currentRevision(account)).toBe(revision);
+        expect(f.database.transactionLedgerStore().listReconciliation(account,null,25).map(row => row.transactionHash)).toEqual([f.hash]);
+      }
+
+      expect(await observe("0x64",otherFork,timestamp-1n,true)).toMatchObject({
+        status:"observed",record:{inspection:{data:{status:"reorged",canonicalBlock:{blockHash:otherFork}}}},
+      });
+      expect(await observe("0x64",otherFork,timestamp-1n,false)).toMatchObject({
+        status:"observed",record:{inspection:{data:{status:"included",finality:{status:"finalized"}}}},
+      });
+    } finally {await f.close();}
+  });
+
   it("invalidates only the displaced inclusion before accepting a re-included transaction", async () => {
     const f = await createReceiptFixture();
     const account = f.reference.account;
@@ -240,7 +456,7 @@ describe("independent receipt evidence in the current ledger", () => {
       f.receive();
       const first = await f.activity.inspect(account,f.hash,signal);
       const saved = first.record!;
-      const orig = await f.deps.chainInvocations.run(signal, context=>f.transactions.readTransaction(context,f.hash));
+      const orig = await f.deps.chainInvocations.run(signal, context=>f.transactions.readTransaction(context,f.hash,new BlockIdentities(f.reference.account.chainId)));
       if (orig.status !== "included") throw new Error("Expected included receipt");
       const old = orig.value.block;
       const canonical = {...old,blockHash:parseHash32("0x"+"e9".repeat(32))};

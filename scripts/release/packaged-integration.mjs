@@ -2596,7 +2596,7 @@ export const verifyPackagedIntegration = async (prepared) => {
     ]) {
       const created = await appMcp.callTool("presentation_start_read", {capabilityId,input});
       const snapshot = await admitPackagedAppCreatingResult(appMcp, created, `Packaged ${capabilityId} card`);
-      if (snapshot.descriptor.contractId !== capabilityId || snapshot.descriptor.contractVersion !== "6" ||
+      if (snapshot.descriptor.contractId !== capabilityId || snapshot.descriptor.contractVersion !== "7" ||
           independentCanonicalJson(snapshot.value) !== independentCanonicalJson(expected)) {
         throw new TypeError("Packaged Activity card lost its installed ledger contract.");
       }

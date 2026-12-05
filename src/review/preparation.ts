@@ -11,6 +11,8 @@ import type { WalletBoundAccountReference } from "../wallet/bound-account-contra
 import type { UniswapV4ExpectedEffect } from "../protocols/uniswap-v4/effects.js";
 import {ethereumMainnetId} from "../registry/client.js";
 import type { ReceiptDeployment } from "../receipt-activity/inspection.js";
+import { compareCanonicalBlocks } from "../chain/block-order.js";
+import {BlockIdentities} from "../chain/block-identities.js";
 import { normalizePinnedEvmReadFailure, readConfiguredCanonicalBlock, type CanonicalBlock, type ChainInvocationContext, type ChainInvocationPort, type PinnedEvmReadPort } from "../chain/index.js";
 import { isContractAnalysisTargetNotFoundError } from "../intelligence/contract-analysis.js";
 import { exchangeRequestAction } from "./exchange.js";
@@ -28,6 +30,7 @@ import { captureTransactionSession } from "./session.js";
 
 export interface ExchangeActionContext extends Pick<Awaited<ReturnType<typeof captureTransactionSession>>, "initial" | "connection" | "session"> {
   readonly input: ExchangeObservationInput;
+  readonly headers: BlockIdentities;
   readonly signal: AbortSignal;
   readonly reviewedGasLimit?: DynamicFeeTransactionRequest["gasLimit"];
 }
@@ -66,17 +69,12 @@ export interface PreparedExchange {
   readonly expectedEffect: UniswapV4ExpectedEffect;
 }
 
-function sameBlock(left: CanonicalBlock["anchor"], right: CanonicalBlock["anchor"]): boolean {
-  return left.chainId === right.chainId && left.blockNumber === right.blockNumber &&
-    left.blockHash === right.blockHash && left.blockTimestamp === right.blockTimestamp;
-}
-
 type ReviewHeader = Pick<ReturnType<typeof readConfiguredCanonicalBlock>, "anchor" | "parentHash">;
 
 function assertConsistentHeaders(first: ReviewHeader, second: ReviewHeader) {
   if (first.anchor.chainId !== second.anchor.chainId) throw new ExchangeError("source_inconsistent");
   if (first.anchor.blockHash === second.anchor.blockHash) {
-    if (first.anchor.blockTimestamp !== second.anchor.blockTimestamp ||
+    if (compareCanonicalBlocks(first.anchor, second.anchor) !== 0 ||
         (first.parentHash !== null && second.parentHash !== null && first.parentHash !== second.parentHash)) {
       throw new ExchangeError("source_inconsistent");
     }
@@ -93,8 +91,7 @@ function assertConsistentHeaders(first: ReviewHeader, second: ReviewHeader) {
     recordHeight(anchor.blockHash, height);
     if (height > 0n && parentHash !== null) {
       recordHeight(parentHash, height - 1n);
-      if (parentHash === other.anchor.blockHash && (anchor.blockTimestamp < other.anchor.blockTimestamp ||
-          (anchor.chainId === ethereumMainnetId && anchor.blockTimestamp === other.anchor.blockTimestamp))) {
+      if (parentHash === other.anchor.blockHash && compareCanonicalBlocks(anchor, other.anchor) !== 1) {
         throw new ExchangeError("source_inconsistent");
       }
     }
@@ -113,25 +110,25 @@ function assertUsableReviewHead(numbered: ReviewHeader, latest: ReviewHeader) {
   if (latestHeight === previousHeight + 1n) {
     if (latest.parentHash === null) throw new ExchangeError("source_inconsistent");
     if (latest.parentHash !== numbered.anchor.blockHash) throw new ExchangeError("state_conflict");
-  } else if (latest.anchor.blockTimestamp < numbered.anchor.blockTimestamp) {
+  } else if (compareCanonicalBlocks(latest.anchor, numbered.anchor) !== 1) {
     throw new ExchangeError("source_inconsistent");
   }
 }
 
-async function resolveReviewBlock(network: ExchangeNetwork, context: ChainInvocationContext, original?: CanonicalBlock["anchor"]) {
+async function resolveReviewBlock(network: ExchangeNetwork, context: ChainInvocationContext, headers: BlockIdentities, original?: CanonicalBlock["anchor"]) {
   let numbered: ReviewHeader | undefined;
   if (original) {
     const block = await network.reads.resolveBlock(context, {kind: "number", blockNumber: original.blockNumber});
     numbered = readConfiguredCanonicalBlock({context, chainId: network.chainId, block});
+    headers.observe(numbered.anchor);
     if (numbered.anchor.blockNumber !== original.blockNumber) throw new ExchangeError("source_inconsistent");
     assertConsistentHeaders({anchor: original, parentHash: null}, numbered);
     if (numbered.anchor.blockHash !== original.blockHash) throw new ExchangeError("state_conflict");
   }
   const block = await network.reads.resolveBlock(context, {kind: "latest"});
+  headers.observe(block.anchor);
   if (numbered) {
     assertUsableReviewHead(numbered, readConfiguredCanonicalBlock({context, chainId: network.chainId, block}));
-  } else if (block.anchor.chainId !== network.chainId) {
-    throw new ExchangeError("source_inconsistent");
   }
   return block;
 }
@@ -143,6 +140,7 @@ export async function observeExchange(
   input: ExchangeObservationInput,
   signal: AbortSignal,
   permission: WalletBoundAccountReference,
+  headers = new BlockIdentities(network.chainId),
   previous?: ExchangeReviewMaterial,
 ): Promise<PreparedExchange | ApplicationFailure> {
   const selectAction = network.deployment.actions[exchangeRequestAction(input.request)];
@@ -161,14 +159,14 @@ export async function observeExchange(
       handler: async (admitted, context, observations) => {
         try {
           await captured.assertLive();
-          const readAtBlock = await selectAction({input: "actionExpiresAt" in admitted ? admitted : input, signal: context.signal, initial: captured.initial,
+          const readAtBlock = await selectAction({headers, input: "actionExpiresAt" in admitted ? admitted : input, signal: context.signal, initial: captured.initial,
             connection: captured.connection, session: captured.session, ...(previous && {reviewedGasLimit: previous.request.gasLimit})});
           const data = await network.chainInvocations.run(context.signal, async chainContext => {
-            const block = await resolveReviewBlock(network, chainContext, previous?.review.observation.data.block);
+            const block = await resolveReviewBlock(network, chainContext, headers, previous?.review.observation.data.block);
             const result = await readAtBlock(chainContext, block);
             const current = parseCapabilityData(capability,result.data);
             const request = admitDynamicFeeTransactionRequest(result.request);
-            if (!sameBlock(current.block, block.anchor)) throw new ExchangeError("source_inconsistent");
+            if (compareCanonicalBlocks(current.block, block.anchor) !== 0) throw new ExchangeError("source_inconsistent");
             if (request.chainId !== network.chainId || request.from !== permission.account.address ||
                 dynamicFeeRequestCommitment(request) !== current.walletRequestCommitment) {
               throw new ExchangeError("state_conflict");
@@ -215,11 +213,11 @@ export async function observeExchange(
 }
 
 export async function revalidateExchange(
-  sessionPorts: ExchangeSessionPorts, network: ExchangeNetwork, material: ExchangeReviewMaterial, signal: AbortSignal,
+  sessionPorts: ExchangeSessionPorts, network: ExchangeNetwork, material: ExchangeReviewMaterial, signal: AbortSignal, headers: BlockIdentities,
 ): Promise<ApplicationFailure | null> {
   createReviewedRequestReference(material.review, material.request);
   const {operationId, createdAt, actionExpiresAt, connection} = material.review.observation.data;
   const result = await observeExchange(sessionPorts, network,
-    {request: material.command, operationId, createdAt, actionExpiresAt}, signal, connection.permission, material);
+    {request: material.command, operationId, createdAt, actionExpiresAt}, signal, connection.permission, headers, material);
   return result.ok ? null : result;
 }

@@ -6,17 +6,20 @@ import { canonicalJsonStringify, captureCanonicalJson, createEvidenceFactIdentit
 import { createEvmEvidenceReplayDefinition } from "../evm/evidence-replay.js";
 import {defineEvmReadCapability} from "../evm/capability.js";
 import {evmAccountIdentitySchema, evmAddressSchema, sameEvmAccountIdentity, type EvmAddress} from "../evm/identities.js";
+import type {ChainAnchor} from "../evm/primitives.js";
 import {uint256DecimalSchema} from "../evm/amounts.js";
 import { reviewedRequestReferenceSchema } from "../review/request-reference.js";
 import { nativeAssetUnitFor } from "../registry/native-asset.js";
-import { ethereumMainnetId, ethereumUsdc } from "../registry/client.js";
+import { compareCanonicalBlocks } from "../chain/block-order.js";
+import type {BlockIdentities} from "../chain/block-identities.js";
+import { ethereumMainnetId, ethereumUsdc, productChainId } from "../registry/client.js";
 import { receiptActivityFailureCodes, ReceiptActivityError } from "./errors.js";
 import type { ReceivedWalletTransaction } from "./admission.js";
 import {
-  unscopedReceiptInspectionDataSchema, qualifiedReceiptInspectionDataSchema, ethereumOrdinaryReceiptInspectionDataSchema,
+  unscopedReceiptInspectionDataSchema, qualifiedReceiptInspectionDataSchema, ethereumOrdinaryReceiptInspectionDataSchema, observedReceiptInspectionDataSchema,
   receiptInspectionInputSchema, receiptExecutionFacts, receiptIdentityFacts, receiptLogFacts, receiptQuantityClaim, receiptUnitClaim, receiptFinalityClaimSchema, receiptFinalityClaim,
   receiptAmountsWithUnits, receiptPostStateClaim, receiptPostStateObservationId, compareReceiptRequest, receiptRequestComparisonSchema,
-  type IncludedReceiptData, type ReceiptInspectionData, type ReceiptInspectionInput,
+  type IncludedReceiptData, type ReceiptInspectionData, type ReceiptInspectionInput, type ReceiptUnitValue,
 } from "./data.js";
 import { receiptActivityLimits } from "./limits.js";
 import {usesQualifiedEthereumReceipt} from "./verification.js";
@@ -46,10 +49,11 @@ const exclusions = [
   { id: "native_unit_registry", message: "Native units use the cited chain and Ether denomination definitions, not an ERC-20 decimals call." },
   { id: "receipt_token_units_not_observed", message: "The initial receipt observation reports raw token effects before token-unit and post-state reads." },
 ].map((value) => staticScopeExclusionSchema.parse(value));
-const declaration = (_input: ReceiptInspectionInput, data: ReceiptInspectionData, binder: EvidenceReplayBinder) => {
+const declaration = (quantityClaim: typeof receiptQuantityClaim) =>
+  (_input: ReceiptInspectionInput, data: ReceiptInspectionData, binder: EvidenceReplayBinder) => {
   const expectations: ObservationExpectation[] = [];
   const references: ObservationReference[] = [];
-  const entries = [{ target: quantity, value: receiptQuantityClaim(data),
+  const entries = [{ target: quantity, value: quantityClaim(data),
     block: data.status === "included" ? data.block : undefined,
     id: data.status === "included" ? data.quantityObservationId : undefined },
     ...(data.status !== "included" ? [] : [
@@ -79,7 +83,7 @@ const declaration = (_input: ReceiptInspectionInput, data: ReceiptInspectionData
 };
 export const receiptInspectionEvidence = Object.freeze({
   definition, quantity, units, native, transfers, finalityTarget, postState,
-  observationTargets, declaration, staticScopeExclusions: exclusions,
+  observationTargets, declaration: declaration(receiptQuantityClaim), staticScopeExclusions: exclusions,
 });
 const validateReceiptRequest = (input: ReceiptInspectionInput, data: ReceiptInspectionData) => {
     if (input.transactionHash !== data.transactionHash || canonicalJsonStringify(captureCanonicalJson(input.account)) !==
@@ -141,18 +145,43 @@ export const ethereumOrdinaryReceiptInspectionCapability = defineEvmReadCapabili
   },
 });
 
+export const observedReceiptInspectionCapability = defineEvmReadCapability<ReceiptInspectionInput, ReceiptInspectionData>({
+  capabilityId: "transaction.receipt", contractVersion: "6",
+  inputSchema: receiptInspectionInputSchema, dataSchema: observedReceiptInspectionDataSchema,
+  failureCodes: receiptActivityFailureCodes,
+  evidence: {...receiptInspectionEvidence, declaration: declaration(observedReceiptQuantityClaim)},
+  validateIntrinsicData(_data, context) {
+    for (const exclusion of exclusions) context.assertDeclaredScopeExclusion(exclusion);
+  },
+  validateRequest: validateReceiptRequest,
+  validateDataContext(data, context) {
+    if (data.status === "included" && data.block.blockTimestamp > context.evaluatedAt) throw new TypeError("Receipt block is in the future.");
+  },
+  validateSuccess(data, context) {
+    if (data.account.chainId !== context.chainId) throw new TypeError("Receipt belongs to another chain.");
+  },
+});
+
 const ordinaryReceiptContract = getCapabilityDefinitionSnapshot(receiptInspectionCapability);
 const qualifiedReceiptContract = getCapabilityDefinitionSnapshot(qualifiedReceiptInspectionCapability);
 const ethereumOrdinaryReceiptContract = getCapabilityDefinitionSnapshot(ethereumOrdinaryReceiptInspectionCapability);
+const observedReceiptContract = getCapabilityDefinitionSnapshot(observedReceiptInspectionCapability);
+export const observedReceiptVersion = observedReceiptContract.contractVersion;
+export function observedReceiptQuantityClaim(data: Parameters<typeof receiptQuantityClaim>[0]): ReturnType<typeof receiptQuantityClaim> {
+  return captureCanonicalJson({capabilityId: observedReceiptContract.capabilityId, contractVersion: observedReceiptVersion,
+    facts: receiptQuantityClaim(data)});
+}
 export const receiptInspectionSuccessSchema = z.union([
   createEvmCapabilitySuccessSchema(ordinaryReceiptContract.capabilityId, ordinaryReceiptContract.contractVersion, ordinaryReceiptData),
   createEvmCapabilitySuccessSchema(qualifiedReceiptContract.capabilityId, qualifiedReceiptContract.contractVersion, qualifiedReceiptData),
   createEvmCapabilitySuccessSchema(ethereumOrdinaryReceiptContract.capabilityId, ethereumOrdinaryReceiptContract.contractVersion, ethereumOrdinaryReceiptData),
+  createEvmCapabilitySuccessSchema(observedReceiptContract.capabilityId, observedReceiptVersion, observedReceiptInspectionDataSchema),
 ]);
 export type ReceiptInspectionSuccess = CapabilitySuccess<ReceiptInspectionData>;
 export function admitReceiptInspection(input: ReceiptInspectionInput, value: unknown): ReceiptInspectionSuccess {
   const snapshot = receiptInspectionSuccessSchema.parse(value);
   if (snapshot.meta.contractVersion === ordinaryReceiptContract.contractVersion) return parseCapabilitySuccess(receiptInspectionCapability, input, snapshot);
+  if (snapshot.meta.contractVersion === observedReceiptVersion) return parseCapabilitySuccess(observedReceiptInspectionCapability, input, snapshot);
   if (snapshot.meta.contractVersion === ethereumOrdinaryReceiptContract.contractVersion) {
     return parseCapabilitySuccess(ethereumOrdinaryReceiptInspectionCapability, input, snapshot);
   }
@@ -206,8 +235,11 @@ const validateLedgerRecord = (value: z.infer<typeof transactionLedgerRecord>, co
   }
   if (value.inspection !== null) {
     const data = value.inspection.data;
-    if ((data.status === "included" || data.status === "pending") &&
-        (value.observedTransaction?.nonce !== data.nonce || value.observedTransaction.sender !== data.actualSender)) {
+    const identity = value.observedTransaction;
+    const nonceDiffers = data.status !== "not_found" && identity !== null && identity.nonce !== data.nonce;
+    const senderDiffers = data.status === "included" || data.status === "pending" ? identity?.sender !== data.actualSender :
+      data.status === "reorged" && "actualSender" in data && identity !== null && identity.sender !== data.actualSender;
+    if (nonceDiffers || senderDiffers) {
       context.addIssue({ code: "custom", message: "Stored transaction identity differs from its observed sender and nonce." });
     }
     const inspectedReference = (data.status === "included" || data.status === "pending") && data.requestComparison === "unavailable" ? null : reference;
@@ -309,38 +341,46 @@ export function finalityHeadsToConfirm(previous: TransactionLedgerRecord | null,
   }
   const priorHead = prior.claim.finality.head;
   const nextHead = candidate.claim.finality.head;
-  if (priorHead.blockNumber === nextHead.blockNumber) {
-    if (!sameRecordValue(priorHead, nextHead)) throw new ReceiptActivityError("source_inconsistent");
-    return [];
-  }
+  const order = compareCanonicalBlocks(priorHead, nextHead);
+  if (order === null) throw new ReceiptActivityError("source_inconsistent");
+  if (order === 0) return [];
   return [priorHead, nextHead].filter(head => !sameRecordValue(head, candidate.claim.block));
 }
 
 function strongerFinality(a: ReceiptFinalityUpdate | null, b: ReceiptFinalityUpdate | null) {
   if (!a || !b) return a ?? b;
   const first = a.claim.finality, second = b.claim.finality;
-  if (first.head.blockNumber === second.head.blockNumber && !sameRecordValue(first.head,second.head)) throw new ReceiptActivityError("source_inconsistent");
+  const order = compareCanonicalBlocks(first.head, second.head);
+  if (order === null) throw new ReceiptActivityError("source_inconsistent");
   const rank = {included:0, safe:1, finalized:2};
   if (rank[first.status] !== rank[second.status]) return rank[first.status] > rank[second.status] ? a : b;
-  return BigInt(first.head.blockNumber) >= BigInt(second.head.blockNumber) ? a : b;
+  return order >= 0 ? a : b;
 }
 
 type OriginRecovery = Extract<TransactionLedgerRecord["origin"], {kind:"wallet_recovered"}>;
+export type HeldReorgObservation = Extract<ReceiptInspectionData, {status: "reorged"}>;
+// Invocation-local reads for contradiction checks. Only the admitted receipt can replace a ledger body.
+export interface ReceiptDetailReads {
+  readonly units: Map<EvmAddress, ReceiptUnitValue["decimals"]>;
+  readonly incompletePostState: Map<EvmAddress, {balance: string; erc20Allowance?: string}>;
+}
 export interface LedgerInspectionInput {
   readonly account: ReceiptInspectionInput["account"];
   readonly transactionHash: ReceiptInspectionInput["transactionHash"];
   readonly basis: TransactionLedgerRecord | null;
   readonly inspection: ReceiptInspectionSuccess;
+  readonly detailReads: ReceiptDetailReads | undefined;
   readonly receivedAt: ReceivedWalletTransaction["receivedAt"];
-  readonly recovery: {generation:string; walletHashReceivedAt: OriginRecovery["walletHashReceivedAt"]} | null;
+  readonly recovery: {generation:string; walletHashReceivedAt: OriginRecovery["walletHashReceivedAt"]; reorg: HeldReorgObservation | null} | null;
   readonly confirmedHeads: readonly ReceiptFinalityUpdate["claim"]["block"][];
+  readonly headers: BlockIdentities;
   readonly scanRevision?: string;
 }
 export interface LedgerInspectionCommit {
   readonly record: TransactionLedgerRecord | null;
   readonly revision: string;
   readonly scanChanged: boolean;
-  readonly released: boolean;
+  readonly hold: "released" | "retained" | null;
   readonly foreignSender: boolean;
 }
 
@@ -350,6 +390,20 @@ function inclusionIdentity(record: TransactionLedgerRecord | null) {
   if (data?.status === "reorged") return {reorged:data.canonicalBlock};
   return null;
 }
+
+function observeInspectionBlocks(headers: BlockIdentities, data: ReceiptInspectionData | undefined): void {
+  if (data?.status === "reorged") headers.observe(data.canonicalBlock);
+  if (data?.status === "included") {
+    headers.observe(data.block);
+    if (data.finality.status !== "unavailable") headers.observe(data.finality.head);
+  }
+}
+
+export function observeLedgerBlocks(headers: BlockIdentities, record: TransactionLedgerRecord | null): void {
+  observeInspectionBlocks(headers, record?.inspection?.data);
+  if (record?.finalityUpdate) headers.observe(record.finalityUpdate.claim.finality.head);
+}
+
 function observedTokenUnits(data: IncludedReceiptData) {
   const units = new Map<EvmAddress, string>();
   if (data.tokenUnitReads !== undefined) {
@@ -373,14 +427,30 @@ const isUsdcAmount = ({asset}: {asset: {kind: "native" | "erc20"; address?: EvmA
   asset.kind === "erc20" && asset.address === ethereumUsdc.address;
 type TokenApproval = Extract<ReturnType<typeof receiptLogFacts>[number], {kind: "erc20_approval"}>;
 
-function includesApprovals(container: readonly TokenApproval[], required: readonly TokenApproval[]): boolean {
+type ReceiptEventFact = ReturnType<typeof receiptLogFacts>[number];
+function includesEventsInOrder(container: readonly ReceiptEventFact[], required: readonly ReceiptEventFact[]): boolean {
   let index = 0;
-  for (const approval of required) {
-    while (index < container.length && !sameRecordValue(approval, container[index])) index++;
+  for (const event of required) {
+    while (index < container.length && !sameRecordValue(event, container[index])) index++;
     if (index === container.length) return false;
     index++;
   }
   return true;
+}
+
+function preservesOrdinaryEvents(previous: IncludedReceiptData, next: IncludedReceiptData, firstTransferCoverage: boolean): boolean {
+  const priorComplete = previous.eventCoverage === "complete";
+  const nextComplete = next.eventCoverage === "complete";
+  if (previous.block.chainId !== productChainId && (!priorComplete || !nextComplete)) return true;
+
+  const priorEvents = receiptLogFacts(previous);
+  const nextEvents = receiptLogFacts(next);
+  const preserves = includesEventsInOrder(nextEvents, priorEvents);
+  if ((nextComplete && !preserves) || (priorComplete && !includesEventsInOrder(priorEvents, nextEvents))) {
+    throw new ReceiptActivityError("source_inconsistent");
+  }
+  // The original ordinary receipt counted decoded protocol events but did not assess incomplete token transfers.
+  return preserves && (firstTransferCoverage || !priorComplete || nextComplete);
 }
 
 function usdcLogFacts(data: IncludedReceiptData, qualified: QualifiedLogFacts | undefined) {
@@ -399,10 +469,10 @@ function usdcLogFacts(data: IncludedReceiptData, qualified: QualifiedLogFacts | 
 function preservesUsdcLogs(previous: ReturnType<typeof usdcLogFacts>, next: ReturnType<typeof usdcLogFacts>,
   hasPositionedReceipts: boolean): boolean {
   const sameNet = previous.net === next.net;
-  const preservesApprovals = includesApprovals(next.approvals, previous.approvals);
+  const preservesApprovals = includesEventsInOrder(next.approvals, previous.approvals);
   if ((previous.transfersComplete && next.transfersComplete && !sameNet) ||
       (next.approvalsComplete && !preservesApprovals) ||
-      (previous.approvalsComplete && !includesApprovals(previous.approvals, next.approvals))) {
+      (previous.approvalsComplete && !includesEventsInOrder(previous.approvals, next.approvals))) {
     throw new ReceiptActivityError("source_inconsistent");
   }
   // With two positioned receipts, the log comparison owns preservation.
@@ -437,7 +507,7 @@ function preservesReceiptLogs(previous: IncludedReceiptData, next: IncludedRecei
     const approvals = facts.events.filter((event): event is TokenApproval => event.kind === "erc20_approval" && !isUsdcAmount(event.amount));
     const ordinaryApprovals = receiptLogFacts(ordinary).filter((event): event is TokenApproval =>
       event.kind === "erc20_approval" && !isUsdcAmount(event.amount));
-    const preservesApprovals = includesApprovals(approvals, ordinaryApprovals);
+    const preservesApprovals = includesEventsInOrder(approvals, ordinaryApprovals);
     if (!preservesApprovals && qualified.eventCoverage === "complete") throw new ReceiptActivityError("source_inconsistent");
     return previous === ordinary && preservesOrdinary && preservesApprovals;
   }
@@ -466,15 +536,15 @@ function preservesReceiptLogs(previous: IncludedReceiptData, next: IncludedRecei
   return preservesLogs && preservesCoverage;
 }
 
-function canReplaceReceiptEvidence(previous: IncludedReceiptData, next: IncludedReceiptData,
-  priorLogs: QualifiedLogFacts | undefined, currentLogs: QualifiedLogFacts | undefined): boolean {
-  const preservesLogs = preservesReceiptLogs(previous, next, priorLogs, currentLogs);
+function preservesReceiptDetails(previous: IncludedReceiptData, next: IncludedReceiptData, reads?: ReceiptDetailReads): boolean {
   const currentUnits = observedTokenUnits(next);
   let preservesUnits = true;
   for (const [token, decimals] of observedTokenUnits(previous)) {
     const current = currentUnits.get(token);
+    const read = reads?.units.get(token);
+    const observed = current ?? (read?.status === "available" ? read.value : undefined);
+    if (observed !== undefined && observed !== decimals) throw new ReceiptActivityError("source_inconsistent");
     if (current === undefined) preservesUnits = false;
-    else if (current !== decimals) throw new ReceiptActivityError("source_inconsistent");
   }
 
   const currentPostState = new Map(receiptPostStateClaim(next).postState.map(entry => [entry.token, entry]));
@@ -482,13 +552,56 @@ function canReplaceReceiptEvidence(previous: IncludedReceiptData, next: Included
   for (const entry of receiptPostStateClaim(previous).postState) {
     if (entry.status !== "observed") continue;
     const current = currentPostState.get(entry.token);
-    if (current?.status !== "observed") preservesPostState = false;
-    else if (!sameRecordValue(entry, current)) throw new ReceiptActivityError("source_inconsistent");
+    if (current?.status === "observed") {
+      if (!sameRecordValue(entry, current)) throw new ReceiptActivityError("source_inconsistent");
+    } else {
+      preservesPostState = false;
+      const partial = reads?.incompletePostState.get(entry.token);
+      if (partial && (partial.balance !== entry.balance.raw ||
+          (partial.erc20Allowance !== undefined && partial.erc20Allowance !== entry.erc20Allowance.raw))) {
+        throw new ReceiptActivityError("source_inconsistent");
+      }
+    }
   }
 
-  const preservesNativeTransfers = !previous.nativeSwap?.transfers || !!next.nativeSwap?.transfers;
-  if (!preservesLogs || !preservesNativeTransfers || (previous.conditions && !next.conditions)) return false;
-  if (preservesUnits && preservesPostState) return true;
+  return preservesUnits && preservesPostState;
+}
+
+function shouldReplaceIncludedReceipt(previous: IncludedReceiptData, next: IncludedReceiptData,
+  firstTransferCoverage: boolean, coverageTransition: boolean, preservesDetails: boolean): boolean {
+  const ordinaryPair = previous.positionedLogs === undefined && next.positionedLogs === undefined;
+  const selectByDetails = !ordinaryPair || coverageTransition;
+  const compareUsdc = next.block.chainId === ethereumMainnetId && next.execution === "success";
+  const receiptFacts = (receipt: IncludedReceiptData) => {
+    if (!ordinaryPair) return receiptIdentityFacts(receipt);
+    const facts = receiptExecutionFacts(receipt);
+    return compareUsdc ? {...facts, movements: facts.movements.filter(({amount}) => !isUsdcAmount(amount))} : facts;
+  };
+  if (!sameRecordValue(receiptFacts(previous), receiptFacts(next)) ||
+      (selectByDetails && previous.conditions && next.conditions && !sameRecordValue(previous.conditions, next.conditions)) ||
+      (previous.nativeSwap?.transfers && next.nativeSwap?.transfers && !sameRecordValue(previous.nativeSwap.transfers, next.nativeSwap.transfers))) {
+    throw new ReceiptActivityError("source_inconsistent");
+  }
+
+  const priorLogs = positionedLogFacts(previous), currentLogs = positionedLogFacts(next);
+  const preservesUsdc = !compareUsdc || preservesUsdcLogs(usdcLogFacts(previous, priorLogs), usdcLogFacts(next, currentLogs),
+    priorLogs !== undefined && currentLogs !== undefined);
+  const preservesLogs = ordinaryPair ? preservesOrdinaryEvents(previous, next, firstTransferCoverage) :
+    preservesReceiptLogs(previous, next, priorLogs, currentLogs);
+  if (!preservesLogs || !preservesUsdc ||
+      (previous.requestComparison !== "unavailable" && next.requestComparison === "unavailable")) return false;
+  if (selectByDetails && ((previous.nativeSwap?.transfers && !next.nativeSwap?.transfers) ||
+      (previous.conditions && !next.conditions))) return false;
+  if ((!ordinaryPair || previous.nativeSwap?.transfers) &&
+      previous.effectComparison === "mismatched" && next.effectComparison !== "mismatched") return false;
+
+  // Missing ancillary details cannot undo a coverage correction or a newly proved mismatch.
+  if (firstTransferCoverage && previous.eventCoverage === "complete" && next.eventCoverage !== "complete") return true;
+  if (coverageTransition && previous.effectComparison !== "mismatched" && next.effectComparison === "mismatched") return true;
+
+  if (previous.effectComparison !== "unavailable" && next.effectComparison === "unavailable") return false;
+  if (ordinaryPair && previous.metadataComplete && !next.metadataComplete && next.effectComparison !== "mismatched") return false;
+  if (!selectByDetails || preservesDetails) return true;
 
   // A late original reference can establish a mismatch from this lookup's own
   // evidence even when the lookup could not repeat ancillary observations.
@@ -497,18 +610,29 @@ function canReplaceReceiptEvidence(previous: IncludedReceiptData, next: Included
 }
 
 export const recordReceiptInspection = (stored: TransactionLedgerRecord | null, input: LedgerInspectionInput,
-  matchedHold: LedgerInspectionInput["recovery"], clock: {now(): OriginRecovery["recoveredAt"]}): Pick<LedgerInspectionCommit, "record" | "foreignSender"> => {
+  matchedHold: LedgerInspectionInput["recovery"], clock: {now(): OriginRecovery["recoveredAt"]},
+  priorReorg: HeldReorgObservation | null): Pick<LedgerInspectionCommit, "record" | "foreignSender"> => {
   const next = input.inspection, data = next.data;
   const previous = stored && sameEvmAccountIdentity(stored.account, input.account) ? stored : null;
   const old = previous?.inspection?.data;
 
+  observeLedgerBlocks(input.headers, stored);
+  if (priorReorg) input.headers.observe(priorReorg.canonicalBlock);
+  observeInspectionBlocks(input.headers, data);
+
   // Observed sender and nonce belong to the chain/hash, regardless of which account recorded it.
-  if (data.status === "included" || data.status === "pending") {
+  if (data.status !== "not_found") {
+    const sender = data.actualSender;
+    if (sender === undefined) throw new ReceiptActivityError("source_inconsistent");
     const identity = stored?.observedTransaction;
-    if (identity && (identity.sender !== data.actualSender || identity.nonce !== data.nonce)) {
+    const priorData = stored?.inspection?.data;
+    const priorNonce = priorData && priorData.status !== "not_found" ? priorData.nonce : identity?.nonce;
+    const priorSender = priorData?.status === "reorged" ? priorData.actualSender ?? identity?.sender : identity?.sender;
+    if ((priorSender !== undefined && priorSender !== sender) || (priorNonce !== undefined && priorNonce !== data.nonce) ||
+        (priorReorg && (priorReorg.actualSender !== sender || priorReorg.nonce !== data.nonce))) {
       throw new ReceiptActivityError("source_inconsistent");
     }
-    if (data.actualSender !== input.account.address && (!previous || matchedHold)) {
+    if (sender !== input.account.address && (previous?.origin.kind !== "wallet" || matchedHold)) {
       return {record:previous, foreignSender:true};
     }
   }
@@ -522,30 +646,23 @@ export const recordReceiptInspection = (stored: TransactionLedgerRecord | null, 
     body = previous.inspection;
     finalityUpdate = previous.finalityUpdate;
   } else if (previous?.inspection && old?.status === "included" && data.status === "included" && old.block.blockHash === data.block.blockHash) {
-    const ordinaryPair = old.positionedLogs === undefined && data.positionedLogs === undefined;
-    const compareUsdc = data.block.chainId === ethereumMainnetId && data.execution === "success";
-    const receiptFacts = (receipt: IncludedReceiptData) => {
-      if (!ordinaryPair) return receiptIdentityFacts(receipt);
-      const facts = receiptExecutionFacts(receipt);
-      return compareUsdc ? {...facts, movements: facts.movements.filter(({amount}) => !isUsdcAmount(amount))} : facts;
-    };
-    if (!sameRecordValue(receiptFacts(old),receiptFacts(data)) ||
-        (ordinaryPair && old.eventCoverage === "complete" && data.eventCoverage === "complete" && !sameRecordValue(receiptLogFacts(old),receiptLogFacts(data))) ||
-        (!ordinaryPair && old.conditions && data.conditions && !sameRecordValue(old.conditions, data.conditions)) ||
-        (old.nativeSwap?.transfers && data.nativeSwap?.transfers && !sameRecordValue(old.nativeSwap.transfers,data.nativeSwap.transfers))) {
-      throw new ReceiptActivityError("source_inconsistent");
+    const priorVersion = previous.inspection.meta.contractVersion, nextVersion = next.meta.contractVersion;
+    const firstTransferCoverage = priorVersion === ordinaryReceiptContract.contractVersion && nextVersion === observedReceiptVersion;
+    const basis = input.basis?.inspection;
+    const start = basis?.data;
+    const sameStartingInclusion = start?.status === "included" && start.block.blockHash === data.block.blockHash;
+    const coverageTransition = firstTransferCoverage || (nextVersion === observedReceiptVersion &&
+      sameStartingInclusion && basis?.meta.contractVersion === ordinaryReceiptContract.contractVersion);
+    if (sameStartingInclusion && !sameRecordValue(start, old)) {
+      if (compareCanonicalBlocks(start.block, data.block) !== 0) throw new ReceiptActivityError("source_inconsistent");
+      // A missing value in the current read cannot hide a conflict between the two stored receipts.
+      preservesReceiptDetails(start, old);
+      preservesReceiptDetails(start, data, input.detailReads);
     }
-    const priorLogs = positionedLogFacts(old), currentLogs = positionedLogFacts(data);
-    const preservesUsdc = !compareUsdc || preservesUsdcLogs(usdcLogFacts(old, priorLogs), usdcLogFacts(data, currentLogs),
-      priorLogs !== undefined && currentLogs !== undefined);
-    const preservesObservations = ordinaryPair || canReplaceReceiptEvidence(old, data, priorLogs, currentLogs);
+    const preservesDetails = preservesReceiptDetails(old, data, input.detailReads);
+    if (!shouldReplaceIncludedReceipt(old, data, firstTransferCoverage, coverageTransition, preservesDetails)) body = previous.inspection;
     const requiredHeads = finalityHeadsToConfirm(previous, next);
     if (requiredHeads.some(head => !input.confirmedHeads.some(confirmed => sameRecordValue(confirmed, head)))) throw new ReceiptActivityError("state_conflict");
-    const oldMismatch = (!ordinaryPair || old.nativeSwap?.transfers) && old.effectComparison === "mismatched";
-    if (!preservesUsdc || !preservesObservations || (oldMismatch && data.effectComparison !== "mismatched") ||
-        (old.effectComparison !== "unavailable" && data.effectComparison === "unavailable") ||
-        (ordinaryPair && old.metadataComplete && !data.metadataComplete && data.effectComparison !== "mismatched") ||
-        (old.requestComparison !== "unavailable" && data.requestComparison === "unavailable")) body = previous.inspection;
     const own = inspectionFinality(body);
     const best = strongerFinality(own, strongerFinality(ledgerFinality(previous),inspectionFinality(next)));
     if (best && best.source.observationId !== own?.source.observationId) finalityUpdate = best;

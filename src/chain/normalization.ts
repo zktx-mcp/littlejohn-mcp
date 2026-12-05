@@ -2,6 +2,7 @@ import {blockSelectorSchema, chainAnchorSchema, type BlockSelector, type ChainAn
 import {deriveEip155Reference, parseEvmAddress, type EvmAddress, type EvmChainId} from "../evm/identities.js";
 import { parseHash32, parseHexBytes, parseUnsignedDecimal, parseUtcTimestamp, type Hash32, type HexBytes, type UnsignedDecimal } from "../core/index.js";
 import { readCapabilityLimits } from "../evm/read-limits.js";
+import { productChainId } from "../registry/client.js";
 import {
   decodeCanonicalErc20Event,
   decodeAbiUint256Result,
@@ -476,17 +477,16 @@ export const normalizeIncludedTransaction = (
     (transaction.recipient.kind === "call" && receipt.createdContract.kind !== "none") ||
     (transaction.recipient.kind === "contract_creation" &&
       receipt.status === "success" &&
-      receipt.createdContract.kind !== "address") ||
-    (receipt.status === "reverted" && receipt.createdContract.kind !== "none")
+      receipt.createdContract.kind !== "address")
   ) return invalid();
   const effectiveGasPrice = BigInt(receipt.effectiveGasPrice);
-  if (
-    (transaction.fee.kind === "legacy" &&
-      effectiveGasPrice !== BigInt(transaction.fee.gasPrice)) ||
-    (transaction.fee.kind === "dynamic" && (
-      effectiveGasPrice < BigInt(transaction.fee.maxPriorityFeePerGas) ||
-      effectiveGasPrice > BigInt(transaction.fee.maxFeePerGas)
-    ))
-  ) return invalid();
+  const isRobinhood = chainId === productChainId;
+  if (transaction.fee.kind === "legacy") {
+    const gasPrice = BigInt(transaction.fee.gasPrice);
+    if (isRobinhood ? effectiveGasPrice > gasPrice : effectiveGasPrice !== gasPrice) return invalid();
+  } else if (transaction.fee.kind === "dynamic") {
+    if (effectiveGasPrice > BigInt(transaction.fee.maxFeePerGas) ||
+        (!isRobinhood && effectiveGasPrice < BigInt(transaction.fee.maxPriorityFeePerGas))) return invalid();
+  }
   return freezeNormalized({ transaction, receipt, block }) as NormalizedIncludedTransaction;
 };

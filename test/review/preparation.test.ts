@@ -1,3 +1,4 @@
+import {BlockIdentities} from "../../src/chain/block-identities.js";
 import {createFixtureCoordinator, observeFixtureExchange} from "./fixture.js";
 import {transactionAttempt} from "../wallet/transaction-attempt-fixture.js";
 import {createBoundedRpcRequester, canonicalBlockReference} from "../../src/chain/rpc.js";
@@ -241,7 +242,7 @@ describe("shared direct exchange flow", () => {
         expect(review.state).toBe("ready_for_wallet_review");
         if (review.state !== "ready_for_wallet_review") throw new Error("The bound actor should remain admitted.");
         expect(review.observation.data.intent.account).toEqual(initial.account);
-        expect(reconcileAccount).toHaveBeenCalledWith(initial.account, expect.any(AbortSignal), expect.any(Function));
+        expect(reconcileAccount).toHaveBeenCalledWith(initial.account, expect.any(AbortSignal), expect.any(Function), expect.any(BlockIdentities));
         expect(resolveAccount).toHaveBeenCalledOnce();
         expect(validateBoundAccount).toHaveBeenCalled();
       } finally {await coordinator.close();}
