@@ -5,10 +5,11 @@ import {canonicalJsonStringify, canonicalSha256, captureCanonicalJson, deepFreez
 import {evmAccountIdentitySchema, evmAddressSchema, type EvmAccountIdentity} from "../evm/identities.js";
 import {evmAddressInputSchema} from "../evm/address-input.js";
 import {humanTokenAmountSchema, maximumTokenDecimals, canonicalUnsignedDecimalMaximumPattern, parseHumanTokenAmount, uint256DecimalSchema} from "../evm/amounts.js";
-import { ethereumMainnetId, productChainId, productUsdgAsset } from "../registry/client.js";
+import { ethereumMainnetId, ethereumUsdc, ethereumUsdcDecimals, nativeAssetUnitDefinition, productChainId, productUsdgAsset } from "../registry/client.js";
 
 import { requestReviewLimits } from "./request-limits.js";
 import { uniswapV4ProtocolId } from "../protocols/uniswap-v4/client.js";
+import { nativeV4Currency } from "../protocols/uniswap-v4/identity.js";
 
 export const feeCapsSchema = jsonObject({
   maxFeePerGas: uint256DecimalSchema.describe("Maximum native wei per gas."),
@@ -52,7 +53,7 @@ export const feeReplacementRequestSchema = jsonObject({
 }).strict();
 export type FeeReplacementRequest = z.infer<typeof feeReplacementRequestSchema>;
 
-const ethereumExchangeRequestSchema = exchangeRequestSchema.omit({stockTokenAddress: true}).extend({
+export const ethereumExchangeRequestSchema = exchangeRequestSchema.omit({stockTokenAddress: true}).extend({
   chainId: z.literal(ethereumMainnetId),
 });
 export const exchangeCommandSchema = z.union([exchangeRequestSchema, ethereumExchangeRequestSchema, feeReplacementRequestSchema]);
@@ -90,10 +91,8 @@ const exchangeQuantitySchema = jsonObject({
   context.addIssue({ code: "custom", message: "Exchange quantity is not the exact token amount." });
 });
 
-export const resolvedExchangeIntentSchema = jsonObject({
-  chainId: z.literal(productChainId),
+const exchangeIntentFields = {
   account: evmAccountIdentitySchema,
-  stockTokenAddress: evmAddressSchema,
   direction: z.enum(["buy", "sell"]),
   protocolId: z.literal(uniswapV4ProtocolId),
   poolId: hash32Schema,
@@ -105,6 +104,9 @@ export const resolvedExchangeIntentSchema = jsonObject({
   fees: feeCapsSchema,
   replaces: hash32Schema.optional(),
   deadline: utcTimestampSchema,
+};
+export const resolvedExchangeIntentSchema = jsonObject({
+  chainId: z.literal(productChainId), stockTokenAddress: evmAddressSchema, ...exchangeIntentFields,
 }).strict().superRefine((intent, context) => {
   const inputToken = intent.direction === "buy" ? productUsdgAsset.address : intent.stockTokenAddress;
   const outputToken = intent.direction === "buy" ? intent.stockTokenAddress : productUsdgAsset.address;
@@ -115,6 +117,43 @@ export const resolvedExchangeIntentSchema = jsonObject({
   }
 });
 export type ResolvedExchangeIntent = z.infer<typeof resolvedExchangeIntentSchema>;
+
+const ethereumAsset = (direction: "buy" | "sell", side: "input" | "output") =>
+  (direction === "sell") === (side === "input")
+    ? { token: nativeV4Currency, decimals: nativeAssetUnitDefinition.decimals }
+    : { token: ethereumUsdc.address, decimals: String(ethereumUsdcDecimals) };
+
+export const ethereumExchangeIntentSchema = jsonObject({
+  chainId: z.literal(ethereumMainnetId), ...exchangeIntentFields,
+}).strict().superRefine((intent, context) => {
+  if (intent.account.chainId !== ethereumMainnetId ||
+      intent.inputRelation !== (intent.basis === "sent" ? "equal" : "at_most") ||
+      intent.outputRelation !== (intent.basis === "sent" ? "at_least" : "equal") ||
+      intent.input.raw === "0" || (intent.basis === "received" && intent.output.raw === "0") ||
+      (["input", "output"] as const).some((side) => {
+        const expected = ethereumAsset(intent.direction, side);
+        return intent[side].token !== expected.token || intent[side].decimals !== expected.decimals;
+      })) context.addIssue({code: "custom", message: "Ethereum exchange differs from its admitted market or quantity conditions."});
+});
+export type EthereumExchangeIntent = z.infer<typeof ethereumExchangeIntentSchema>;
+
+export function resolveEthereumExchangeIntent(raw: unknown, account: EvmAccountIdentity): EthereumExchangeIntent {
+  const request = ethereumExchangeRequestSchema.parse(raw);
+  if (request.account.kind === "address" && request.account.address !== account.address) {
+    throw new TypeError("Resolved account differs from the selected account.");
+  }
+  const quantity = (side: "input" | "output", human: string) => {
+    const asset = ethereumAsset(request.direction, side);
+    return {...asset, human, raw: parseHumanTokenAmount(human, asset.decimals)};
+  };
+  return deepFreezeValue(ethereumExchangeIntentSchema.parse({
+    chainId: request.chainId, account, direction: request.direction, protocolId: uniswapV4ProtocolId,
+    poolId: request.poolId, basis: request.conditions.basis, inputRelation: request.conditions.inputRelation,
+    outputRelation: request.conditions.outputRelation, fees: request.fees, deadline: request.deadline,
+    input: quantity("input", request.conditions.inputAmount), output: quantity("output", request.conditions.outputAmount),
+    ...(request.replaces === undefined ? {} : {replaces: request.replaces}),
+  }));
+}
 
 export const resolveExchangeIntent = (input: {
   readonly request: ExchangeRequest;

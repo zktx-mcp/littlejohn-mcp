@@ -1,6 +1,14 @@
 import { z } from "zod";
 import {canonicalUnsignedBigIntMaximumPattern} from "../../evm/amounts.js";
-import {jsonObject} from "../../core/client.js";
+import {jsonObject, utcTimestampSchema} from "../../core/client.js";
+
+export function v4DeadlineInstant(seconds: string) {
+  const milliseconds = BigInt(seconds) * 1_000n;
+  if (milliseconds < 0n || milliseconds > BigInt(Number.MAX_SAFE_INTEGER)) {
+    throw new TypeError("V4 timestamp is outside the UTC range.");
+  }
+  return utcTimestampSchema.parse(new Date(Number(milliseconds)).toISOString());
+}
 
 const unsignedWord = (bits: number) => z.string().regex(new RegExp(
   canonicalUnsignedBigIntMaximumPattern((1n << BigInt(bits)) - 1n), "u",

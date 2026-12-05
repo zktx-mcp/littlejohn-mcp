@@ -1,3 +1,4 @@
+import type {ContractVersion} from "./primitives.js";
 import type { ZodType } from "zod";
 
 import { captureCanonicalJson } from "./canonical-json.js";
@@ -13,7 +14,7 @@ import { deepFreezeValue } from "./immutability.js";
 
 declare const applicationContractType: unique symbol;
 
-export interface ApplicationContract<PublicInput, InternalContext, Success, Version extends "1" | "2" = "1" | "2"> {
+export interface ApplicationContract<PublicInput, InternalContext, Success, Version extends ContractVersion = ContractVersion> {
   readonly [applicationContractType]: {
     readonly publicInput: PublicInput;
     readonly internalContext: InternalContext;
@@ -72,7 +73,7 @@ export const admitApplicationInput = <Owner extends ApplicationInputOwner>(
   }
 };
 
-export const defineApplicationContract = <PublicInput, InternalContext, Success, Version extends "1" | "2" = "1">(options: Readonly<{
+export const defineApplicationContract = <PublicInput, InternalContext, Success, Version extends ContractVersion = "1">(options: Readonly<{
   contractVersion: Version;
   inputSchema: ZodType<PublicInput>;
   correlationInputSchema?: ZodType<PublicInput>;

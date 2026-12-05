@@ -5,7 +5,7 @@ import type {ReceiptInspectionDependencies} from "../receipt-activity/inspection
 import type {AdmitReviewDiscard} from "./material-port.js";
 import { createRequestReviewMaterialStore } from "../runtime/request-review-material.js";
 import type { ReviewPresentationSource } from "../runtime/presentation-snapshot.js";
-import type { TransactionLedgerStore } from "../receipt-activity/contracts.js";
+import { toActivityTransactionRecord, type TransactionLedgerStore } from "../receipt-activity/contracts.js";
 import { ReceiptActivity, readActivityPage } from "../receipt-activity/application.js";
 import { receiptApplicationContracts, type ReceiptActivityPort } from "../receipt-activity/application-contracts.js";
 import type { WalletRequestPort } from "../wallet/request-contract.js";
@@ -86,13 +86,15 @@ export const createReviewApplication = (input: Readonly<ExchangeSessionPorts & {
       get: (value) => {
         const request = receiptApplicationContracts.get.parseInput(value);
         if (closeWork) throw new ReceiptActivityError("runtime_state_unavailable");
-        return receiptApplicationContracts.get.parsePublicSuccess(request, input.ledger.read(request.account, request.transactionHash));
+        const record = input.ledger.read(request.account, request.transactionHash);
+        return receiptApplicationContracts.get.parsePublicSuccess(request, record && toActivityTransactionRecord(record));
       },
       list: (value) => {
         const request = receiptApplicationContracts.list.parseInput(value);
         if (closeWork) throw new ReceiptActivityError("runtime_state_unavailable");
         const result = readActivityPage(input.ledger, request.account, request.cursor?.after ?? null);
         return receiptApplicationContracts.list.parsePublicSuccess(request, { ...result,
+          records: result.records.map(toActivityTransactionRecord),
           nextCursor: result.nextCursor === null ? null : { account: request.account, after: result.nextCursor } });
       },
       inspect: async (value, signal) => {

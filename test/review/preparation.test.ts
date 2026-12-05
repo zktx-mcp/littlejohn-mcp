@@ -488,6 +488,7 @@ describe("exchange observation production", () => {
       const result = await observeFixtureExchange(test.deps, test.input, new AbortController().signal, test.permission);
       expect(result.ok, JSON.stringify(result)).toBe(true);
       if (!result.ok) return;
+      if (!("contracts" in result.review.data)) throw new Error("Robinhood contract evidence fixture required.");
       expect(result.review.data.contracts[0]?.facts.sources).toHaveLength(2);
       expect(result.review.data.contracts[1]?.facts.sources).toHaveLength(2);
       expect(Buffer.byteLength(JSON.stringify(result.review))).toBeLessThanOrEqual(requestReviewLimits.reviewUtf8Bytes);
@@ -538,7 +539,7 @@ describe("exchange observation production", () => {
       expect(result.ok, JSON.stringify(result)).toBe(true);
       if (!result.ok) return;
       expect(result.review.data.kind).toBe(kind);
-      if ("replacement" in result.review.data) throw new Error("Exchange observation fixture required.");
+      if ("replacement" in result.review.data || "deployment" in result.review.data) throw new Error("Robinhood swap observation fixture required.");
       expect(result.review.data.intent.input.raw).toBe("10");
       expect(result.review.data.displayScaling[0].values?.currentMultiplier).toBe("2000000000000000000");
       expect(result.review.data.walletRequestCommitment).toBe(dynamicFeeRequestCommitment(result.privateRequest));

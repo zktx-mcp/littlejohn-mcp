@@ -1,3 +1,4 @@
+import {createEthereumExchangeDeployment} from "./ethereum-execution.js";
 import { uniswapV4ActionProfiles } from "./parameters.js";
 import { readUniswapV4PoolPrice } from "./pool-price.js";
 import {compareCodePointSequences, capabilityIdSchema, fixedIdentifierSchema, snakeCaseCodeSchema} from "../../core/index.js";
@@ -47,6 +48,7 @@ export const uniswapV4PackageRegistration = Object.freeze({
   family: uniswapProtocolFamily, package: uniswapV4PackageDescriptor,
   capability: uniswapV4PoolsCapability, createApplication: createUniswapV4PoolsApplication,
   createExchangeDeployment: createRobinhoodExchangeDeployment,
+  createEthereumExchangeDeployment,
   createNativeOperations: createUniswapV4Evm,
   readPoolPrice: readUniswapV4PoolPrice,
   actions: uniswapV4ActionProfiles,

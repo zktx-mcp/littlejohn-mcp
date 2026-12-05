@@ -3,6 +3,8 @@ import { createEvmEvidenceReplayDefinition } from "../evm/evidence-replay.js";
 import { transactionContractSourceClaim } from "../intelligence/transaction-contracts.js";
 import type { ExchangeObservation } from "./observation.js";
 import type { FeeReplacementObservation } from "./replacement-contract.js";
+import type {EthereumTransactionObservation} from "./ethereum-observation.js";
+import {createValidatedInputEvidenceFragment,ethereumMainnetId,nativeAssetUnitFor} from "../registry/client.js";
 import { uniswapV4ContractRoles } from "../protocols/uniswap-v4/contract-profile.js";
 
 const observed = createExactConclusionIdentityDeclaration("exchange_inputs_observed");
@@ -113,3 +115,67 @@ export const exchangeObservationEvidence = Object.freeze({
     { id: "simulation_trace", message: "A successful call simulation is not an observed transaction trace or an actual asset delta." },
   ].map((value) => staticScopeExclusionSchema.parse(value)),
 });
+
+const execution = createExactConclusionIdentityDeclaration("ethereum_exchange_inputs_observed");
+const ethereumWallet = createExactConclusionIdentityDeclaration("exchange_wallet_observed");
+const ethereumPending = createExactConclusionIdentityDeclaration("exchange_pending_nonce_observed");
+const ethereumRequest = createExactConclusionIdentityDeclaration("ethereum_exchange_request_validated");
+const ethereumDefinition = createEvmEvidenceReplayDefinition({
+  capabilityId:exchangeObservationCapabilityId, conclusions:[ethereumRequest,execution,ethereumWallet,ethereumPending], warningCodes:[],
+});
+const ethereumInput = createValidatedInputEvidenceFragment(ethereumDefinition,{
+  factId:"ethereum_exchange_request",slotId:"ethereum_exchange_request",purpose:"ethereum_exchange_request",roleId:"ethereum_exchange_request",
+});
+const ethereumSources = {
+  execution:{id:"ethereum_exchange_chain",sourceClass:"chain_rpc",conclusion:execution,freshness:"chain_anchor_exact"},
+  wallet:{id:"exchange_wallet",sourceClass:"wallet_session",conclusion:ethereumWallet,freshness:"wallet_session_current"},
+  pending:{id:"exchange_pending_nonce",sourceClass:"chain_rpc",conclusion:ethereumPending,freshness:"pending_nonce_observed"},
+  unit:{id:"ethereum_native_unit",sourceClass:"official_document"},
+} as const;
+export const ethereumEvidenceTargets = Object.entries(ethereumSources).map(([name, spec]) => {
+  const fact=createEvidenceFactIdentityDeclaration(ethereumDefinition,spec.id);
+  return {name:name as keyof typeof ethereumSources, ...spec, fact, declaration:createEvidenceObservationTargetDeclaration(ethereumDefinition,{
+    slotId:spec.id,fact,kind:"source",purpose:name==="pending"?"pending_account_nonce":spec.id,sourceClass:spec.sourceClass,roles:{value:spec.id},
+  })};
+});
+const observedClaim = (key: keyof typeof ethereumSources, data: EthereumTransactionObservation) => {
+  if (key==="wallet") return captureCanonicalJson({
+    account:data.connection.account,expiresAt:data.connection.expiresAt,method:data.connection.method,
+  });
+  if (key==="pending") return captureCanonicalJson({
+    account:data.intent.account,nonce:data.state.pendingNonce,
+    ...("replacement" in data ? {replacement:data.replacement} : data.predecessor ? {predecessor:data.predecessor} : {}),
+  });
+  if (key==="unit") return captureCanonicalJson(nativeAssetUnitFor(ethereumMainnetId));
+  const {pendingNonce: _pending, ...state}=data.state;
+  return captureCanonicalJson({
+    block:data.block, deployment:data.deployment, state, kind:data.kind,
+    ...("replacement" in data ? {conditions:data.conditions,tokenUnits:data.tokenUnits} : {pool:data.pool,quote:data.quote}),
+    nativeValue:data.nativeValue, gasLimit:data.gasLimit, simulation:data.simulation, walletRequestCommitment:data.walletRequestCommitment,
+  });
+};
+export const ethereumEvidenceClaim = (slot: (typeof ethereumEvidenceTargets)[number], data: EthereumTransactionObservation, target: ReturnType<EvidenceReplayBinder["bind"]>) => ({
+  role:target.roles["value"]!,value:observedClaim(slot.name,data),...(slot.name==="execution"?{chainAnchor:data.block}:{}),
+});
+
+export const ethereumExchangeEvidence = {
+  definition:ethereumDefinition, staticScopeExclusions:exchangeObservationEvidence.staticScopeExclusions,
+  observationTargets: () => [ethereumInput.target,...ethereumEvidenceTargets.map(entry=>entry.declaration)],
+  declaration(input: unknown,data: EthereumTransactionObservation,binder:EvidenceReplayBinder): EvidenceReplayDeclaration {
+    const request = binder.bind(ethereumInput.target);
+    const entries=ethereumEvidenceTargets.map(entry=>({entry,target:binder.bind(entry.declaration)}));
+    return {
+      observationExpectations:[{slot:request.slot,claims:[{role:request.roles.input,value:captureCanonicalJson(input)}]},
+        ...entries.map(({entry,target})=>({slot:target.slot,claims:[ethereumEvidenceClaim(entry,data,target)]}))],
+      observationReferences:[],
+      factRequirements:[{fact:ethereumInput.fact,outcome:ethereumInput.outcome,observationSlots:[request.slot],
+        requiredObservationSlots:[request.slot],minimumObservationCount:1},
+        ...entries.map(({entry,target}): FactRequirement=>({fact:entry.fact,outcome:"observed",observationSlots:[target.slot],
+          requiredObservationSlots:[target.slot],minimumObservationCount:1}))],
+      conclusionDrafts:[{conclusion:ethereumRequest,outcomeFact:ethereumInput.fact,evidenceFacts:[ethereumInput.fact],
+        freshnessRuleId:ethereumInput.freshnessRuleId},
+        ...entries.flatMap(({entry})=>"conclusion" in entry ? [{conclusion:entry.conclusion,outcomeFact:entry.fact,evidenceFacts:[entry.fact],
+          freshnessRuleId:entry.freshness}] : [])],warningRequirements:[],
+    };
+  },
+};

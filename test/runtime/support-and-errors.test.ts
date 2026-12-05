@@ -240,8 +240,9 @@ describe("runtime support manifest authority", () => {
       ],
       [
         interfaceCapabilityCatalogSchema,
-        3_292,
-        "e8d73944f884f7536ff70015eee41bbe4e2aca3b2fc0ada4f9673ff2b9c4964a",
+        // Version 4 adds one enum entry and one digit to each projected schema URN pattern.
+        3_306,
+        "0bf88673ff3c70a74277ecebc147d960983599a7cc8307425a2dfefb8182e3af",
       ],
     ] as const) {
       const projection = outputSchema(schema);

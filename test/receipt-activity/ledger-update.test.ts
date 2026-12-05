@@ -3,7 +3,7 @@ import Database from "better-sqlite3";
 import {ChainOperationError} from "../../src/chain/errors.js";
 import {describe,expect,it,vi} from "vitest";
 import {parseHash32,parseUnsignedDecimal,parseUtcTimestamp} from "../../src/core/index.js";
-import {admitReceiptInspection,ledgerFinality,transactionLedgerRecordSchema} from "../../src/receipt-activity/contracts.js";
+import {admitReceiptInspection,ledgerFinality,toActivityTransactionRecord,transactionLedgerRecordSchema} from "../../src/receipt-activity/contracts.js";
 import {ReceiptActivity} from "../../src/receipt-activity/application.js";
 import {transactionRecordSections,transactionSectionsText} from "../../src/interfaces/exchange-presentation.js";
 import {createNativeReceiptFixture,type NativeReceiptCase} from "./native-swap-fixture.js";
@@ -23,7 +23,7 @@ describe("independent receipt evidence in the current ledger", () => {
         expect(result).toMatchObject({status:"observed",observation:"included",record:{inspection:{data:{
           requestComparison:comparison, effectComparison:comparison === "matched" ? "mismatched" : "unavailable",
           execution:"success", fees:{amount:{raw:"105000"}}, finality:{status:"finalized"}}}}});
-        const text = transactionSectionsText(transactionRecordSections(result.record!));
+        const text = transactionSectionsText(transactionRecordSections(toActivityTransactionRecord(result.record!)));
         expect(text.includes("Reviewed refund recipient")).toBe(comparison === "matched");
       } finally {await test.close();}
     });
@@ -61,7 +61,7 @@ describe("independent receipt evidence in the current ledger", () => {
       expect(movement.observedAt).toBe(utc(10));
       expect(finality.observedAt).toBe(utc(seconds));
       expect(movement.invocationId).toBe(finality.invocationId);
-      const text = transactionSectionsText(transactionRecordSections(row));
+      const text = transactionSectionsText(transactionRecordSections(toActivityTransactionRecord(row)));
       expect(text).toContain("ETH movements observed: " + utc(10));
       expect(text).toContain("Confirmation observed: " + utc(seconds));
       const changed = {...row.inspection,evidence:{...evidence,sources:evidence.sources.map(source =>

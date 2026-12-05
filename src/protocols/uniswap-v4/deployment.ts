@@ -65,3 +65,26 @@ export const ethereumEthUsdcPool = deepFreezeValue({
   chainId: ethereumMainnetId, protocol: "uniswap_v4" as const, poolManager: ethereumV4Addresses.poolManager,
   poolId: deriveUniswapV4PoolId(ethUsdcKey), poolKey: ethUsdcKey,
 });
+
+// Exact deployment and immutable values qualified on Ethereum Mainnet at
+// block 26,521,155. The live reader must check these identities again.
+export const ethereumV4Execution = deepFreezeValue({
+  chainId: ethereumMainnetId,
+  router: evmAddressSchema.parse("0x66a9893cc07d91d95644aedd05d03f95e1dba8af"),
+  permit2: evmAddressSchema.parse("0x000000000022d473030f116ddee9f6b43ac78ba3"),
+  quoter: evmAddressSchema.parse("0x52f0e24d1c21c8a0cb1e5a5dd6198556bd9e1203"),
+  poolManager: ethereumV4Addresses.poolManager,
+  stateView: ethereumV4Addresses.stateView,
+  usdcImplementation: evmAddressSchema.parse("0x43506849d7c04f9138d1a2050bbf3a0c054402dd"),
+  usdcImplementationSlot: "0x7050c9e0f4ca769c69bd3a8ef740bc37934f8e2c036e5a723fd8ee048ed3f8c3",
+  usdcAdminSlot: "0x10d6a54a4754c8869d6886b5f5d7fbfa5b4522237ea5c60d11bc4e7a1ff9390b",
+  codes: {
+    router: contractRuntimeCodeIdentitySchema.parse({byteLength: "19499", codeHash: "0x6a5f46971b50c6e1b7eef97902311444e479d734e4f80ad88367783cf373fe7f"}),
+    permit2: contractRuntimeCodeIdentitySchema.parse({byteLength: "9152", codeHash: "0xc67d1657868aa5146eaf24fb879fb1fdec3d2d493b3683a61c9c2f4fb2851131"}),
+    quoter: contractRuntimeCodeIdentitySchema.parse({byteLength: "5820", codeHash: "0x06de58fa119c5deaa7a667fb92d3894e25d9160e62fb82c8d86d43b47eefe441"}),
+    poolManager: ethereumV4Codes.poolManager,
+    stateView: ethereumV4Codes.stateView,
+    usdc: contractRuntimeCodeIdentitySchema.parse({byteLength: "2186", codeHash: "0xd80d4b7c890cb9d6a4893e6b52bc34b56b25335cb13716e0d1d31383e6b41505"}),
+    usdcImplementation: contractRuntimeCodeIdentitySchema.parse({byteLength: "23464", codeHash: "0xcdfb7d322961af3acae7a8f7ee8b69c205b36f576cc5b077f170c7eb8ecbe3ea"}),
+  },
+});

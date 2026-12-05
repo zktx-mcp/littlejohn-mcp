@@ -1,6 +1,6 @@
 import {describe, expect, it} from "vitest";
 import {canFundDynamicFeeRequest} from "../../src/evm/transaction-request.js";
-import {admitReceiptInspection} from "../../src/receipt-activity/contracts.js";
+import {admitReceiptInspection,toActivityTransactionRecord} from "../../src/receipt-activity/contracts.js";
 import {transactionRecordSections, transactionSectionsText} from "../../src/interfaces/exchange-presentation.js";
 import {ethereumUsdc} from "../../src/registry/client.js";
 import {createNativeReceiptFixture, manager, router, type NativeReceiptCase} from "./native-swap-fixture.js";
@@ -51,7 +51,7 @@ describe("Ethereum swap receipt effects with an independently supplied local sou
         fees:{amount:{raw:String((sample.gas ?? 21000)*5)}}});
       if (sample.allowanceUnavailable) expect(replay.data).toMatchObject({postState:[{status:"unavailable",token:ethereumUsdc.address}]});
       expect(replay.evidence.sources.some(s=>s.purpose==="receipt_native_transfers")).toBe(!sample.missing);
-      const text = transactionSectionsText(transactionRecordSections(saved));
+      const text = transactionSectionsText(transactionRecordSections(toActivityTransactionRecord(saved)));
       expect(text).toContain(`Gas charged: ${sample.gas ?? 21000} at 5 wei/gas.`);
       if (sample.missing) {
         expect(text).toContain("Transaction-specific ETH movements are unavailable.");

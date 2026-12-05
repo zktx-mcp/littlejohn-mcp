@@ -92,3 +92,5 @@ export type { FactOutcome } from "./evidence.js";
 export { canonicalFailureCodes, readBoundaryFailureCodes, semanticReadFailureCodes, noInputSchema, requirement, claim, expectation, asJson, conclusionFromFact, observationReference } from "./read-evidence.js";
 
 export { exclusion } from "./evidence-fragments.js";
+
+export {contractVersionSchema, type ContractVersion} from "./primitives.js";

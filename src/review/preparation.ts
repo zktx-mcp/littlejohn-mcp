@@ -1,6 +1,6 @@
 import {
   bindCapability, CapabilityBindingRegistry, CapabilityRegistry, canonicalJsonStringify, captureCanonicalJson,
-  deepFreezeValue, utf8ByteLength, type ApplicationFailure, type CanonicalClock, type CapabilityInvocationAuthority,
+  deepFreezeValue, parseCapabilityData, utf8ByteLength, type ApplicationFailure, type CanonicalClock, type CapabilityInvocationAuthority,
   type Hash32, type InvocationBoundaryPorts, type ObservationWriter,
 } from "../core/index.js";
 import {admitDynamicFeeTransactionRequest, dynamicFeeRequestCommitment, type DynamicFeeTransactionRequest} from "../evm/transaction-request.js";
@@ -9,14 +9,16 @@ import type { WalletSessionSource } from "../runtime/source-identity.js";
 import type { ActiveWalletReadPort } from "../wallet/coordinator.js";
 import type { WalletBoundAccountReference } from "../wallet/bound-account-contract.js";
 import type { UniswapV4ExpectedEffect } from "../protocols/uniswap-v4/effects.js";
+import {ethereumMainnetId} from "../registry/client.js";
 import type { ReceiptDeployment } from "../receipt-activity/inspection.js";
 import { normalizePinnedEvmReadFailure, readConfiguredCanonicalBlock, type CanonicalBlock, type ChainInvocationContext, type ChainInvocationPort, type PinnedEvmReadPort } from "../chain/index.js";
 import { isContractAnalysisTargetNotFoundError } from "../intelligence/contract-analysis.js";
 import { exchangeRequestAction } from "./exchange.js";
+import { ethereumObservationExpectedEffect } from "./ethereum-observation.js";
 import { createExchangeFailure, ExchangeError, exchangeErrorRegistry, exchangeFailureCode } from "./errors.js";
 import type { ExchangeReviewMaterial } from "./material-port.js";
 import {
-  admitTransactionObservation, exchangeObservationCapability, exchangeObservationResultSchema, type ExchangeObservationInput, type TransactionObservationInput,
+  admitEthereumObservationInput, ethereumExchangeObservationCapability, exchangeObservationCapability, exchangeObservationResultSchema, type ExchangeObservationInput, type TransactionObservationInput,
   type ExchangeObservationResult, type TransactionObservation,
 } from "./observation-contract.js";
 import { createReviewedRequestReference } from "./request-reference.js";
@@ -91,7 +93,8 @@ function assertConsistentHeaders(first: ReviewHeader, second: ReviewHeader) {
     recordHeight(anchor.blockHash, height);
     if (height > 0n && parentHash !== null) {
       recordHeight(parentHash, height - 1n);
-      if (parentHash === other.anchor.blockHash && anchor.blockTimestamp < other.anchor.blockTimestamp) {
+      if (parentHash === other.anchor.blockHash && (anchor.blockTimestamp < other.anchor.blockTimestamp ||
+          (anchor.chainId === ethereumMainnetId && anchor.blockTimestamp === other.anchor.blockTimestamp))) {
         throw new ExchangeError("source_inconsistent");
       }
     }
@@ -150,18 +153,20 @@ export async function observeExchange(
   try {
     const captured = await captureTransactionSession(sessionPorts, network.chainId, input.request.account, input.actionExpiresAt, signal, permission);
     let prepared: Pick<PreparedExchange, "privateRequest" | "expectedEffect"> | undefined;
+    const capability = network.chainId === ethereumMainnetId ? ethereumExchangeObservationCapability : exchangeObservationCapability;
+    const observationInput = network.chainId === ethereumMainnetId ? admitEthereumObservationInput(input,captured.initial.account.address) : input;
     const binding = bindCapability({
-      definition: exchangeObservationCapability, errorRegistry: exchangeErrorRegistry,
+      definition: capability, errorRegistry: exchangeErrorRegistry,
       invocationAuthority: network.invocationAuthority, createInvocationPorts: () => network.createInvocationPorts(captured.session),
       handler: async (admitted, context, observations) => {
         try {
           await captured.assertLive();
-          const readAtBlock = await selectAction({input: admitted, signal: context.signal, initial: captured.initial,
+          const readAtBlock = await selectAction({input: "actionExpiresAt" in admitted ? admitted : input, signal: context.signal, initial: captured.initial,
             connection: captured.connection, session: captured.session, ...(previous && {reviewedGasLimit: previous.request.gasLimit})});
           const data = await network.chainInvocations.run(context.signal, async chainContext => {
             const block = await resolveReviewBlock(network, chainContext, previous?.review.observation.data.block);
             const result = await readAtBlock(chainContext, block);
-            const current = admitTransactionObservation(result.data);
+            const current = parseCapabilityData(capability,result.data);
             const request = admitDynamicFeeTransactionRequest(result.request);
             if (!sameBlock(current.block, block.anchor)) throw new ExchangeError("source_inconsistent");
             if (request.chainId !== network.chainId || request.from !== permission.account.address ||
@@ -169,6 +174,14 @@ export async function observeExchange(
               throw new ExchangeError("state_conflict");
             }
             const {conditions: expectedEffect} = network.deployment.decode(request, permission.account.address);
+            if ("deployment" in current && (current.actionExpiresAt > input.actionExpiresAt ||
+                request.value !== current.nativeValue || request.nonce !== current.state.confirmedNonce ||
+                request.gasLimit !== current.gasLimit || request.maxFeePerGas !== current.intent.fees.maxFeePerGas ||
+                request.maxPriorityFeePerGas !== current.intent.fees.maxPriorityFeePerGas ||
+                canonicalJsonStringify(captureCanonicalJson(expectedEffect)) !==
+                  canonicalJsonStringify(captureCanonicalJson(ethereumObservationExpectedEffect(current))))) {
+              throw new ExchangeError("state_conflict");
+            }
             if (previous) assertReviewedExchangeFacts(previous.review, current, expectedEffect);
             await captured.assertLive();
             result.recordEvidence(current, observations);
@@ -184,8 +197,8 @@ export async function observeExchange(
         }
       },
     });
-    const result = await new CapabilityBindingRegistry(new CapabilityRegistry([exchangeObservationCapability]), [binding])
-      .invoke(exchangeObservationCapability, input, {signal});
+    const result = await new CapabilityBindingRegistry(new CapabilityRegistry([capability]), [binding])
+      .invoke(capability, observationInput, {signal});
     if (!result.ok) return result;
     await captured.assertLive();
     const review = exchangeObservationResultSchema.parse(result);

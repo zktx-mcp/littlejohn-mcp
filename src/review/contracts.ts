@@ -5,6 +5,7 @@ import {
 } from "../core/client.js";
 import { describeUniswapV4ExpectedEffect, uniswapV4ExpectedEffectSchema, type UniswapV4ExpectedEffect } from "../protocols/uniswap-v4/effects.js";
 import { exchangeCommandSchema } from "./exchange.js";
+import { ethereumObservationExpectedEffect } from "./ethereum-observation.js";
 import { exchangeErrorRegistry, exchangeFailureCodes } from "./errors.js";
 import { requestReviewLimits } from "./request-limits.js";
 import { requestInitiatedBySchema } from "./direct-decision.js";
@@ -17,8 +18,9 @@ export const readyExchangeReviewSchema = jsonObject({
   expectedEffect: uniswapV4ExpectedEffectSchema,
 }).strict().superRefine((value, context) => {
   const data = value.observation.data;
-  const expected = "replacement" in data ? data.conditions : describeUniswapV4ExpectedEffect(data.intent, data.kind);
-  if (canonicalJsonStringify(captureCanonicalJson(value.expectedEffect)) !== canonicalJsonStringify(captureCanonicalJson(expected))) {
+  const expected = "deployment" in data ? ethereumObservationExpectedEffect(data)
+    : "replacement" in data ? data.conditions : describeUniswapV4ExpectedEffect(data.intent, data.kind);
+  if (expected === undefined || canonicalJsonStringify(captureCanonicalJson(value.expectedEffect)) !== canonicalJsonStringify(captureCanonicalJson(expected))) {
     context.addIssue({ code: "custom", message: "Review effects differ from the committed native transaction." });
   }
 });

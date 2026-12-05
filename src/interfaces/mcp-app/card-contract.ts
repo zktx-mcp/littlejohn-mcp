@@ -5,7 +5,7 @@ import {walletLocalRevisionSchema, walletLocalRevisionDecimalBytes} from "../../
 import {evmChainIdSchema} from "../../evm/identities.js";
 import { operationToolResultEvidence, operationToolResultDescriptorSchema, presentationSnapshotIdSchema, presentationSnapshotDescriptorSchema, presentationSnapshotResourceSchema, walletOperationQrMetadataSchema, type PresentationSnapshotDescriptor } from "./contracts.js";
 import { z } from "zod";
-import {canonicalJsonStringify, captureCanonicalJson, deepFreezeValue, defineApplicationContract, capabilityIdSchema, type ApplicationContract, type CapabilityId, operationIdByteLength, operationIdSchema, utcTimestampSchema, utf8ByteLength, unsignedDecimalSchema} from "../../core/client.js";
+import {canonicalJsonStringify, captureCanonicalJson, contractVersionSchema, deepFreezeValue, defineApplicationContract, capabilityIdSchema, type ApplicationContract, type CapabilityId, operationIdByteLength, operationIdSchema, utcTimestampSchema, utf8ByteLength, unsignedDecimalSchema} from "../../core/client.js";
 import {evmAccountIdentitySchema} from "../../evm/identities.js";
 import {erc20AssetIdentitySchema} from "../../evm/amounts.js";
 import { exchangeWalletOutcomeSchema } from "../../review/response-contract.js";
@@ -155,7 +155,7 @@ const decisionRecordSchema = z.discriminatedUnion("kind", [
 });
 export type DecisionCardRecord = z.infer<typeof decisionRecordSchema>;
 export const readCardRecordSchema = z.object({
-  cardId: operationIdSchema, kind: z.literal("read"), contractVersion: z.enum(["1","2"]),
+  cardId: operationIdSchema, kind: z.literal("read"), contractVersion: contractVersionSchema,
   contractId: z.enum([...immutableReadEntries.map((entry) => entry.contractId), presentationContracts.walletReview.contractId]), inputDigest: digest, snapshotId: snapshotId.nullable(),
   preparationState: z.enum(["pending", "completed", "failed"]),
   outcome: z.union([

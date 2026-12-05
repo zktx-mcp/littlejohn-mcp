@@ -5,8 +5,8 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import Database from "better-sqlite3";
 import { describe, expect, it, vi } from "vitest";
-import {parseHash32, parseHexBytes} from "../../src/core/index.js";
-import {parseEvmAddress} from "../../src/evm/identities.js";
+import {parseHash32, parseHexBytes, type CanonicalClock} from "../../src/core/index.js";
+import {parseEvmAddress, type EvmChainId} from "../../src/evm/identities.js";
 import {keccak256FromUtf8} from "../../src/evm/keccak256.js";
 import { normalizeIncludedTransaction, normalizeRpcTransaction } from "../../src/chain/normalization.js";
 import { serializeDynamicFeeRequest, type TransactionChainReadPort } from "../../src/chain/transaction-reads.js";
@@ -27,6 +27,25 @@ export const reserveFixtureSend = (activity: ReceiptActivity, account: EvmAccoun
   return reservation;
 };
 
+export async function createReceiptLedgerFixture(clock: CanonicalClock, chainId: EvmChainId) {
+  const root = await mkdtemp(resolve(tmpdir(), "littlejohn-ledger-"));
+  try {
+    if (process.platform !== "win32") await chmod(root, 0o700);
+    const path = resolve(root, "product.sqlite");
+    let database = await ProductDatabase.open(path, clock.now());
+    database.configuredChainStore().insertConfiguredChainIfAbsent(chainId);
+    return {
+      path,
+      get database() { return database; },
+      async reopen() { database.close(); database = await ProductDatabase.open(path, clock.now()); },
+      async close() { database.close(); await rm(root, { recursive: true, force: true }); },
+    };
+  } catch (error) {
+    await rm(root, { recursive: true, force: true });
+    throw error;
+  }
+}
+
 export const createReceiptFixture = async (kind: "swap" | "erc20_approval" | "permit2_approval" = "swap", topicDigest?: string) => {
   const base = createExchangeFixture(kind, false, topicDigest);
   const original = await observeFixtureExchange(base.deps, base.input, new AbortController().signal, base.permission);
@@ -35,11 +54,7 @@ export const createReceiptFixture = async (kind: "swap" | "erc20_approval" | "pe
   const reference = createReviewedRequestReference(review, original.privateRequest);
   const data = original.review.data;
   const hash = parseHash32(`0x${"ad".repeat(32)}`);
-  const root = await mkdtemp(resolve(tmpdir(), "littlejohn-ledger-"));
-  if (process.platform !== "win32") await chmod(root, 0o700);
-  const path = resolve(root, "product.sqlite");
-  let database = await ProductDatabase.open(path, base.deps.clock.now());
-  database.configuredChainStore().insertConfiguredChainIfAbsent(data.intent.account.chainId);
+  const ledger = await createReceiptLedgerFixture(base.deps.clock,data.intent.account.chainId);
   const wire = serializeDynamicFeeRequest(original.privateRequest);
   const position = { blockNumber: qty(data.block.blockNumber), blockHash: data.block.blockHash, transactionIndex: "0x0" };
   const tx = { ...wire, hash, input: wire.data, ...position };
@@ -71,12 +86,12 @@ export const createReceiptFixture = async (kind: "swap" | "erc20_approval" | "pe
   const dependencies = { deployment: createRobinhoodExchangeDeployment(base.deps), chain: { ...base.deps, invocationPorts: base.invocationPorts,
     transactions,
   }, codec: base.codec, nativeUnitAuthority: base.nativeUnitAuthority };
-  let activity = new ReceiptActivity(dependencies, database.transactionLedgerStore());
-  return { ...base, original, reference, hash, path, tx, receipt, block, transactions,
-    get activity() { return activity; }, get database() { return database; },
+  let activity = new ReceiptActivity(dependencies, ledger.database.transactionLedgerStore());
+  return { ...base, original, reference, hash, path:ledger.path, tx, receipt, block, transactions,
+    get activity() { return activity; }, get database() { return ledger.database; },
     receive() { const reservation = reserveFixtureSend(activity, reference.account); activity.recordWalletTransaction(reservation, { reference, transactionHash: hash, receivedAt: base.deps.clock.now() }); },
-    async reopen() { await activity.close(); database.close(); database = await ProductDatabase.open(path, base.deps.clock.now()); activity = new ReceiptActivity(dependencies, database.transactionLedgerStore()); },
-    async close() { await activity.close(); database.close(); await base.close(); await rm(root, { recursive: true, force: true }); },
+    async reopen() { await activity.close(); await ledger.reopen(); activity = new ReceiptActivity(dependencies, ledger.database.transactionLedgerStore()); },
+    async close() { await activity.close(); await base.close(); await ledger.close(); },
   };
 };
 

@@ -1,7 +1,6 @@
-import { uniswapV4SwapFields } from "./parameters.js";
 import { z } from "zod";
 
-import {canonicalJsonStringify, deepFreezeValue, parseHexBytes, parseUtcTimestamp, type CanonicalJson, type HexBytes} from "../../core/index.js";
+import {canonicalJsonStringify, deepFreezeValue, parseHexBytes, type CanonicalJson, type HexBytes} from "../../core/index.js";
 import {evmAddressSchema, type EvmAddress} from "../../evm/identities.js";
 import {keccak256FromUtf8} from "../../evm/keccak256.js";
 import {productUsdgAsset} from "../../registry/client.js";
@@ -13,8 +12,12 @@ import { getUniswapV4PoolCandidate, uniswapV4PoolCatalog } from "./catalog.js";
 import { describeUniswapV4ExpectedEffect, uniswapV4ExpectedEffectSchema, type UniswapV4ExpectedEffect } from "./effects.js";
 import { uniswapV4ContractAddresses } from "./deployment.js";
 import { deriveUniswapV4PoolId, uniswapV4PoolKeySchema, uniswapV4PoolIdSchema } from "./identity.js";
-import { uniswapV4PermitAllowanceSchema, uniswapV4Slot0Schema, uniswapV4SwapAmountSchema, uniswapV4QuotedAmountSchema } from "./values.js";
+import { uniswapV4PermitAllowanceSchema, uniswapV4Slot0Schema, uniswapV4SwapAmountSchema, uniswapV4QuotedAmountSchema, v4DeadlineInstant } from "./values.js";
 
+const uniswapV4SwapFields = deepFreezeValue({
+  sent: { amount: "amountIn", limit: "amountOutMinimum" },
+  received: { amount: "amountOut", limit: "amountInMaximum" },
+});
 const addresses = uniswapV4ContractAddresses;
 const callerRecipient = "0x0000000000000000000000000000000000000001";
 const routerCommand = "0x10";
@@ -34,7 +37,7 @@ export class UniswapV4UnsupportedIntentError extends Error {
   }
 }
 
-const poolComponents = [
+export const poolComponents = [
   { name: "currency0", type: "address" },
   { name: "currency1", type: "address" },
   { name: "fee", type: "uint24" },
@@ -47,7 +50,7 @@ const quoteComponents = [
   { name: "exactAmount", type: "uint128" },
   { name: "hookData", type: "bytes" },
 ] as const;
-const quoteAbi = ["quoteExactInputSingle", "quoteExactOutputSingle"].map((name) => ({
+export const quoteAbi = ["quoteExactInputSingle", "quoteExactOutputSingle"].map((name) => ({
   type: "function", name, stateMutability: "nonpayable",
   inputs: [{ name: "params", type: "tuple", components: quoteComponents }],
   outputs: [{ name: "amount", type: "uint256" }, { name: "gasEstimate", type: "uint256" }],
@@ -64,7 +67,7 @@ const executeParameters = [
   { name: "commands", type: "bytes" }, { name: "inputs", type: "bytes[]" },
   { name: "deadline", type: "uint256" },
 ] as const;
-const executeAbi = [{
+export const executeAbi = [{
   type: "function", name: "execute", stateMutability: "payable",
   inputs: executeParameters, outputs: [],
 }] as const;
@@ -72,7 +75,7 @@ const permitApprovalParameters = [
   { name: "token", type: "address" }, { name: "spender", type: "address" },
   { name: "amount", type: "uint160" }, { name: "expiration", type: "uint48" },
 ] as const;
-const permitAbi = [
+export const permitAbi = [
   { type: "function", name: "approve", stateMutability: "nonpayable", inputs: permitApprovalParameters, outputs: [] },
   {
     type: "function", name: "allowance", stateMutability: "view",
@@ -132,17 +135,12 @@ const uint48 = (value: unknown): string => {
   }
   return value.toString(10);
 };
-const seconds = (value: string): bigint => {
+export const v4DeadlineSeconds = (value: string): bigint => {
   const milliseconds = Date.parse(value);
   if (!Number.isSafeInteger(milliseconds) || milliseconds < 0 || milliseconds % 1_000 !== 0) {
     throw new TypeError("V4 deadline is not an exact nonnegative second.");
   }
   return BigInt(milliseconds / 1_000);
-};
-const instant = (value: string): string => {
-  const milliseconds = BigInt(value) * 1_000n;
-  if (milliseconds > BigInt(Number.MAX_SAFE_INTEGER)) throw new TypeError("Native expiration is outside the timestamp range.");
-  return parseUtcTimestamp(new Date(Number(milliseconds)).toISOString());
 };
 const admitIntent = (input: ResolvedExchangeIntent): ResolvedExchangeIntent => {
   const intent = resolvedExchangeIntentSchema.parse(input);
@@ -219,7 +217,7 @@ export const createUniswapV4Evm = (codec: EvmAbiCodec) => {
         kind: "swap", router: addresses.router, poolId: decoded.poolId, basis: decoded.basis,
         payer: sender, recipient: decoded.recipient, tokenIn: decoded.tokenIn, tokenOut: decoded.tokenOut,
         input: { relation: decoded.inputRelation, amount: decoded.inputAmount },
-        output: { relation: decoded.outputRelation, amount: decoded.outputAmount }, deadline: instant(decoded.deadline),
+        output: { relation: decoded.outputRelation, amount: decoded.outputAmount }, deadline: v4DeadlineInstant(decoded.deadline),
       }));
     }
     const data = parseHexBytes(call.data);
@@ -241,7 +239,7 @@ export const createUniswapV4Evm = (codec: EvmAbiCodec) => {
       throw new TypeError("Permit2 approval differs from the supported profile.");
     }
     return deepFreezeValue(uniswapV4ExpectedEffectSchema.parse({ kind: "permit2_approval", token: address(token),
-      spender: address(spender), allowance: scalar(amount).toString(10), expiration: instant(uint48(expiration)) }));
+      spender: address(spender), allowance: scalar(amount).toString(10), expiration: v4DeadlineInstant(uint48(expiration)) }));
   };
 
   const assertCall = (input: ResolvedExchangeIntent, call: UniswapV4NativeCall): void => {
@@ -274,7 +272,7 @@ export const createUniswapV4Evm = (codec: EvmAbiCodec) => {
     const collection = codec.encodeParameters(fixedOutput ? fixedCollection : currencyAmount,
       fixedOutput ? [intent.output.token, callerRecipient, BigInt(intent.output.raw)] : [intent.output.token, BigInt(intent.output.raw)]);
     const inner = codec.encodeParameters([{ type: "bytes" }, { type: "bytes[]" }], [actions, [swap, settlement, collection]]);
-    const data = codec.encodeFunction(executeAbi, "execute", [routerCommand, [inner], seconds(intent.deadline)]);
+    const data = codec.encodeFunction(executeAbi, "execute", [routerCommand, [inner], v4DeadlineSeconds(intent.deadline)]);
     const call = Object.freeze({ kind: "swap" as const, to: addresses.router, value: "0" as const, data });
     assertCall(intent, call);
     return call;
@@ -323,7 +321,7 @@ export const createUniswapV4Evm = (codec: EvmAbiCodec) => {
       const amount = BigInt(uint256DecimalSchema.parse(intent.input.raw));
       const data = kind === "erc20_approval"
         ? codec.encodeErc20("approve", [addresses.permit2, amount])
-        : codec.encodeFunction(permitAbi, "approve", [intent.input.token, addresses.router, amount, seconds(intent.deadline)]);
+        : codec.encodeFunction(permitAbi, "approve", [intent.input.token, addresses.router, amount, v4DeadlineSeconds(intent.deadline)]);
       const call = Object.freeze({ kind, to: kind === "erc20_approval" ? intent.input.token : addresses.permit2, value: "0" as const, data });
       assertCall(intent, call);
       return call;

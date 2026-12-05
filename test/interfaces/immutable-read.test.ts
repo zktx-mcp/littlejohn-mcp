@@ -31,6 +31,7 @@ import {tokenCatalogApplicationContracts} from "../../src/token-catalog/client.j
 import {evmChainIdSchema} from "../../src/evm/identities.js";
 import {createReceiptFixture} from "../receipt-activity/fixture.js";
 import {receiptApplicationContracts} from "../../src/receipt-activity/application-contracts.js";
+import {toActivityTransactionRecord} from "../../src/receipt-activity/contracts.js";
 
 const immutableSdkConsumer = async (application: ImmutableReadApplication, database: ProductDatabase, databasePath: string) => {
   const directory = dirname(databasePath);
@@ -141,17 +142,24 @@ describe("immutable read transport", () => {
         expect(length).toBeGreaterThan(65_535 / 25);
       }
       const input = {account: test.reference.account, cursor: null};
-      const original = receiptApplicationContracts.list.parsePublicSuccess(input, test.activity.list(input.account));
+      const storedPage = test.activity.list(input.account);
+      const original = receiptApplicationContracts.list.parsePublicSuccess(input, {
+        ...storedPage, records:storedPage.records.map(toActivityTransactionRecord),
+      });
       const originalBytes = Buffer.from(serialize(captureCanonicalJson(original)));
       expect(originalBytes.length).toBeGreaterThan(1_048_575 / 2);
       let reads = 0;
       application = new ImmutableReadApplication({signal: new AbortController().signal, work: new PresentationWorkBudget(),
         snapshots: test.database.presentationSnapshotStore(), bindings: unusedBindings, accountAssets: {list: unused},
         token: {getSelection: unused, listSelections: unused}, activity: {
-          get: value => receiptApplicationContracts.get.parsePublicSuccess(value, test.activity.get(value.account, value.transactionHash)),
+          get: value => {
+            const record = test.activity.get(value.account, value.transactionHash);
+            return receiptApplicationContracts.get.parsePublicSuccess(value, record && toActivityTransactionRecord(record));
+          },
           list: value => {reads += 1; const page = test.activity.list(value.account, value.cursor?.after ?? null);
             return receiptApplicationContracts.list.parsePublicSuccess(value,
-              {...page, nextCursor: page.nextCursor === null ? null : {account: page.account, after: page.nextCursor}});}, inspect: unused}});
+              {...page, records:page.records.map(toActivityTransactionRecord),
+                nextCursor: page.nextCursor === null ? null : {account: page.account, after: page.nextCursor}});}, inspect: unused}});
       consumer = await immutableSdkConsumer(application, test.database, test.path);
       const reply = await consumer.client.callTool({name: "activity_list_transactions", arguments: input});
       expect(reply.isError).not.toBe(true);
@@ -172,6 +180,7 @@ describe("immutable read transport", () => {
       expect(bytes.equals(originalBytes)).toBe(true);
       const decoded = JSON.parse(new TextDecoder("utf-8", {fatal: true}).decode(bytes));
       const admitted = receiptApplicationContracts.list.parsePublicSuccess(input, decoded);
+      expect(admitted.records.every(record => record.requestComparison === "unavailable")).toBe(true);
       expect(admitted.records.map(record => record.transactionHash)).toEqual(Array.from({length: 25}, (_, index) => `0x${index.toString(16).padStart(64, "0")}`));
       expect(reads).toBe(1);
     } finally {await consumer?.close(); await application?.close(); await test.close();}

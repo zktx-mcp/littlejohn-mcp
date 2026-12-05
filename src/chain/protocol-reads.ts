@@ -1,6 +1,6 @@
 import {evmAddressSchema, type EvmAddress, type EvmChainId} from "../evm/identities.js";
 import {erc20AssetIdentitySchema} from "../evm/amounts.js";
-import {parseHexBytes, type BoundEvidenceObservationTarget, type HexBytes, type ObservationAuthority, type ObservationWriter, type UnsignedDecimal} from "../core/index.js";
+import {parseHash32, parseHexBytes, type Hash32, type BoundEvidenceObservationTarget, type HexBytes, type ObservationAuthority, type ObservationWriter, type UnsignedDecimal} from "../core/index.js";
 import {type BlockSelector} from "../evm/primitives.js";
 import {type ContractAnalysis, type ContractRuntimeCodeIdentity} from "../intelligence/analysis-contract.js";
 import {type ContractAnalysisEvidenceTargets} from "../intelligence/analysis-evidence.js";
@@ -60,6 +60,7 @@ export interface PinnedEvmReadPort {
     block: CanonicalBlock,
     address: EvmAddress,
   ): Promise<ContractRuntimeCode | null>;
+  readStorageWord?(context: ChainInvocationContext, block: CanonicalBlock, address: EvmAddress, slot: Hash32): Promise<Hash32>;
   call(
     context: ChainInvocationContext,
     block: CanonicalBlock,
@@ -226,6 +227,12 @@ export const createPinnedEvmReadPort = (input: {
       });
     },
     readRuntimeCode,
+    async readStorageWord(context: ChainInvocationContext, block: CanonicalBlock, address: EvmAddress, slot: Hash32) {
+      const state = stateFor(context, block);
+      const raw = await input.rpc.request("eth_getStorageAt", [evmAddressSchema.parse(address), parseHash32(slot), state.stateReference], context.signal);
+      try { return parseHash32(raw); }
+      catch { throw new ChainOperationError("source_inconsistent"); }
+    },
     inspectContractExecution,
     call,
     readTokenDisplayScaling(context: ChainInvocationContext, block: CanonicalBlock, token: EvmAddress) {

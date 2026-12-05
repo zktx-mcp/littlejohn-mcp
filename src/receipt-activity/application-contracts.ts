@@ -1,10 +1,10 @@
-import type { ApplicationContract, CapabilityId } from "../core/client.js";
+import type { ApplicationContract, CapabilityId, ContractVersion } from "../core/client.js";
 import {productChainIds} from "../registry/client.js";
 import { z, type ZodType } from "zod";
 import {applicationFailureSchemaFor, capabilityIdSchema, defineApplicationContract, hash32Schema, jsonObject} from "../core/client.js";
 import {evmAccountIdentitySchema, sameEvmAccountIdentity} from "../evm/identities.js";
 import { receiptActivityErrorRegistry, receiptActivityFailureCodes } from "./errors.js";
-import { transactionLedgerRecordSchema } from "./contracts.js";
+import { activityTransactionRecordSchema } from "./contracts.js";
 import { receiptActivityLimits } from "./limits.js";
 
 const activityAccountSchema = evmAccountIdentitySchema.refine(account => productChainIds.includes(account.chainId),
@@ -15,7 +15,7 @@ const listInput = jsonObject({ account: activityAccountSchema, cursor: activityC
   if (value.cursor !== null && !sameEvmAccountIdentity(value.account, value.cursor.account)) context.addIssue({ code: "custom", message: "Activity continuation belongs to another account." });
 });
 const listResult = jsonObject({ account: activityAccountSchema,
-  records: z.array(transactionLedgerRecordSchema).max(receiptActivityLimits.pageSize), nextCursor: activityCursorSchema.nullable() }).strict();
+  records: z.array(activityTransactionRecordSchema).max(receiptActivityLimits.pageSize), nextCursor: activityCursorSchema.nullable() }).strict();
 export const receiptQueryAcknowledgementSchema = jsonObject({ account: activityAccountSchema, transactionHash: hash32Schema,
   status: z.enum(["observed", "unavailable"]), observation: z.enum(["not_found", "pending", "reorged", "included"]).nullable(),
   recorded: z.boolean(), failure: applicationFailureSchemaFor(receiptActivityErrorRegistry, receiptActivityFailureCodes).nullable(),
@@ -27,7 +27,7 @@ type ContractDefinition<Input, Output> = ApplicationContract<Input, Record<strin
   applicationContract: ApplicationContract<Input, Record<string, never>, Output>;
 }>;
 
-const define = <Input, Output>(id: string, contractVersion: "1" | "2", inputSchema: ZodType<Input>, successSchema: ZodType<Output>,
+const define = <Input, Output>(id: string, contractVersion: ContractVersion, inputSchema: ZodType<Input>, successSchema: ZodType<Output>,
   validatePublicSuccess: (input: Input, value: Output) => void): ContractDefinition<Input, Output> => {
   const applicationContract = defineApplicationContract({ contractVersion, inputSchema, successSchema,
     internalContextSchema: jsonObject({}).strict(), errorRegistry: receiptActivityErrorRegistry,
@@ -35,10 +35,10 @@ const define = <Input, Output>(id: string, contractVersion: "1" | "2", inputSche
   return Object.freeze({ capabilityId: capabilityIdSchema.parse(id), ...applicationContract, applicationContract });
 };
 export const receiptApplicationContracts = Object.freeze({
-  get: define("activity.get_transaction", "2", subject, transactionLedgerRecordSchema.nullable(), (input, value) => {
+  get: define("activity.get_transaction", "4", subject, activityTransactionRecordSchema.nullable(), (input, value) => {
     if (value !== null && (!sameEvmAccountIdentity(input.account, value.account) || input.transactionHash !== value.transactionHash)) throw new TypeError("Activity transaction identity changed.");
   }),
-  list: define("activity.list_transactions", "2", listInput, listResult, (input, value) => {
+  list: define("activity.list_transactions", "4", listInput, listResult, (input, value) => {
     if (!sameEvmAccountIdentity(input.account, value.account) || value.records.some((record, index) =>
       !sameEvmAccountIdentity(record.account, input.account) || (index > 0 && record.transactionHash <= value.records[index - 1]!.transactionHash) ||
       (input.cursor !== null && record.transactionHash <= input.cursor.after)) ||
@@ -51,7 +51,7 @@ export const receiptApplicationContracts = Object.freeze({
   }),
 });
 export interface ReceiptActivityPort {
-  get(input: z.infer<typeof subject>): z.infer<typeof transactionLedgerRecordSchema> | null;
+  get(input: z.infer<typeof subject>): z.infer<typeof activityTransactionRecordSchema> | null;
   list(input: z.infer<typeof listInput>): z.infer<typeof listResult>;
   inspect(input: z.infer<typeof subject>, signal: AbortSignal): Promise<z.infer<typeof receiptQueryAcknowledgementSchema>>;
 }

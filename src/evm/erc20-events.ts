@@ -1,5 +1,5 @@
-import {isCanonicalHexWord32, type Hash32, type HexBytes, type UnsignedDecimal} from "../core/client.js";
-import {type EvmAddress} from "./identities.js";
+import {isCanonicalHexWord32, unsignedDecimalSchema, type Hash32, type HexBytes, type UnsignedDecimal} from "../core/client.js";
+import {parseEvmAddress, type EvmAddress} from "./identities.js";
 
 export const erc20TransferTopic0 =
   "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef" as const;
@@ -48,6 +48,16 @@ export const canonicalErc20EventEncodingKind = (
   if (topics[0] === erc20ApprovalTopic0) return "erc20_approval";
   return null;
 };
+
+export function readCanonicalErc20Event(topics: readonly Hash32[], data: HexBytes): CanonicalErc20EventEvidence | null {
+  const kind = canonicalErc20EventEncodingKind(topics, data);
+  if (kind === null) return null;
+  const first = parseEvmAddress("0x" + topics[1]!.slice(26));
+  const second = parseEvmAddress("0x" + topics[2]!.slice(26));
+  const amountRaw = unsignedDecimalSchema.parse(BigInt(data).toString());
+  return kind === "erc20_transfer" ? {kind, from:first, to:second, amountRaw}
+    : {kind, owner:first, spender:second, amountRaw};
+}
 
 export const matchesCanonicalErc20EventEvidence = (
   topics: readonly Hash32[],

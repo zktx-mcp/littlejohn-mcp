@@ -1,4 +1,4 @@
-import {defineReadCapability, createCapabilitySuccessSchema, type CapabilityId, type SuccessValidationContext} from "../core/client.js";
+import {defineReadCapability, createCapabilitySuccessSchema, type CapabilityId, type ContractVersion, type SuccessValidationContext} from "../core/client.js";
 import {evmChainIdSchema, type EvmChainId} from "./identities.js";
 import {createEvmEvidenceSchemaSet} from "./evidence.js";
 
@@ -17,6 +17,6 @@ export const defineEvmReadCapability = <Input, Data>(options: EvmReadOptions<Inp
   });
 
 export const createEvmCapabilitySuccessSchema = <Data>(capabilityId: CapabilityId,
-  version: "1" | "2", dataSchema: import("zod").ZodType<Data>) =>
+  version: ContractVersion, dataSchema: import("zod").ZodType<Data>) =>
   createCapabilitySuccessSchema(capabilityId, version, dataSchema,
     evmChainIdSchema, createEvmEvidenceSchemaSet());

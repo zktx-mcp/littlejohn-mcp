@@ -283,7 +283,8 @@ describe("chain identity on saved results", () => {
     const cases = [
       [presentationContracts.activityTransaction, {account, transactionHash}, null],
       [presentationContracts.activityTransaction, {account, transactionHash},
-        {account, transactionHash, origin: {kind: "user_lookup"}, receivedAt: "2026-07-21T00:00:00.000Z", observedTransaction: null, inspection: null, finalityUpdate:null}],
+        {account, transactionHash, origin: {kind: "user_lookup"}, receivedAt: "2026-07-21T00:00:00.000Z", observedTransaction: null, inspection: null, finalityUpdate:null,
+          requestComparison:"unavailable"}],
       [presentationContracts.activityTransactions, {account, cursor: null}, {account, records: [], nextCursor: null}],
       [presentationContracts.tokenSelections, {account: {kind: "address", address}, chainId}, {account, selections: [], nextCursor: null}],
     ] as const;

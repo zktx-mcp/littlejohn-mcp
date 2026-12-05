@@ -10,6 +10,7 @@ type Swap = Extract<UniswapV4ExpectedEffect, {kind: "swap"}>;
 
 export const nativePaymentTermsSchema = z.discriminatedUnion("kind", [
   jsonObject({kind: z.literal("prepaid"), refundRecipient: evmAddressSchema}).strict(),
+  jsonObject({kind: z.literal("pool_refund"), refundRecipient: evmAddressSchema}).strict(),
   jsonObject({kind: z.literal("payout"), route: z.enum(["direct", "via_router"])}).strict(),
 ]);
 
@@ -48,6 +49,9 @@ export const nativeTransferRole = (expected: Swap, terms: NativeSwapReceipt["ter
   if (terms.kind === "prepaid") {
     if (leg.from === router && leg.to === manager) return "settlement";
     if (leg.from === router && leg.to === terms.refundRecipient) return "refund";
+  } else if (terms.kind === "pool_refund") {
+    if (leg.from === router && leg.to === manager) return "pool_deposit";
+    if (leg.from === manager && leg.to === terms.refundRecipient) return "refund";
   } else if (terms.route === "direct") {
     if (leg.from === manager && leg.to === expected.recipient) return "direct_payout";
   } else {
@@ -58,14 +62,22 @@ export const nativeTransferRole = (expected: Swap, terms: NativeSwapReceipt["ter
 };
 
 export const compareNativeSwap = (expected: Swap, facts: NativeSwapReceipt,
-  delta: z.infer<typeof poolSwapDeltaSchema> | undefined, tokenPaid: bigint, tokenReceived: bigint) => {
-  if (!facts.transfers || !delta) return "unavailable";
+  delta: z.infer<typeof poolSwapDeltaSchema> | undefined, tokenPaid: bigint | undefined, tokenReceived: bigint | undefined) => {
+  if (!facts.transfers) return "unavailable";
   let settlement = 0n, refund = 0n, released = 0n, received = 0n;
+  let deposit = 0n;
   for (const leg of facts.transfers.transfers) {
     const wei = BigInt(leg.wei);
     switch (nativeTransferRole(expected, facts.terms, leg)) {
       case "settlement": settlement += wei; break;
-      case "refund": refund += wei; break;
+      case "pool_deposit":
+        if (deposit !== 0n) return "mismatched";
+        deposit = wei;
+        break;
+      case "refund":
+        if (facts.terms.kind === "pool_refund" && (deposit === 0n || refund !== 0n)) return "mismatched";
+        refund += wei;
+        break;
       case "release": released += wei; break;
       case "direct_payout": released += wei; received += wei; break;
       case "payout":
@@ -76,16 +88,30 @@ export const compareNativeSwap = (expected: Swap, facts: NativeSwapReceipt,
       case "other": return "mismatched";
     }
   }
-  if (facts.terms.kind === "prepaid") {
-    if (settlement === 0n || settlement !== -BigInt(delta.amount0) || tokenReceived !== BigInt(delta.amount1) ||
-        BigInt(facts.value) !== settlement + refund) return "mismatched";
-    return swapAmountsMatch(expected, settlement, tokenReceived) ? "matched" : "mismatched";
+  if (facts.terms.kind === "pool_refund") {
+    if (deposit === 0n || BigInt(facts.value) !== deposit) return "mismatched";
+    if (!delta) return "unavailable";
+    const charged = -BigInt(delta.amount0);
+    if (charged <= 0n || deposit !== charged + refund || !inputAmountMatches(expected, charged)) return "mismatched";
   }
-  if (facts.value !== "0" || released === 0n || released !== BigInt(delta.amount0) ||
-      tokenPaid !== -BigInt(delta.amount1) || received !== released) return "mismatched";
-  return swapAmountsMatch(expected, tokenPaid, received) ? "matched" : "mismatched";
+  if (facts.terms.kind === "prepaid") {
+    if (settlement === 0n || BigInt(facts.value) !== settlement + refund ||
+        !inputAmountMatches(expected, settlement) || (delta && settlement !== -BigInt(delta.amount0))) return "mismatched";
+  }
+  if (facts.terms.kind === "payout") {
+    if (facts.value !== "0" || released === 0n || received !== released ||
+        !outputAmountMatches(expected, received) || (delta && released !== BigInt(delta.amount0))) return "mismatched";
+    if (!delta || tokenPaid === undefined) return "unavailable";
+    return tokenPaid === -BigInt(delta.amount1) && inputAmountMatches(expected, tokenPaid) ? "matched" : "mismatched";
+  }
+  if (!delta || tokenReceived === undefined) return "unavailable";
+  return tokenReceived === BigInt(delta.amount1) && outputAmountMatches(expected, tokenReceived) ? "matched" : "mismatched";
 };
 
+const inputAmountMatches = (swap: Swap, paid: bigint): boolean =>
+  swap.input.relation === "equal" ? paid === BigInt(swap.input.amount) : paid >= 0n && paid <= BigInt(swap.input.amount);
+const outputAmountMatches = (swap: Swap, received: bigint): boolean =>
+  swap.output.relation === "equal" ? received === BigInt(swap.output.amount) : received >= BigInt(swap.output.amount);
+
 export const swapAmountsMatch = (swap: Swap, paid: bigint, received: bigint): boolean =>
-  (swap.input.relation === "equal" ? paid === BigInt(swap.input.amount) : paid >= 0n && paid <= BigInt(swap.input.amount)) &&
-  (swap.output.relation === "equal" ? received === BigInt(swap.output.amount) : received >= BigInt(swap.output.amount));
+  inputAmountMatches(swap, paid) && outputAmountMatches(swap, received);

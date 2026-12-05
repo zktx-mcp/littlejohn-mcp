@@ -2566,19 +2566,50 @@ export const verifyPackagedIntegration = async (prepared) => {
     const appMcp = await startNpxMcp(prepared, environment, true);
     mcpClients.push(appMcp);
     await assertPackagedReadApp(appMcp, prepared, fakeRpc);
-    for (const [capabilityId, input] of [
-      ["activity.list_transactions", {account:activity.structuredContent.account,cursor:null}],
-      ["activity.get_transaction", {account:activity.structuredContent.account,transactionHash:"0x"+"ab".repeat(32)}],
+    const inspectedTransaction = fakeRpc.semanticReads.transaction;
+    const account = {chainId:expectedChainId,address:inspectedTransaction.from};
+    const subject = {account,transactionHash:inspectedTransaction.transactionHash};
+    const listInput = {account,cursor:null};
+    const acknowledgement = (await firstMcp.callTool("activity_inspect_transaction", subject)).structuredContent;
+    if (independentCanonicalJson(acknowledgement) !== independentCanonicalJson({
+      ...subject, status:"observed", observation:"included", recorded:true, failure:null,
+    })) throw new TypeError("Packaged Activity inspection did not record the observed transaction.");
+
+    const activityReadCalls = fakeRpc.calls.length;
+    const lookup = (await firstMcp.callTool("activity_get_transaction", subject)).structuredContent;
+    if (!hasExactObjectKeys(lookup, ["value"]) || !isRecord(lookup.value)) {
+      throw new TypeError("Packaged Activity get did not return a populated nullable result.");
+    }
+    const record = lookup.value;
+    if (record?.requestComparison !== "unavailable" || record.origin?.kind !== "user_lookup" ||
+        record.transactionHash !== subject.transactionHash || record.inspection?.data?.status !== "included" ||
+        independentCanonicalJson(record.account) !== independentCanonicalJson(account)) {
+      throw new TypeError("Packaged Activity read lost the observed transaction or its request comparison.");
+    }
+    const page = (await firstMcp.callTool("activity_list_transactions", listInput)).structuredContent;
+    if (independentCanonicalJson(page) !== independentCanonicalJson({account,records:[record],nextCursor:null})) {
+      throw new TypeError("Packaged Activity list differs from the canonical stored result.");
+    }
+    for (const [capabilityId, input, expected] of [
+      ["activity.list_transactions", listInput, page],
+      ["activity.get_transaction", subject, record],
     ]) {
       const created = await appMcp.callTool("presentation_start_read", {capabilityId,input});
-      const reference = created._meta?.["littlejohn/presentation-card"];
-      const page = await waitFor(async () => (await callOperationTool(appMcp,"presentation_get_card",reference)).structuredContent,
-        value => value?.state?.record?.preparationState !== "pending","Packaged activity snapshot");
-      const descriptor = page?.display?.resource?.descriptor;
-      if (descriptor?.contractId !== capabilityId || descriptor.contractVersion !== "2") {
+      const snapshot = await admitPackagedAppCreatingResult(appMcp, created, `Packaged ${capabilityId} card`);
+      if (snapshot.descriptor.contractId !== capabilityId || snapshot.descriptor.contractVersion !== "4" ||
+          independentCanonicalJson(snapshot.value) !== independentCanonicalJson(expected)) {
         throw new TypeError("Packaged Activity card lost its installed ledger contract.");
       }
     }
+    for (const [args, expected] of [[["get", subject.transactionHash], record], [["list"], page]]) {
+      const cli = await runCommand(process.execPath, [resolve(prepared.installedPackageRoot, "dist/cli.js"),
+        "activity", ...args, "--address", account.address, "--chain", account.chainId, "--json"],
+      {cwd:prepared.installRoot,env:environment,output:"capture"});
+      if (independentCanonicalJson(JSON.parse(cli.stdout.toString("utf8"))) !== independentCanonicalJson(expected)) {
+        throw new TypeError("Packaged Activity CLI lost the stored request comparison.");
+      }
+    }
+    if (fakeRpc.calls.length !== activityReadCalls) throw new TypeError("Packaged Activity stored reads reached Chain.");
     const chainStatus = await callSemanticRead(firstMcp, "read_get_chain_status");
     if (
       chainStatus.structuredContent?.data?.chainId !== expectedChainId ||

@@ -9,7 +9,7 @@ import { requestReviewPresentationIdentity } from "../../review/presentation-con
 import { signingApplicationContracts } from "../../review/signing-application-contracts.js";
 import type { PresentationSource } from "./contracts.js";
 import { receiptApplicationContracts } from "../../receipt-activity/application-contracts.js";
-import {captureCanonicalJson, canonicalJsonStringify, applicationFailureSchemaFor, type ApplicationFailure, type ApplicationErrorRegistry, getCapabilityDefinitionSnapshot, parseCapabilityInput, parseCapabilitySuccess, type CanonicalJson, type CapabilitySuccess, type AnyReadCapabilityDefinition, type CapabilityData} from "../../core/client.js";
+import {captureCanonicalJson, canonicalJsonStringify, applicationFailureSchemaFor, type ApplicationFailure, type ApplicationErrorRegistry, getCapabilityDefinitionSnapshot, parseCapabilityInput, parseCapabilitySuccess, type CanonicalJson, type CapabilitySuccess, type ContractVersion, type AnyReadCapabilityDefinition, type CapabilityData} from "../../core/client.js";
 import {addressInspectCapability} from "../../chain/read-contracts.js";
 import {walletConnectionCapability} from "../../wallet/connection-capability.js";
 import { accountAssetApplicationContracts } from "../../account-assets/client.js";
@@ -39,7 +39,7 @@ export interface PresentationContractEntry<Result = unknown> {
   readonly [presentationContractEntryType]?: Result;
   readonly contract: object;
   readonly contractId: string;
-  readonly contractVersion: "1" | "2";
+  readonly contractVersion: ContractVersion;
   readonly errorRegistry: ApplicationErrorRegistry;
   readonly failureCodes: readonly string[];
   readonly inputSchema: ZodType;
@@ -71,7 +71,7 @@ export const assertPresentationSource = (entry: PresentationContractEntry, resul
 
 interface ApplicationPresentationContract<Input, Result> {
   readonly capabilityId: string;
-  readonly contractVersion: "1" | "2";
+  readonly contractVersion: ContractVersion;
   readonly inputSchema: ZodType<Input>;
   readonly applicationContract: Readonly<{
     readonly errorRegistry: ApplicationErrorRegistry;

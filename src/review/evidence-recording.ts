@@ -3,10 +3,11 @@ import type { WalletSessionSource } from "../runtime/source-identity.js";
 import type { selectTransactionContractFacts } from "../intelligence/transaction-facts.js";
 import { transactionContractSourceClaim } from "../intelligence/transaction-contracts.js";
 import type { ExchangeObservation } from "./observation.js";
-import type { FeeReplacementObservation } from "./replacement-contract.js";
 import { captureCanonicalJson } from "../core/index.js";
 import { exchangeObservationEvidence, exchangeChainClaim, exchangeOfficialClaim, exchangeWalletClaim, exchangePendingNonceClaim, exchangeContractChainClaim } from "./evidence.js";
-type TransactionObservation = ExchangeObservation | FeeReplacementObservation;
+import {ethereumEvidenceClaim, ethereumEvidenceTargets} from "./evidence.js";
+import type {EthereumTransactionObservation} from "./ethereum-observation.js";
+import type {TransactionObservation} from "./observation-contract.js";
 export const recordExchangeEvidence = (
   data: TransactionObservation,
   observations: ObservationWriter,
@@ -15,6 +16,7 @@ export const recordExchangeEvidence = (
   session: WalletSessionSource,
   contracts: readonly ({ role: ExchangeObservation["contracts"][number]["role"] } & ReturnType<typeof selectTransactionContractFacts>)[],
 ): void => {
+  if ("deployment" in data) throw new TypeError("Robinhood evidence received an Ethereum observation.");
   const evidence = exchangeObservationEvidence;
   const record = (declaration: typeof evidence.chain.declaration, source: ObservationAuthority, value: ReturnType<typeof captureCanonicalJson>, anchored: boolean) => {
     const target = observations.bind(declaration);
@@ -30,3 +32,11 @@ export const recordExchangeEvidence = (
     for (const source of entry.observations) record(targets[source.role].declaration, source.source, source.claim, true);
   }
 };
+
+export function recordEthereumExchangeEvidence(data: EthereumTransactionObservation, writer: ObservationWriter,
+  authorities: Readonly<Record<(typeof ethereumEvidenceTargets)[number]["name"],ObservationAuthority>>) {
+  for (const entry of ethereumEvidenceTargets) {
+    const target=writer.bind(entry.declaration);
+    writer.record(target.slot,{source:authorities[entry.name],claims:[ethereumEvidenceClaim(entry,data,target)]});
+  }
+}

@@ -1,6 +1,7 @@
 import {connectedAccountResult} from "../wallet/connection-result-fixture.js";
 import {operationControlResources} from "../../src/interfaces/operation-bindings.js";
 import {immutableReadResultIdentity} from "../../src/interfaces/immutable-read-contracts.js";
+import {toActivityTransactionRecord} from "../../src/receipt-activity/contracts.js";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { createHash } from "node:crypto";
@@ -308,9 +309,11 @@ describe("MCP binding projection", { timeout: DEFAULT_REQUEST_TIMEOUT_MSEC }, ()
     const fixture = await createReceiptFixture();
     try {
       fixture.receive();
-      const record = fixture.activity.get(fixture.reference.account, fixture.hash);
+      const stored = fixture.activity.get(fixture.reference.account, fixture.hash);
+      if (stored === null) throw new Error("The Wallet hash must be stored.");
+      const record = toActivityTransactionRecord(stored);
       const review = createReadyExchangeReview(fixture.original.review, fixture.original.expectedEffect);
-      expect(record).not.toBeNull();
+      expect(record.requestComparison).toBe("unavailable");
       let present = false;
       const runtime = new FakeRuntime((request) => {
         if (request.path === immutableReadResultIdentity.path && (request.body as Record<string, unknown>)["contractId"] === "activity.get_transaction") return { status: 200, body: captureCanonicalJson(present ? record : null) };

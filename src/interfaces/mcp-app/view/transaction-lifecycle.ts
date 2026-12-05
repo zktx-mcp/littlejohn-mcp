@@ -4,7 +4,7 @@ import { operationToolInputEvidence } from "../contracts.js";
 import { admitToolReply, applicationIssue } from "./tool-result.js";
 import { admitExchangeConfirmationResult } from "../../../review/application-contracts.js";
 import { activityToolContracts } from "../../exchange-tool-contracts.js";
-import { exchangeReviewSections, transactionRecordSections } from "../../exchange-presentation.js";
+import { exchangeReviewSections, transactionRecordSections, walletReceiptLookupText } from "../../exchange-presentation.js";
 import type { PresentationViewApp } from "./lifecycle.js";
 import { replaceOperationRegion, presentTerminalResult, renderWalletTransactionOutcome, renderTransactionSections, renderReadFailure } from "./renderers.js";
 
@@ -19,7 +19,8 @@ export const mountTransactionResult = (
     else presentTerminalResult(article, node);
   } else presentTerminalResult(article, renderTransactionSections(exchangeReviewSections(result.review)));
   if (result.kind === "wallet_result" && result.outcome.status === "hash_returned" && result.outcome.recording === "recorded") {
-    const input = { account, transactionHash: result.outcome.transactionHash };
+    const {transactionHash, lookup} = result.outcome;
+    const input = { account, transactionHash };
     return (async () => {
       try {
         const read = await app.callServerTool({ name: activityToolContracts.get.mcp.name, arguments: input }, { signal });
@@ -38,7 +39,10 @@ export const mountTransactionResult = (
           article.querySelector(".operation-region")?.append(renderReadFailure("details", undefined));
           return;
         }
-        presentTerminalResult(article, renderTransactionSections(transactionRecordSections(admitted.value)));
+        const sections = transactionRecordSections(admitted.value);
+        presentTerminalResult(article, renderTransactionSections(lookup === "failed"
+          ? [...sections, {title: "Initial chain lookup", lines: [walletReceiptLookupText(lookup)]}]
+          : sections));
       } catch {
         if (!signal.aborted) article.querySelector(".operation-region")?.append(renderReadFailure("details", undefined));
       }

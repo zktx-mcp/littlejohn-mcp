@@ -10,7 +10,7 @@ import {
   type EvidenceSource,
   type Warning,
 } from "./evidence.js";
-import {type ChainId} from "./primitives.js";
+import {type ChainId, type ContractVersion} from "./primitives.js";
 import { jsonObject } from "./json-object.js";
 import { createPrimitiveSchemaSet, type UtcTimestamp } from "./primitives.js";
 
@@ -38,7 +38,7 @@ export interface CapabilitySuccess<Data> {
   readonly ok: true;
   readonly meta: {
     readonly capabilityId: CapabilityId;
-    readonly contractVersion: "1" | "2";
+    readonly contractVersion: ContractVersion;
     readonly chainId: ChainId;
     readonly evaluatedAt: UtcTimestamp;
   };
@@ -53,7 +53,7 @@ export interface CapabilitySuccess<Data> {
 
 export const createCapabilitySuccessSchema = <Data>(
   capabilityId: CapabilityId,
-  contractVersion: "1" | "2",
+  contractVersion: ContractVersion,
   dataSchema: ZodType<Data>,
   nativeChainIdSchema: ZodType<string>,
   nativeEvidence: ReturnType<typeof createEvidenceSchemaSet>,

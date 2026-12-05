@@ -1,18 +1,47 @@
 import {keccak256FromUtf8} from "../../evm/keccak256.js";
 import {evmAddressSchema, type EvmAddress} from "../../evm/identities.js";
-import {type Hash32} from "../../core/index.js";
+import type {Hash32, HexBytes} from "../../core/client.js";
 import { uniswapV4SwapTopic } from "./event-contract.js";
-import type { HexBytes } from "../../core/index.js";
 import type { EvmAbiCodec } from "../../chain/index.js";
 import { uniswapV4ContractAddresses } from "./deployment.js";
 
 
-const permitApprovalTopic = keccak256FromUtf8("Approval(address,address,address,uint160,uint48)");
+export const permitApprovalTopic = keccak256FromUtf8("Approval(address,address,address,uint160,uint48)");
 const indexedAddress = (word: string | undefined): EvmAddress => {
   if (word === undefined || !/^0x0{24}[0-9a-f]{40}$/u.test(word)) throw new TypeError("Invalid indexed event address.");
   return evmAddressSchema.parse(`0x${word.slice(26)}`);
 };
 export interface UniswapV4EventLog { readonly address: EvmAddress; readonly topics: readonly Hash32[]; readonly data: HexBytes }
+
+// These static event encodings are replayable in the App without an RPC or
+// server codec. Reject both out-of-width values and noncanonical sign extension.
+function eventWords(data: HexBytes, widths: readonly number[]): readonly bigint[] | null {
+  if (data.length !== 2 + 64 * widths.length) return null;
+  const words: bigint[] = [];
+  for (const [index, width] of widths.entries()) {
+    const raw = BigInt("0x" + data.slice(2 + 64 * index, 66 + 64 * index));
+    const value = width < 0 ? BigInt.asIntN(256, raw) : raw;
+    if (width < 0 ? BigInt.asIntN(-width, value) !== value : BigInt.asUintN(width, value) !== value) return null;
+    words.push(value);
+  }
+  return words;
+}
+
+export function readUniswapV4SwapEvent(log: UniswapV4EventLog) {
+  if (log.topics.length !== 3 || log.topics[0] !== uniswapV4SwapTopic) return null;
+  const words = eventWords(log.data, [-128, -128, 160, 128, -24, 24]);
+  if (!words || !/^0x0{24}[0-9a-f]{40}$/u.test(log.topics[2] ?? "")) return null;
+  return {poolId:log.topics[1]!, sender:indexedAddress(log.topics[2]), amount0:words[0]!.toString(), amount1:words[1]!.toString()};
+}
+
+export function readPermit2ApprovalEvent(log: UniswapV4EventLog) {
+  if (log.topics.length !== 4 || log.topics[0] !== permitApprovalTopic ||
+      !log.topics.slice(1).every(topic => /^0x0{24}[0-9a-f]{40}$/u.test(topic))) return null;
+  const words = eventWords(log.data, [160, 48]);
+  if (!words) return null;
+  return {owner:indexedAddress(log.topics[1]), token:indexedAddress(log.topics[2]), spender:indexedAddress(log.topics[3]),
+    amount:words[0]!.toString(), expiration:words[1]!.toString()};
+}
 
 export const createUniswapV4EventDecoder = (codec: EvmAbiCodec) => Object.freeze({
   swap(log: UniswapV4EventLog, poolManager = uniswapV4ContractAddresses.poolManager) {

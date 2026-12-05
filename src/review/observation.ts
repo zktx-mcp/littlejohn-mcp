@@ -73,7 +73,7 @@ export const exchangeQuoteSatisfiesConditions = (intent: QuoteConditions, quote:
   return equal ? amount === bound : intent.basis === "sent" ? amount >= bound : amount <= bound;
 };
 export const requiredExchangeTransactionKind = (
-  intent: ObservationFields["intent"], state: ObservationFields["state"],
+  intent: Pick<ObservationFields["intent"], "input" | "deadline">, state: Pick<ObservationFields["state"], "erc20Allowance" | "permit2">,
 ): ExchangeTransactionKind => {
   const required = BigInt(intent.input.raw);
   if (BigInt(state.erc20Allowance) < required) return "erc20_approval";

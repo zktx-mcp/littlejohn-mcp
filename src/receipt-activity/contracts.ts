@@ -12,10 +12,13 @@ import { nativeAssetUnitFor } from "../registry/native-asset.js";
 import { receiptActivityFailureCodes, ReceiptActivityError } from "./errors.js";
 import type { ReceivedWalletTransaction } from "./admission.js";
 import {
-  receiptInspectionDataSchema, receiptInspectionInputSchema, receiptExecutionFacts, receiptLogFacts, receiptQuantityClaim, receiptUnitClaim, receiptFinalityClaimSchema, receiptFinalityClaim,
-  type ReceiptInspectionData, type ReceiptInspectionInput,
+  receiptInspectionDataSchema, receiptInspectionInputSchema, receiptExecutionFacts, receiptIdentityFacts, receiptLogFacts, receiptQuantityClaim, receiptUnitClaim, receiptFinalityClaimSchema, receiptFinalityClaim,
+  receiptPostStateClaim, receiptPostStateObservationId, compareReceiptRequest, receiptRequestComparisonSchema,
+  type IncludedReceiptData, type ReceiptInspectionData, type ReceiptInspectionInput,
 } from "./data.js";
 import { receiptActivityLimits } from "./limits.js";
+import {usesQualifiedEthereumReceipt} from "./verification.js";
+import {isAdmittedReceiptUnit, qualifiedReceiptLogFacts} from "./qualified-observations.js";
 
 const conclusion = createExactConclusionIdentityDeclaration("transaction_lookup_observed");
 const definition = createEvmEvidenceReplayDefinition({ capabilityId: "transaction.receipt", conclusions: [conclusion], warningCodes: [] });
@@ -29,7 +32,9 @@ const units = target("receipt_token_units", "chain_rpc");
 const native = target("receipt_native_units", "official_document");
 const transfers = target("receipt_native_transfers", "chain_rpc");
 const finalityTarget = target("receipt_finality", "chain_rpc");
-const observationTargets = () => [quantity, units, native, transfers, finalityTarget].map(entry => entry.declaration);
+const postState = target("receipt_post_state", "chain_rpc");
+// Keep the existing observation ordinals for already admitted rows.
+const observationTargets = () => [quantity, units, native, transfers, finalityTarget, postState].map(entry => entry.declaration);
 const layout = createEvidenceReplayLayout(definition, observationTargets());
 const finalitySlot = createEvidenceReplayBinder(definition, layout).bind(finalityTarget.declaration);
 
@@ -51,6 +56,10 @@ const declaration = (_input: ReceiptInspectionInput, data: ReceiptInspectionData
       ...(data.unitsObservationId === null ? [] : [{ target: units, value: receiptUnitClaim(data), block: data.block, id: data.unitsObservationId }]),
       ...(data.nativeSwap?.transfers ? [{target: transfers, value: captureCanonicalJson(data.nativeSwap.transfers),
         block: data.block, id: data.nativeTransferObservationId}] : []),
+      ...(data.metadataComplete && usesQualifiedEthereumReceipt(data) ? [{
+        target: postState, value: captureCanonicalJson(receiptPostStateClaim(data)), block: data.block,
+        id: receiptPostStateObservationId(data),
+      }] : []),
       { target: native, value: captureCanonicalJson(nativeAssetUnitFor(data.block.chainId)), block: undefined, id: data.nativeUnitsObservationId },
     ]),
   ];
@@ -67,24 +76,28 @@ const declaration = (_input: ReceiptInspectionInput, data: ReceiptInspectionData
       freshnessRuleId: data.status === "included" ? "chain_anchor_exact" as const : "pending_transaction_observed" as const }], warningRequirements: [] };
 };
 export const receiptInspectionEvidence = Object.freeze({
-  definition, quantity, units, native, transfers, finalityTarget,
+  definition, quantity, units, native, transfers, finalityTarget, postState,
   observationTargets, declaration, staticScopeExclusions: exclusions,
 });
-export const receiptInspectionCapability = defineEvmReadCapability<ReceiptInspectionInput, ReceiptInspectionData>({
-  capabilityId: "transaction.receipt", contractVersion: "2", inputSchema: receiptInspectionInputSchema,
-  dataSchema: receiptInspectionDataSchema, failureCodes: receiptActivityFailureCodes, evidence: receiptInspectionEvidence,
-  validateIntrinsicData(data, context) {
-    receiptInspectionDataSchema.parse(data);
-    for (const exclusion of exclusions) context.assertDeclaredScopeExclusion(exclusion);
-  },
-  validateRequest(input, data) {
+const validateReceiptRequest = (input: ReceiptInspectionInput, data: ReceiptInspectionData) => {
     if (input.transactionHash !== data.transactionHash || canonicalJsonStringify(captureCanonicalJson(input.account)) !==
       canonicalJsonStringify(captureCanonicalJson(data.account))) throw new TypeError("Receipt lookup attribution changed.");
     if (data.status === "included" || data.status === "pending") {
-      const expected = input.reference === null ? "unavailable" : data.actualRequestCommitment === input.reference.walletRequestCommitment ? "matched" : "mismatched";
+      const expected = compareReceiptRequest(input.reference, data.actualRequestCommitment);
       if (data.requestComparison !== expected) throw new TypeError("Receipt comparison has no matching independent reference.");
     }
+};
+const ordinaryReceiptData = receiptInspectionDataSchema.refine(data => data.status !== "included" || !usesQualifiedEthereumReceipt(data));
+const qualifiedReceiptData = receiptInspectionDataSchema.refine(data => data.status === "included" && usesQualifiedEthereumReceipt(data));
+export const receiptInspectionCapability = defineEvmReadCapability<ReceiptInspectionInput, ReceiptInspectionData>({
+  capabilityId: "transaction.receipt", contractVersion: "2",
+  inputSchema: receiptInspectionInputSchema, dataSchema: ordinaryReceiptData,
+  failureCodes: receiptActivityFailureCodes, evidence: receiptInspectionEvidence,
+  validateIntrinsicData(data, context) {
+    ordinaryReceiptData.parse(data);
+    for (const exclusion of exclusions) context.assertDeclaredScopeExclusion(exclusion);
   },
+  validateRequest: validateReceiptRequest,
   validateDataContext(data, context) {
     if (data.status === "included" && data.block.blockTimestamp > context.evaluatedAt) throw new TypeError("Receipt block is in the future.");
   },
@@ -92,11 +105,42 @@ export const receiptInspectionCapability = defineEvmReadCapability<ReceiptInspec
     if (data.account.chainId !== context.chainId) throw new TypeError("Receipt belongs to another chain.");
   },
 });
+export const qualifiedReceiptInspectionCapability = defineEvmReadCapability<ReceiptInspectionInput, ReceiptInspectionData>({
+  capabilityId: "transaction.receipt", contractVersion: "3",
+  inputSchema: receiptInspectionInputSchema, dataSchema: qualifiedReceiptData,
+  failureCodes: receiptActivityFailureCodes, evidence: receiptInspectionEvidence,
+  validateIntrinsicData(data, context) {
+    qualifiedReceiptData.parse(data);
+    for (const exclusion of exclusions) context.assertDeclaredScopeExclusion(exclusion);
+  },
+  validateRequest: validateReceiptRequest,
+  validateDataContext(data, context) {
+    if (data.status !== "included" || data.block.blockTimestamp > context.evaluatedAt) throw new TypeError("Receipt block is invalid.");
+  },
+  validateSuccess(data, context) {
+    if (data.account.chainId !== context.chainId) throw new TypeError("Receipt belongs to another chain.");
+  },
+});
 
-export const receiptInspectionSuccessSchema = createEvmCapabilitySuccessSchema(getCapabilityDefinitionSnapshot(receiptInspectionCapability).capabilityId, "2", receiptInspectionDataSchema);
+const receiptCapabilityId = getCapabilityDefinitionSnapshot(receiptInspectionCapability).capabilityId;
+export const receiptInspectionSuccessSchema = z.union([
+  createEvmCapabilitySuccessSchema(receiptCapabilityId, "2", ordinaryReceiptData),
+  createEvmCapabilitySuccessSchema(receiptCapabilityId, "3", qualifiedReceiptData),
+]);
 export type ReceiptInspectionSuccess = CapabilitySuccess<ReceiptInspectionData>;
-export const admitReceiptInspection = (input: ReceiptInspectionInput, value: unknown): ReceiptInspectionSuccess =>
-  parseCapabilitySuccess(receiptInspectionCapability, input, value);
+export function admitReceiptInspection(input: ReceiptInspectionInput, value: unknown): ReceiptInspectionSuccess {
+  const snapshot = receiptInspectionSuccessSchema.parse(value);
+  if (snapshot.meta.contractVersion === "2") return parseCapabilitySuccess(receiptInspectionCapability, input, snapshot);
+  const result = parseCapabilitySuccess(qualifiedReceiptInspectionCapability, input, snapshot);
+  const data = result.data;
+  if (data.status !== "included") throw new TypeError("Qualified receipt inclusion is required.");
+  const sources = result.evidence.sources;
+  const raw = sources.find(source => source.observationId === data.quantityObservationId);
+  const unitsSource = sources.find(source => source.observationId === data.unitsObservationId);
+  if (!raw || data.tokenUnitReads?.some(read => !unitsSource || read.observedAt < raw.observedAt ||
+      read.observedAt > unitsSource.observedAt)) throw new TypeError("Token-unit timing differs from its receipt observations.");
+  return result;
+}
 
 const sameRecordValue = (a: unknown, b: unknown): boolean => canonicalJsonStringify(captureCanonicalJson(a)) === canonicalJsonStringify(captureCanonicalJson(b));
 
@@ -113,7 +157,7 @@ const finalityUpdateSchema = jsonObject({claim:receiptFinalityClaimSchema, sourc
   });
 export type ReceiptFinalityUpdate = z.infer<typeof finalityUpdateSchema>;
 
-export const transactionLedgerRecordSchema = jsonObject({
+const transactionLedgerRecord = jsonObject({
   account: evmAccountIdentitySchema, transactionHash: hash32Schema,
   origin: z.discriminatedUnion("kind", [
     jsonObject({ kind: z.literal("wallet"), reference: reviewedRequestReferenceSchema, walletHashReceivedAt:utcTimestampSchema }).strict(),
@@ -124,7 +168,9 @@ export const transactionLedgerRecordSchema = jsonObject({
   observedTransaction: jsonObject({ sender: evmAddressSchema, nonce: uint256DecimalSchema }).strict().nullable(),
   inspection: receiptInspectionSuccessSchema.nullable(),
   finalityUpdate: finalityUpdateSchema.nullable(),
-}).strict().superRefine((value, context) => {
+}).strict();
+
+const validateLedgerRecord = (value: z.infer<typeof transactionLedgerRecord>, context: z.RefinementCtx): void => {
   const reference = value.origin.kind === "wallet" ? value.origin.reference : null;
   if (reference !== null && canonicalJsonStringify(captureCanonicalJson(reference.account)) !== canonicalJsonStringify(captureCanonicalJson(value.account))) {
     context.addIssue({ code: "custom", message: "Stored transaction has another request account." });
@@ -161,8 +207,31 @@ export const transactionLedgerRecordSchema = jsonObject({
   if (utf8ByteLength(canonicalJsonStringify(captureCanonicalJson(value))) > receiptActivityLimits.recordUtf8Bytes) {
     context.addIssue({ code: "custom", message: "Transaction ledger record exceeds its byte boundary." });
   }
-});
+};
+
+export const transactionLedgerRecordSchema = transactionLedgerRecord.superRefine(validateLedgerRecord);
 export type TransactionLedgerRecord = Omit<z.infer<typeof transactionLedgerRecordSchema>, "inspection"> & { readonly inspection: ReceiptInspectionSuccess | null };
+
+function recordedRequestComparison(record: TransactionLedgerRecord): z.infer<typeof receiptRequestComparisonSchema> {
+  const data = record.inspection?.data;
+  if (record.origin.kind !== "wallet" || (data?.status !== "included" && data?.status !== "pending")) return "unavailable";
+  // A previously admitted unsupported-envelope comparison remains valid. A
+  // late reference alone cannot establish a mismatch with an unreadable digest.
+  return data.actualRequestCommitment === null ? data.requestComparison
+    : compareReceiptRequest(record.origin.reference, data.actualRequestCommitment);
+}
+
+export const activityTransactionRecordSchema = transactionLedgerRecord.extend({requestComparison: receiptRequestComparisonSchema})
+  .superRefine(({requestComparison, ...record}, context) => {
+    validateLedgerRecord(record, context);
+    if (context.issues.length === 0 && requestComparison !== recordedRequestComparison(record)) {
+      context.addIssue({code:"custom", path:["requestComparison"], message:"Activity request comparison differs from its stored evidence."});
+    }
+  });
+export type ActivityTransactionRecord = TransactionLedgerRecord & Pick<z.infer<typeof activityTransactionRecordSchema>, "requestComparison">;
+
+export const toActivityTransactionRecord = (record: TransactionLedgerRecord): ActivityTransactionRecord =>
+  ({...record, requestComparison: recordedRequestComparison(record)});
 
 
 export const assertLedgerTransition = (previous: TransactionLedgerRecord | null, next: TransactionLedgerRecord): void => {
@@ -256,6 +325,61 @@ function inclusionIdentity(record: TransactionLedgerRecord | null) {
   if (data?.status === "reorged") return {reorged:data.canonicalBlock};
   return null;
 }
+function canReplaceQualifiedReceipt(previous: IncludedReceiptData, next: IncludedReceiptData): boolean {
+  const priorLogs = qualifiedReceiptLogFacts(previous.positionedLogs ?? [], previous.actualSender);
+  const currentLogs = qualifiedReceiptLogFacts(next.positionedLogs ?? [], next.actualSender);
+  const priorPositions = new Map(priorLogs.relevantLogs.map(log => [log.logIndex, log]));
+  const currentPositions = new Map(currentLogs.relevantLogs.map(log => [log.logIndex, log]));
+  let preservesLogs = true;
+  for (const log of priorLogs.confirmedLogs) {
+    const current = currentPositions.get(log.logIndex);
+    if (current ? !sameRecordValue(log, current) : next.eventCoverage === "complete") {
+      throw new ReceiptActivityError("source_inconsistent");
+    }
+    if (!current) preservesLogs = false;
+  }
+  if (previous.eventCoverage === "complete" && currentLogs.confirmedLogs.some(log =>
+    !sameRecordValue(log, priorPositions.get(log.logIndex) ?? null))) throw new ReceiptActivityError("source_inconsistent");
+
+  // Per-event coverage determines whether the new receipt is weaker. Only a
+  // complete receipt can contradict another lookup by omitting a known position.
+  const preservesCoverage = (previous.eventCoverage !== "complete" || next.eventCoverage === "complete") &&
+    (!priorLogs.swapCoverage || currentLogs.swapCoverage) &&
+    (!priorLogs.erc20ApprovalCoverage || currentLogs.erc20ApprovalCoverage) &&
+    (!priorLogs.permit2ApprovalCoverage || currentLogs.permit2ApprovalCoverage) &&
+    [...currentLogs.incompleteTransferAssets].every(asset =>
+      !priorLogs.transferAssets.has(asset) || priorLogs.incompleteTransferAssets.has(asset));
+
+  const currentUnits = new Map(next.tokenUnitReads?.map(read => [read.asset.address, read]));
+  let preservesUnits = true;
+  for (const read of previous.tokenUnitReads ?? []) {
+    if (read.status !== "observed" || !isAdmittedReceiptUnit(read)) continue;
+    const current = currentUnits.get(read.asset.address);
+    if (current?.status === "observed" && isAdmittedReceiptUnit(current) && current.value !== read.value) {
+      throw new ReceiptActivityError("source_inconsistent");
+    }
+    if (!isAdmittedReceiptUnit(current)) preservesUnits = false;
+  }
+
+  const currentPostState = new Map(receiptPostStateClaim(next).postState.map(entry => [entry.token, entry]));
+  let preservesPostState = true;
+  for (const entry of receiptPostStateClaim(previous).postState) {
+    if (entry.status !== "observed") continue;
+    const current = currentPostState.get(entry.token);
+    if (current?.status !== "observed") preservesPostState = false;
+    else if (!sameRecordValue(entry, current)) throw new ReceiptActivityError("source_inconsistent");
+  }
+
+  const preservesNativeTransfers = !previous.nativeSwap?.transfers || !!next.nativeSwap?.transfers;
+  if (!preservesLogs || !preservesCoverage || !preservesNativeTransfers) return false;
+  if (preservesUnits && preservesPostState) return true;
+
+  // A late original reference can establish a mismatch from this lookup's own
+  // evidence even when the lookup could not repeat ancillary observations.
+  return previous.requestComparison === "unavailable" && previous.effectComparison === "unavailable" &&
+    next.requestComparison === "matched" && next.effectComparison === "mismatched";
+}
+
 export const recordReceiptInspection = (stored: TransactionLedgerRecord | null, input: LedgerInspectionInput,
   matchedHold: LedgerInspectionInput["recovery"], clock: {now(): OriginRecovery["recoveredAt"]}): Pick<LedgerInspectionCommit, "record" | "foreignSender"> => {
   const next = input.inspection, data = next.data;
@@ -282,17 +406,20 @@ export const recordReceiptInspection = (stored: TransactionLedgerRecord | null, 
     body = previous.inspection;
     finalityUpdate = previous.finalityUpdate;
   } else if (previous?.inspection && old?.status === "included" && data.status === "included" && old.block.blockHash === data.block.blockHash) {
-    if (!sameRecordValue(receiptExecutionFacts(old),receiptExecutionFacts(data)) ||
-        (old.eventCoverage === "complete" && data.eventCoverage === "complete" && !sameRecordValue(receiptLogFacts(old),receiptLogFacts(data))) ||
+    const qualified = old.positionedLogs !== undefined && data.positionedLogs !== undefined;
+    const receiptFacts = qualified ? receiptIdentityFacts : receiptExecutionFacts;
+    if (!sameRecordValue(receiptFacts(old),receiptFacts(data)) ||
+        (!qualified && old.eventCoverage === "complete" && data.eventCoverage === "complete" && !sameRecordValue(receiptLogFacts(old),receiptLogFacts(data))) ||
         (old.nativeSwap?.transfers && data.nativeSwap?.transfers && !sameRecordValue(old.nativeSwap.transfers,data.nativeSwap.transfers))) {
       throw new ReceiptActivityError("source_inconsistent");
     }
+    const preservesObservations = !qualified || canReplaceQualifiedReceipt(old, data);
     const requiredHeads = finalityHeadsToConfirm(previous, next);
     if (requiredHeads.some(head => !input.confirmedHeads.some(confirmed => sameRecordValue(confirmed, head)))) throw new ReceiptActivityError("state_conflict");
-    const oldMismatch = old.nativeSwap?.transfers && old.effectComparison === "mismatched";
-    if ((oldMismatch && data.effectComparison !== "mismatched") ||
+    const oldMismatch = (qualified || old.nativeSwap?.transfers) && old.effectComparison === "mismatched";
+    if (!preservesObservations || (oldMismatch && data.effectComparison !== "mismatched") ||
         (old.effectComparison !== "unavailable" && data.effectComparison === "unavailable") ||
-        (old.metadataComplete && !data.metadataComplete && data.effectComparison !== "mismatched") ||
+        (!qualified && old.metadataComplete && !data.metadataComplete && data.effectComparison !== "mismatched") ||
         (old.requestComparison !== "unavailable" && data.requestComparison === "unavailable")) body = previous.inspection;
     const own = inspectionFinality(body);
     const best = strongerFinality(own, strongerFinality(ledgerFinality(previous),inspectionFinality(next)));

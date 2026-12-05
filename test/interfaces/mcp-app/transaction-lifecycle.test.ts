@@ -15,6 +15,7 @@ import { createInterfaceFailure } from "../../../src/interfaces/http-client.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import {createOwnerInstanceId} from "../../../src/runtime/runtime-identity.js";
 import { createReceiptFixture } from "../../receipt-activity/fixture.js";
+import { toActivityTransactionRecord } from "../../../src/receipt-activity/contracts.js";
 import { createSigningCodec } from "../../../src/chain/evm-standard.js";
 import { exchangeReviewSchema } from "../../../src/review/contracts.js";
 import { captureCanonicalJson } from "../../../src/core/index.js";
@@ -221,6 +222,25 @@ describe("transaction card View", () => {
     expect(test.calls.mock.calls.filter(([call]) => call.name === "activity_get_transaction")).toHaveLength(1);
   });
 
+  it("keeps the initial receipt lookup failure visible after reading the stored receipt", async () => {
+    const test = await fixture();
+    test.accept();
+    await test.sentRequest;
+    vi.spyOn(test.base.deps.reads, "readTokenDecimals").mockRejectedValueOnce(new Error("Token metadata unavailable."));
+    test.reply({status: "hash_returned", transactionHash: test.base.hash});
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Effect check: Unavailable."));
+    const actionIndex = test.calls.mock.calls.findIndex(([call]) => call.name === "exchange_request_transaction");
+    const action = await test.calls.mock.results[actionIndex]!.value;
+    expect(action.structuredContent).toMatchObject({
+      kind: "wallet_result", outcome: {status: "hash_returned", transactionHash: test.base.hash, recording: "recorded", lookup: "failed"},
+    });
+    expect(document.body.textContent).toContain("Chain lookup did not complete.");
+    expect(document.body.textContent).toContain(test.base.hash);
+    expect(test.calls.mock.calls.filter(([call]) => call.name === "activity_get_transaction")).toHaveLength(1);
+    expect(test.calls.mock.calls.filter(([call]) => call.name === "activity_inspect_transaction")).toHaveLength(0);
+    expect(test.send).toHaveBeenCalledOnce();
+  });
+
   it("shows the original recorded result after one decision using only the local activity read", async () => {
     const test = await fixture();
     expect(test.send).not.toHaveBeenCalled(); test.accept(); await vi.waitFor(() => expect(test.send).toHaveBeenCalledOnce());
@@ -312,8 +332,10 @@ describe("stored results and user next actions", () => {
       const record = fixture.activity.get(subject.account, subject.transactionHash);
       if (!record) throw new Error("The pending transaction must have been recorded.");
       const before = captureCanonicalJson(record);
+      const activityRecord = toActivityTransactionRecord(record);
       const entry = presentationContracts.activityTransaction;
-      const admitted = entry.parseResult(entry.parseInput(subject), record);
+      const admitted = entry.parseResult(entry.parseInput(subject), activityRecord);
+      expect(admitted).toMatchObject({requestComparison:"matched",inspection:{data:{status:"pending"}}});
       const readCount = reads;
       for (let view = 0; view < 2; view++) {
         const rendered = renderPresentation(entry, admitted);
@@ -325,9 +347,11 @@ describe("stored results and user next actions", () => {
       }
       expect(reads).toBe(readCount);
       expect(captureCanonicalJson(fixture.activity.get(subject.account, subject.transactionHash))).toEqual(before);
-      expect(transactionSectionsText(transactionRecordSections(record))).not.toContain("Ask in chat");
+      expect(transactionSectionsText(transactionRecordSections(activityRecord))).not.toContain("Ask in chat");
       const page = fixture.activity.list(subject.account);
-      const listed = renderPresentation(presentationContracts.activityTransactions, captureCanonicalJson(page));
+      const listed = renderPresentation(presentationContracts.activityTransactions, captureCanonicalJson({
+        ...page,records:page.records.map(toActivityTransactionRecord),
+      }));
       expect(listed.node.textContent).not.toContain("Ask in chat");
       expect(listed.node.textContent).toContain("Pending");
     } finally { await fixture.close(); }

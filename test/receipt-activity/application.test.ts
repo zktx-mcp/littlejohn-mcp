@@ -316,11 +316,12 @@ describe("transaction ledger and receipt process", () => {
       const other = {...account, address: parseEvmAddress("0x" + "ab".repeat(20))};
       const record = {...original, account, origin: {kind: "user_lookup" as const}};
       database.transactionLedgerStore().write(record);
-      expect(app.activity.get({account, transactionHash: test.hash})).toEqual(record);
-      expect(app.activity.list({account, cursor: null}).records).toEqual([record]);
+      const activityRecord = {...record,requestComparison:"unavailable"};
+      expect(app.activity.get({account, transactionHash: test.hash})).toEqual(activityRecord);
+      expect(app.activity.list({account, cursor: null}).records).toEqual([activityRecord]);
       expect(app.activity.get({account: other, transactionHash: test.hash})).toBeNull();
       expect(() => database.transactionLedgerStore().write({...record, account: other})).toThrow();
-      expect(app.activity.get({account, transactionHash: test.hash})).toEqual(record);
+      expect(app.activity.get({account, transactionHash: test.hash})).toEqual(activityRecord);
       await expect(app.activity.inspect({account, transactionHash: test.hash}, new AbortController().signal)).rejects.toThrow();
     } finally { await app.close(); await test.close(); }
   });

@@ -12,9 +12,10 @@ function fixedFacts(data: TransactionObservation) {
     kind: data.kind,
     connection: data.connection,
     nonce: data.state.confirmedNonce,
-    erc20Allowance: data.state.erc20Allowance,
-    permit2: data.state.permit2,
-    contracts: data.contracts.map(({role, facts}) => {
+    erc20Allowance: data.state.erc20Allowance ?? null,
+    permit2: data.state.permit2 ?? null,
+    ...("deployment" in data ? {deployment:data.deployment,nativeValue:data.nativeValue} : {}),
+    contracts: ("contracts" in data ? data.contracts : []).map(({role, facts}) => {
       const {block, sourceAnalysisDigest, ...identityAndControls} = facts;
       return {role, facts: identityAndControls};
     }),
@@ -24,7 +25,7 @@ function fixedFacts(data: TransactionObservation) {
       conditions: data.conditions,
       tokenUnits: data.tokenUnits.map(({asset, decimals}) => ({asset, decimals})),
     } : {
-      officialMember: data.official.member,
+      officialMember: data.official?.member ?? null,
       predecessor: data.predecessor ?? null,
     }),
   };

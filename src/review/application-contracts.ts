@@ -2,13 +2,13 @@ import type { ApplicationContract, CapabilityId } from "../core/client.js";
 import { z, type ZodType } from "zod";
 import {
   capabilityIdSchema, defineApplicationContract, captureCanonicalJson, canonicalJsonStringify,
-  jsonObject, operationIdSchema, parseCapabilitySuccess,
+  jsonObject, operationIdSchema,
 } from "../core/client.js";
 import { exchangeCommandSchema } from "./exchange.js";
 import { exchangeDirectDecisionSchema, exchangeReviewSchema, readyExchangeReviewSchema } from "./contracts.js";
 import { exchangeWalletOutcomeSchema } from "./response-contract.js";
 import { exchangeErrorRegistry, exchangeFailureCodes } from "./errors.js";
-import { exchangeObservationCapability } from "./observation-contract.js";
+import { validateExchangeObservation } from "./observation-contract.js";
 
 type ContractDefinition<Input, Output> = ApplicationContract<Input, Record<string, never>, Output> & Readonly<{
   capabilityId: CapabilityId;
@@ -41,7 +41,7 @@ export const exchangeApplicationContracts = Object.freeze({
   start: define("exchange.start_review", exchangeCommandSchema, exchangeReviewSchema, (input, value) => {
     if (value.state === "ready_for_wallet_review") {
       const data = value.observation.data;
-      parseCapabilitySuccess(exchangeObservationCapability, { request: input, operationId: data.operationId,
+      validateExchangeObservation({ request: input, operationId: data.operationId,
         createdAt: data.createdAt, actionExpiresAt: data.actionExpiresAt }, value.observation);
     } else if (value.state !== "blocked" || canonicalJsonStringify(captureCanonicalJson(input)) !== canonicalJsonStringify(captureCanonicalJson(value.request))) {
       throw new TypeError("The Review does not belong to its original command.");

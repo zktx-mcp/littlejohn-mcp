@@ -2,10 +2,6 @@ import { uniswapV4RouterVersion } from "./deployment.js";
 import { deepFreezeValue } from "../../core/client.js";
 import { exchangeActionContracts } from "../../review/action-contracts.js";
 
-export const uniswapV4SwapFields = deepFreezeValue({
-  sent: { amount: "amountIn", limit: "amountOutMinimum" },
-  received: { amount: "amountOut", limit: "amountInMaximum" },
-});
 const sharedParameters = [
   ["chainId", "chainId", "CAIP-2 / EIP-155", "product chain", "Required exact productChainId; encoded as a JSON-RPC quantity."],
   ["account", "from / payerIsUser", "canonical EVM address", "selected account plus current session", "Required exact admitted account; no conversion."],

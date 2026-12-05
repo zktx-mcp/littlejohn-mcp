@@ -13,14 +13,14 @@ import {
 import { createEvidenceSchemaSet } from "./evidence.js";
 import { deepFreezeValue } from "./immutability.js";
 import { guardJsonSchema, jsonObject } from "./json-object.js";
-import { compareCodePointSequences, createPrimitiveSchemaSet } from "./primitives.js";
+import { compareCodePointSequences, contractVersionSchema, createPrimitiveSchemaSet } from "./primitives.js";
 
 const createCapabilityProjectionSchemaSet = () => {
   const primitive = createPrimitiveSchemaSet();
   const evidence = createEvidenceSchemaSet();
   const schemaDigest = createSha256HexSchema();
   const schemaId = z.string().regex(new RegExp(
-    "^urn:littlejohn:capability:" + capabilityIdPatternSource + ":(?:input|data|success):v[12]$",
+    "^urn:littlejohn:capability:" + capabilityIdPatternSource + ":(?:input|data|success):v[" + contractVersionSchema.options.join("") + "]$",
   ));
   const projectedSchema = jsonObject({
       schemaId,
@@ -30,7 +30,7 @@ const createCapabilityProjectionSchemaSet = () => {
     .strict();
   const capabilitySchemaProjection = jsonObject({
       capabilityId: createCapabilityIdSchema(),
-      contractVersion: z.enum(["1", "2"]),
+      contractVersion: contractVersionSchema,
       maximumSuccessUtf8Bytes: z.number().int().positive().safe().max(maximumSuccessUtf8Bytes),
       input: projectedSchema,
       data: projectedSchema,
