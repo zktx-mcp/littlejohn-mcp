@@ -13,7 +13,7 @@ import type { ApplicationAdmission } from "../runtime/application-lifecycle.js";
 import type { StockTokenTradeHistorySourcePort } from "./source-contract.js";
 import type { stockTokenTradeHistoryCapability } from "./contracts.js";
 
-/** A reader is registered for one exact market. No Ethereum transport is installed by default. */
+/** A reader is registered for one exact market. */
 export interface MarketHistoryArchive {
   readonly market: typeof ethereumHistoryMarket;
   readonly observationAuthority: ObservationAuthority;

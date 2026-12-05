@@ -88,7 +88,7 @@ describe("official asset source", () => {
   it("treats invalid optional labels as unavailable without weakening identity", async () => {
     const snapshot = await readSnapshot(bytes({ assets: [asset(1, {
       tokenName: "",
-      tokenSymbol: "🪙".repeat(129),
+      tokenSymbol: "\u{1fa99}".repeat(129),
     })] }));
     expect(snapshot.members[0]).toEqual({ status: "active", assetUid: uid(1), contractAddress: address(1) });
   });

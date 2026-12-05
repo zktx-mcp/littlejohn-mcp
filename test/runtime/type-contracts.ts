@@ -131,6 +131,7 @@ type _ChainPortConfiguration = Assert<Equal<
 type _RuntimeConfigurationKeys = Assert<Equal<keyof RuntimeConfiguration, "chain" | "rpc" | "ethereumRpc" | "wallet">>;
 type _RuntimeChainConfigurationKeys = Assert<Equal<keyof RuntimeChainConfiguration, "chainId">>;
 type _RuntimeRpcConfigurationKeys = Assert<Equal<keyof RuntimeRpcConfiguration, "chain" | "endpoint">>;
+type _EthereumSwapTrace = Assert<Equal<NonNullable<RuntimeConfiguration["ethereumRpc"]>["swapTrace"], "flatCallTracer" | undefined>>;
 type _OwnerOnlyStateFileLeaseSizeInput = Assert<Equal<
   NonNullable<Parameters<typeof acquireOwnerOnlyStateFileLease>[1]>,
   OwnerOnlyStateFileSize
@@ -241,6 +242,7 @@ export type RuntimePortTypeContracts =
   | _RuntimeConfigurationKeys
   | _RuntimeChainConfigurationKeys
   | _RuntimeRpcConfigurationKeys
+  | _EthereumSwapTrace
   | _OwnerOnlyStateFileLeaseSizeInput
   | _WalletConnectionReadKeys
   | _ActiveWalletReadKeys

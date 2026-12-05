@@ -6,6 +6,7 @@ import {createPresentationPublicationKeyOwner, type PresentationPublicationKeyOw
 import { createRegistryOwnerApplication, type RegistryOwnerApplication } from "../registry/application-factory.js";
 import { mergeRuntimeSupportManifests } from "./support-manifest.js";
 import { createReviewApplication, type ReviewApplication } from "../review/application.js";
+import { createGethNativeTransferSource } from "../receipt-activity/geth-transfer-source.js";
 import { createMarketPriceApplicationFactory, type MarketPriceOwnerApplication, type MarketPriceReadPort } from "../market-prices/index.js";
 import { marketPriceCapabilityIds, poolPricesCapability, marketAssetsCapability } from "../market-prices/contracts.js";
 import type { ActiveWalletReadPort } from "../wallet/coordinator.js";
@@ -938,14 +939,17 @@ export class LocalRuntime {
         ];
         const invocationAuthority = createCapabilityInvocationAuthority(clock, chainId);
         const chainPorts = Object.freeze({ observations: new ObservationAuthorityRegistry(clock, chainAuthorities) });
+        const createSessionPorts = (session: WalletSessionSource): InvocationBoundaryPorts => ({
+          observations: new ObservationAuthorityRegistry(clock, [...chainAuthorities, session.observationAuthority]),
+        });
         const bootstrap = Object.freeze({
           configuration: rpc, sourceAuthority, contractSourceVerification: contractSourceVerification.port,
           capabilityAuthority: Object.freeze({clock, invocationAuthority, invocationPorts: chainPorts}),
         });
-        return {bootstrap, chainAuthorities, nativeUnitAuthority, invocationAuthority, chainPorts};
+        return {bootstrap, chainAuthorities, nativeUnitAuthority, invocationAuthority, chainPorts, createSessionPorts};
       };
       const primary = createNetworkScope(configuration.rpc);
-      const { invocationAuthority, chainPorts, nativeUnitAuthority, chainAuthorities } = primary;
+      const { invocationAuthority, chainPorts, nativeUnitAuthority } = primary;
       const additional = configuration.ethereumRpc ? [createNetworkScope(configuration.ethereumRpc)] : [];
       const ethereumMarketScope = {
         invocationAuthority: additional[0]?.invocationAuthority ?? createCapabilityInvocationAuthority(clock, ethereumMainnetId),
@@ -1094,22 +1098,30 @@ export class LocalRuntime {
           }
           const codec = createEvmAbiCodec();
           const activeWallet = wallet.activeWallet as unknown as ActiveWalletReadPort;
-          const primary = {clock, invocationAuthority, reads: chain.protocolReads, transactions: chain.transactions, chainInvocations: chain.invocations};
+          const primaryChain = {clock, invocationAuthority, reads: chain.protocolReads, transactions: chain.transactions, chainInvocations: chain.invocations};
           const deployment = uniswapV4PackageRegistration.createExchangeDeployment({
-            ...primary, officialAssets: registry.officialAssets, officialAssetReads: chain.officialAssetReads,
+            ...primaryChain, officialAssets: registry.officialAssets, officialAssetReads: chain.officialAssetReads,
             officialAssetObservationAuthority: stockTokenTradeHistorySources.officialAsset,
             evm: uniswapV4PackageRegistration.createNativeOperations(codec),
           });
           const application = createReviewApplication({
             clock, activeWallet, signingCodec: createSigningCodec(), walletRequests, ledger: database.transactionLedgerStore(),
-            networks: [{codec, nativeUnitAuthority, chain: {...primary, invocationPorts: chainPorts},
-              execution: {deployment, createInvocationPorts: session => ({
-                observations: new ObservationAuthorityRegistry(clock, [...chainAuthorities, session.observationAuthority]),
-              })}}, ...additional.map(({bootstrap, nativeUnitAuthority}) => {
+            networks: [{codec, nativeUnitAuthority, chain: {...primaryChain, invocationPorts: chainPorts},
+              execution: {deployment, createInvocationPorts: primary.createSessionPorts}},
+            ...additional.map(({bootstrap, nativeUnitAuthority, createSessionPorts}) => {
               const network = chain.additionalNetworks?.get(bootstrap.configuration.chain.chainId);
               if (!network) throw new TypeError("Configured receipt network is unavailable.");
-              return {codec, nativeUnitAuthority, chain: {...bootstrap.capabilityAuthority,
+              const receiptNetwork = {codec, nativeUnitAuthority, chain: {...bootstrap.capabilityAuthority,
                 chainInvocations: chain.invocations, reads: network.protocolReads, transactions: network.transactions}};
+              if (bootstrap.configuration.chain.chainId !== ethereumMainnetId || configuration.ethereumRpc?.swapTrace !== "flatCallTracer") {
+                return receiptNetwork;
+              }
+              const transfers = createGethNativeTransferSource(bootstrap);
+              const ethereumDeployment = uniswapV4PackageRegistration.createEthereumExchangeDeployment({
+                clock, reads: network.protocolReads, transactions: network.transactions, nativeUnitAuthority, codec,
+              });
+              return {...receiptNetwork, nativeTransfers: transfers,
+                execution: {deployment: ethereumDeployment, createInvocationPorts: createSessionPorts}};
             })],
           });
           return Object.freeze({ ...application, routes });

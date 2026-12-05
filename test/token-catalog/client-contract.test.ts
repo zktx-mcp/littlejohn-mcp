@@ -52,7 +52,7 @@ describe("token catalog client contract", () => {
   it("preserves canonical SHA-256 bytes for ASCII, Unicode, and escaped NUL input", () => {
     const values = [
       captureCanonicalJson({ ascii: "token", count: 3 }),
-      captureCanonicalJson({ unicode: "토큰 🏹", nested: ["é", "e\u0301"] }),
+      captureCanonicalJson({ unicode: "토큰 \u{1f3f9}", nested: ["é", "e\u0301"] }),
       captureCanonicalJson({ nul: "before\u0000after", escaped: "\\u0000" }),
     ] as const;
     for (const value of values) {

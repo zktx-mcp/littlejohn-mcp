@@ -304,7 +304,7 @@ export const stockTokenTradeHistoryInterface = identity({
   http: { method: "POST", path: marketControlRoutes.tradeHistoryQueries },
   mcp: {
     name: "market_get_trade_history",
-    description: "Read finalized trades for one market and period on the selected network (default Robinhood Chain). Ethereum ETH/USDC requires a connected history source. A partial position with a candle retains the full stored natural interval and may include activity outside represented request bounds; only a complete position with no candle establishes no qualifying Swap.",
+    description: "Read finalized trades for one market and period on the selected network (default Robinhood Chain). Covered markets are Stock Token/USDG on Robinhood Chain and native ETH/USDC on Ethereum Mainnet with a configured Ethereum RPC. A partial position with a candle retains the full stored natural interval and may include activity outside represented request bounds; only a complete position with no candle establishes no qualifying Swap.",
     openWorldHint: true,
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   },

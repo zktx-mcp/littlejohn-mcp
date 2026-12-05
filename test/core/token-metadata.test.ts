@@ -13,9 +13,9 @@ describe("shared display text contract", () => {
 
   it("admits only bounded safe single-line display text", () => {
     expect(tokenDisplayTextSchema.parse("A".repeat(128))).toBe("A".repeat(128));
-    expect(tokenDisplayTextSchema.parse("😀".repeat(128))).toBe("😀".repeat(128));
+    expect(tokenDisplayTextSchema.parse("\u{1f600}".repeat(128))).toBe("\u{1f600}".repeat(128));
     expect(() => tokenDisplayTextSchema.parse("A".repeat(129))).toThrow();
-    expect(() => tokenDisplayTextSchema.parse("😀".repeat(129))).toThrow();
+    expect(() => tokenDisplayTextSchema.parse("\u{1f600}".repeat(129))).toThrow();
     expect(() => tokenDisplayTextSchema.parse("line one\nline two")).toThrow();
     expect(() => tokenDisplayTextSchema.parse("unsafe\u0000text")).toThrow();
   });

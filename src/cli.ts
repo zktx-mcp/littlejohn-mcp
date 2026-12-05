@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import {parseEvmChainId, type EvmChainId} from "./evm/identities.js";
+import {evmChainIdSchema, type EvmChainId} from "./evm/identities.js";
 import { presentationCopy as copy, statusCopy, connectionCopy, connectionStatusCopy, walletOperationCopy, networkText, requestedWalletNetworks, walletNamespaceAccountFields, permissionText, failureText, deliveryUnknownText } from "./interfaces/presentation-copy.js";
 import { runtimeCliCommandIdentities } from "./runtime/management-contract.js";
 import { RuntimeClient } from "./runtime/client.js";
@@ -199,7 +199,9 @@ const parseJsonFlag = (tokens: readonly string[]): boolean => {
 const walletChainOption = (tokens: readonly string[]) => {
   const index = tokens.indexOf("--chain");
   if (index < 0) return { chainId: {}, rest: tokens };
-  return { chainId: { chainId: parseEvmChainId(tokens[index + 1]) },
+  const parsed = evmChainIdSchema.safeParse(tokens[index + 1]);
+  if (!parsed.success) return invalidInput();
+  return { chainId: { chainId: parsed.data },
     rest: [...tokens.slice(0, index), ...tokens.slice(index + 2)] };
 };
 

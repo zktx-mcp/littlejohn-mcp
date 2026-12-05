@@ -123,7 +123,7 @@ const createSupportSchemaSet = () => {
     capabilities: z.array(capabilityManifestEntry).min(initialReadCapabilityIds.length),
     presentations: z.array(presentationManifestEntry).max(runtimePresentationSupportEntryLimit),
   }).strict().superRefine((value, context) => {
-    if (!isStrictlyOrderedUnique(value.transactionActions.map((entry) => `${entry.protocolId}\0${entry.actionId}`)) ||
+    if (!isStrictlyOrderedUnique(value.transactionActions.map((entry) => `${entry.protocolId}\0${entry.actionId}\0${entry.chainId}`)) ||
         value.transactionActions.some((entry) => !value.protocols.some((protocol) => protocol.protocolId === entry.protocolId && protocol.identityEvidence.some(record => record.chainId === entry.chainId)))) {
       context.addIssue({ code: "custom", message: "Transaction action support must have a unique registered protocol owner." });
     }

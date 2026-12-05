@@ -62,7 +62,22 @@ export const nativeTransferRole = (expected: Swap, terms: NativeSwapReceipt["ter
 };
 
 export const compareNativeSwap = (expected: Swap, facts: NativeSwapReceipt,
-  delta: z.infer<typeof poolSwapDeltaSchema> | undefined, tokenPaid: bigint | undefined, tokenReceived: bigint | undefined) => {
+  delta: z.infer<typeof poolSwapDeltaSchema> | undefined,
+  token: { readonly unitAvailable: boolean; readonly netAmount: bigint | undefined }) => {
+  const payout = facts.terms.kind === "payout";
+  const nativeAmountMatches = payout ? outputAmountMatches : inputAmountMatches;
+  const tokenAmountMatches = payout ? inputAmountMatches : outputAmountMatches;
+  const accountTokenAmount = token.unitAvailable ? token.netAmount : undefined;
+  if (accountTokenAmount !== undefined && !tokenAmountMatches(expected, accountTokenAmount)) return "mismatched";
+
+  const poolNative = delta && (payout ? BigInt(delta.amount0) : -BigInt(delta.amount0));
+  if (poolNative !== undefined && (poolNative <= 0n || !nativeAmountMatches(expected, poolNative))) return "mismatched";
+  if (delta) {
+    const poolToken = payout ? -BigInt(delta.amount1) : BigInt(delta.amount1);
+    if (poolToken < 0n || (token.unitAvailable && !tokenAmountMatches(expected, poolToken)) ||
+        (accountTokenAmount !== undefined && accountTokenAmount !== poolToken)) return "mismatched";
+  }
+  if (payout && facts.value !== "0") return "mismatched";
   if (!facts.transfers) return "unavailable";
   let settlement = 0n, refund = 0n, released = 0n, received = 0n;
   let deposit = 0n;
@@ -89,23 +104,16 @@ export const compareNativeSwap = (expected: Swap, facts: NativeSwapReceipt,
     }
   }
   if (facts.terms.kind === "pool_refund") {
-    if (deposit === 0n || BigInt(facts.value) !== deposit) return "mismatched";
-    if (!delta) return "unavailable";
-    const charged = -BigInt(delta.amount0);
-    if (charged <= 0n || deposit !== charged + refund || !inputAmountMatches(expected, charged)) return "mismatched";
+    if (deposit !== BigInt(facts.value) || refund >= deposit ||
+        (poolNative !== undefined && deposit !== poolNative + refund)) return "mismatched";
   }
   if (facts.terms.kind === "prepaid") {
     if (settlement === 0n || BigInt(facts.value) !== settlement + refund ||
-        !inputAmountMatches(expected, settlement) || (delta && settlement !== -BigInt(delta.amount0))) return "mismatched";
+        !inputAmountMatches(expected, settlement) || (poolNative !== undefined && settlement !== poolNative)) return "mismatched";
   }
-  if (facts.terms.kind === "payout") {
-    if (facts.value !== "0" || released === 0n || received !== released ||
-        !outputAmountMatches(expected, received) || (delta && released !== BigInt(delta.amount0))) return "mismatched";
-    if (!delta || tokenPaid === undefined) return "unavailable";
-    return tokenPaid === -BigInt(delta.amount1) && inputAmountMatches(expected, tokenPaid) ? "matched" : "mismatched";
-  }
-  if (!delta || tokenReceived === undefined) return "unavailable";
-  return tokenReceived === BigInt(delta.amount1) && outputAmountMatches(expected, tokenReceived) ? "matched" : "mismatched";
+  if (payout && (released === 0n || received !== released || !outputAmountMatches(expected, received) ||
+      (poolNative !== undefined && released !== poolNative))) return "mismatched";
+  return delta && accountTokenAmount !== undefined ? "matched" : "unavailable";
 };
 
 const inputAmountMatches = (swap: Swap, paid: bigint): boolean =>

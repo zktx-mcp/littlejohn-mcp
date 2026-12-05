@@ -1809,7 +1809,7 @@ describe("SQLite product state", () => {
     expect(await sqliteDurableArtifactSnapshot(path)).toEqual(firstDurableArtifacts);
   });
 
-  it("requires a complete reset for the previous operation-row capacities", async () => {
+  it("requires a complete reset for operation rows allowing oversized JSON", async () => {
     const directory = await temporaryDirectory();
     await ensureOwnerOnlyDirectory(directory);
     const path = runtimePaths(directory).database;
@@ -1837,7 +1837,7 @@ describe("SQLite product state", () => {
     preserved.close();
   });
 
-  it("requires a complete reset for the previous Token inspection cache schema", async () => {
+  it("requires a complete reset for text-based Token inspection rows without a selection digest", async () => {
     const directory = await temporaryDirectory();
     await ensureOwnerOnlyDirectory(directory);
     const path = runtimePaths(directory).database;

@@ -1,7 +1,7 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.zktx-mcp/littlejohn-mcp",
-  "description": "Inspect Robinhood Chain and Ethereum Mainnet. Review transactions on Robinhood Chain.",
+  "description": "Inspect Robinhood Chain and Ethereum Mainnet, chart covered markets, and review configured swaps.",
   "websiteUrl": "https://github.com/zktx-mcp/littlejohn-mcp#readme",
   "repository": {
     "url": "https://github.com/zktx-mcp/littlejohn-mcp",
@@ -29,6 +29,13 @@
           "description": "Optional Ethereum Mainnet HTTPS RPC URL. Set it to enable Ethereum reads alongside Robinhood Chain.",
           "isRequired": false,
           "isSecret": true,
+          "format": "string"
+        },
+        {
+          "name": "LITTLEJOHN_MCP_ETHEREUM_SWAP_TRACE",
+          "description": "Set to flatCallTracer to enable Ethereum ETH/USDC swap reviews with an Ethereum RPC supporting complete traces including precompiles.",
+          "isRequired": false,
+          "isSecret": false,
           "format": "string"
         }
       ]

@@ -90,9 +90,9 @@ describe("standard EVM boundary", () => {
       status: "decoded",
       value: "",
     });
-    expect(decodeErc20TextResult(encodedText("토큰 🪙"), "name", textByteLimit)).toEqual({
+    expect(decodeErc20TextResult(encodedText("토큰 \u{1fa99}"), "name", textByteLimit)).toEqual({
       status: "decoded",
-      value: "토큰 🪙",
+      value: "토큰 \u{1fa99}",
     });
     expect(decodeErc20TextResult(encodedText("x".repeat(33)), "name", textByteLimit)).toEqual({
       status: "decoded",
@@ -105,7 +105,7 @@ describe("standard EVM boundary", () => {
   });
 
   it("bounds ERC-20 text before full-value decoding without changing UTF-8 meaning", () => {
-    const exactLimit = "🪙".repeat(128);
+    const exactLimit = "\u{1fa99}".repeat(128);
     expect(Buffer.byteLength(exactLimit, "utf8")).toBe(textByteLimit);
     expect(decodeErc20TextResult(encodedText(exactLimit), "name", textByteLimit)).toEqual({
       status: "decoded",

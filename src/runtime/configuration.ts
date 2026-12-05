@@ -13,8 +13,8 @@ type RpcSetting = "LITTLEJOHN_MCP_RPC_URL" | "LITTLEJOHN_MCP_ETHEREUM_RPC_URL";
 const invalidRpcConfigurationErrors = new WeakSet<object>();
 
 class InvalidRpcConfigurationError extends Error {
-  constructor(setting: RpcSetting) {
-    super(`${setting} must be a valid absolute HTTPS URL without a fragment.`);
+  constructor(message: string) {
+    super(message);
     this.name = "InvalidRpcConfigurationError";
     invalidRpcConfigurationErrors.add(this);
     Object.freeze(this);
@@ -51,7 +51,7 @@ export interface RuntimeRpcConfiguration {
 export interface RuntimeConfiguration {
   readonly chain: RuntimeChainConfiguration;
   readonly rpc: RuntimeRpcConfiguration;
-  readonly ethereumRpc?: RuntimeRpcConfiguration;
+  readonly ethereumRpc?: RuntimeRpcConfiguration & { readonly swapTrace?: "flatCallTracer" };
   readonly wallet: WalletConnectConfiguration;
 }
 
@@ -79,7 +79,7 @@ const parseConfiguredRpc = (value: unknown, chainId: EvmChainId, setting: RpcSet
   try {
     target = admitRpcTransportTarget(value);
   } catch {
-    throw new InvalidRpcConfigurationError(setting);
+    throw new InvalidRpcConfigurationError(`${setting} must be a valid absolute HTTPS URL without a fragment.`);
   }
   const sourceOwner =
     chainId === productChainId && target.fetchUrl === officialRpcFetchUrl && target.authorization === undefined
@@ -114,9 +114,16 @@ export const readRuntimeConfiguration = (
   const endpoint = parseConfiguredRpc(configuredRpc === undefined ? defaultRpcUrl : configuredRpc, chain.chainId, "LITTLEJOHN_MCP_RPC_URL");
   const rpc = Object.freeze({ chain, endpoint });
   const ethereumUrl = environment["LITTLEJOHN_MCP_ETHEREUM_RPC_URL"];
+  const swapTrace = environment["LITTLEJOHN_MCP_ETHEREUM_SWAP_TRACE"];
+  if (swapTrace !== undefined && (swapTrace !== "flatCallTracer" || ethereumUrl === undefined)) {
+    throw new InvalidRpcConfigurationError(
+      "LITTLEJOHN_MCP_ETHEREUM_SWAP_TRACE requires flatCallTracer and a configured LITTLEJOHN_MCP_ETHEREUM_RPC_URL.",
+    );
+  }
   const ethereumRpc = ethereumUrl === undefined ? undefined : Object.freeze({
     chain: createRuntimeChainConfiguration(ethereumMainnetId),
     endpoint: parseConfiguredRpc(ethereumUrl, ethereumMainnetId, "LITTLEJOHN_MCP_ETHEREUM_RPC_URL"),
+    ...(swapTrace === undefined ? {} : {swapTrace}),
   });
   const wallet = createWalletConnectConfiguration(
     environment["LITTLEJOHN_MCP_WALLETCONNECT_PROJECT_ID"],

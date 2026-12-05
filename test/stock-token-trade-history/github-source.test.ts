@@ -37,9 +37,10 @@ describe("GitHub Stock Token trade-history transport", () => {
           overflow: false,
         },
       });
-    expect(urls).toHaveLength(2);
-    expect(urls[0]).toContain("/repos/zktx-mcp/robinhood-stock-token-index/");
-    expect(urls[1]).toContain("per_page=100&page=1");
+    expect(urls).toEqual([
+      "https://api.github.com/repos/zktx-mcp/robinhood-token-index/releases/tags/market-data-catalog",
+      "https://api.github.com/repos/zktx-mcp/robinhood-token-index/releases/41/assets?per_page=100&page=1",
+    ]);
   });
 
   it("counts non-uploaded assets when proving catalog overflow", async () => {
@@ -97,9 +98,11 @@ describe("GitHub Stock Token trade-history transport", () => {
   });
 
   it("reapplies the exact Range after redirects and returns normalized range facts", async () => {
+    const urls: string[] = [];
     const ranges: Array<string | null> = [];
     let invocation = 0;
-    const fetchImplementation: typeof fetch = async (_input, init) => {
+    const fetchImplementation: typeof fetch = async (input, init) => {
+      urls.push(String(input));
       ranges.push(new Headers(init?.headers).get("range"));
       invocation += 1;
       if (invocation === 1) {
@@ -134,6 +137,10 @@ describe("GitHub Stock Token trade-history transport", () => {
         range: { from: 4, until: 7, assetBytes: 10 },
       },
     });
+    expect(urls).toEqual([
+      `https://github.com/zktx-mcp/robinhood-token-index/releases/download/market-data-2026-08-s1/data-${"a".repeat(64)}.bin`,
+      "https://objects.example.test/member",
+    ]);
     expect(ranges).toEqual(["bytes=4-6", "bytes=4-6"]);
   });
 

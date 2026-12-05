@@ -5,15 +5,17 @@ import { z } from "zod";
 import { canonicalJsonStringify, captureCanonicalJson, createEvidenceFactIdentityDeclaration, createEvidenceObservationTargetDeclaration, createExactConclusionIdentityDeclaration, hash32Schema, jsonObject, parseCapabilitySuccess, staticScopeExclusionSchema, utcTimestampSchema, utf8ByteLength, getCapabilityDefinitionSnapshot, type CapabilitySuccess, type EvidenceReplayBinder, type ObservationExpectation, type ObservationReference } from "../core/client.js";
 import { createEvmEvidenceReplayDefinition } from "../evm/evidence-replay.js";
 import {defineEvmReadCapability} from "../evm/capability.js";
-import {evmAccountIdentitySchema, evmAddressSchema, sameEvmAccountIdentity} from "../evm/identities.js";
+import {evmAccountIdentitySchema, evmAddressSchema, sameEvmAccountIdentity, type EvmAddress} from "../evm/identities.js";
 import {uint256DecimalSchema} from "../evm/amounts.js";
 import { reviewedRequestReferenceSchema } from "../review/request-reference.js";
 import { nativeAssetUnitFor } from "../registry/native-asset.js";
+import { ethereumMainnetId, ethereumUsdc } from "../registry/client.js";
 import { receiptActivityFailureCodes, ReceiptActivityError } from "./errors.js";
 import type { ReceivedWalletTransaction } from "./admission.js";
 import {
-  receiptInspectionDataSchema, receiptInspectionInputSchema, receiptExecutionFacts, receiptIdentityFacts, receiptLogFacts, receiptQuantityClaim, receiptUnitClaim, receiptFinalityClaimSchema, receiptFinalityClaim,
-  receiptPostStateClaim, receiptPostStateObservationId, compareReceiptRequest, receiptRequestComparisonSchema,
+  unscopedReceiptInspectionDataSchema, qualifiedReceiptInspectionDataSchema, ethereumOrdinaryReceiptInspectionDataSchema,
+  receiptInspectionInputSchema, receiptExecutionFacts, receiptIdentityFacts, receiptLogFacts, receiptQuantityClaim, receiptUnitClaim, receiptFinalityClaimSchema, receiptFinalityClaim,
+  receiptAmountsWithUnits, receiptPostStateClaim, receiptPostStateObservationId, compareReceiptRequest, receiptRequestComparisonSchema,
   type IncludedReceiptData, type ReceiptInspectionData, type ReceiptInspectionInput,
 } from "./data.js";
 import { receiptActivityLimits } from "./limits.js";
@@ -87,8 +89,9 @@ const validateReceiptRequest = (input: ReceiptInspectionInput, data: ReceiptInsp
       if (data.requestComparison !== expected) throw new TypeError("Receipt comparison has no matching independent reference.");
     }
 };
-const ordinaryReceiptData = receiptInspectionDataSchema.refine(data => data.status !== "included" || !usesQualifiedEthereumReceipt(data));
-const qualifiedReceiptData = receiptInspectionDataSchema.refine(data => data.status === "included" && usesQualifiedEthereumReceipt(data));
+const ordinaryReceiptData = unscopedReceiptInspectionDataSchema.refine(data => data.status !== "included" || !usesQualifiedEthereumReceipt(data));
+const qualifiedReceiptData = qualifiedReceiptInspectionDataSchema.refine(usesQualifiedEthereumReceipt);
+const ethereumOrdinaryReceiptData = ethereumOrdinaryReceiptInspectionDataSchema.refine(data => data.block.chainId === ethereumMainnetId);
 export const receiptInspectionCapability = defineEvmReadCapability<ReceiptInspectionInput, ReceiptInspectionData>({
   capabilityId: "transaction.receipt", contractVersion: "2",
   inputSchema: receiptInspectionInputSchema, dataSchema: ordinaryReceiptData,
@@ -106,7 +109,7 @@ export const receiptInspectionCapability = defineEvmReadCapability<ReceiptInspec
   },
 });
 export const qualifiedReceiptInspectionCapability = defineEvmReadCapability<ReceiptInspectionInput, ReceiptInspectionData>({
-  capabilityId: "transaction.receipt", contractVersion: "3",
+  capabilityId: "transaction.receipt", contractVersion: "4",
   inputSchema: receiptInspectionInputSchema, dataSchema: qualifiedReceiptData,
   failureCodes: receiptActivityFailureCodes, evidence: receiptInspectionEvidence,
   validateIntrinsicData(data, context) {
@@ -121,16 +124,38 @@ export const qualifiedReceiptInspectionCapability = defineEvmReadCapability<Rece
     if (data.account.chainId !== context.chainId) throw new TypeError("Receipt belongs to another chain.");
   },
 });
+export const ethereumOrdinaryReceiptInspectionCapability = defineEvmReadCapability<ReceiptInspectionInput, ReceiptInspectionData>({
+  capabilityId: "transaction.receipt", contractVersion: "5",
+  inputSchema: receiptInspectionInputSchema, dataSchema: ethereumOrdinaryReceiptData,
+  failureCodes: receiptActivityFailureCodes, evidence: receiptInspectionEvidence,
+  validateIntrinsicData(data, context) {
+    ethereumOrdinaryReceiptData.parse(data);
+    for (const exclusion of exclusions) context.assertDeclaredScopeExclusion(exclusion);
+  },
+  validateRequest: validateReceiptRequest,
+  validateDataContext(data, context) {
+    if (data.status !== "included" || data.block.blockTimestamp > context.evaluatedAt) throw new TypeError("Receipt block is invalid.");
+  },
+  validateSuccess(data, context) {
+    if (data.account.chainId !== context.chainId) throw new TypeError("Receipt belongs to another chain.");
+  },
+});
 
-const receiptCapabilityId = getCapabilityDefinitionSnapshot(receiptInspectionCapability).capabilityId;
+const ordinaryReceiptContract = getCapabilityDefinitionSnapshot(receiptInspectionCapability);
+const qualifiedReceiptContract = getCapabilityDefinitionSnapshot(qualifiedReceiptInspectionCapability);
+const ethereumOrdinaryReceiptContract = getCapabilityDefinitionSnapshot(ethereumOrdinaryReceiptInspectionCapability);
 export const receiptInspectionSuccessSchema = z.union([
-  createEvmCapabilitySuccessSchema(receiptCapabilityId, "2", ordinaryReceiptData),
-  createEvmCapabilitySuccessSchema(receiptCapabilityId, "3", qualifiedReceiptData),
+  createEvmCapabilitySuccessSchema(ordinaryReceiptContract.capabilityId, ordinaryReceiptContract.contractVersion, ordinaryReceiptData),
+  createEvmCapabilitySuccessSchema(qualifiedReceiptContract.capabilityId, qualifiedReceiptContract.contractVersion, qualifiedReceiptData),
+  createEvmCapabilitySuccessSchema(ethereumOrdinaryReceiptContract.capabilityId, ethereumOrdinaryReceiptContract.contractVersion, ethereumOrdinaryReceiptData),
 ]);
 export type ReceiptInspectionSuccess = CapabilitySuccess<ReceiptInspectionData>;
 export function admitReceiptInspection(input: ReceiptInspectionInput, value: unknown): ReceiptInspectionSuccess {
   const snapshot = receiptInspectionSuccessSchema.parse(value);
-  if (snapshot.meta.contractVersion === "2") return parseCapabilitySuccess(receiptInspectionCapability, input, snapshot);
+  if (snapshot.meta.contractVersion === ordinaryReceiptContract.contractVersion) return parseCapabilitySuccess(receiptInspectionCapability, input, snapshot);
+  if (snapshot.meta.contractVersion === ethereumOrdinaryReceiptContract.contractVersion) {
+    return parseCapabilitySuccess(ethereumOrdinaryReceiptInspectionCapability, input, snapshot);
+  }
   const result = parseCapabilitySuccess(qualifiedReceiptInspectionCapability, input, snapshot);
   const data = result.data;
   if (data.status !== "included") throw new TypeError("Qualified receipt inclusion is required.");
@@ -325,9 +350,97 @@ function inclusionIdentity(record: TransactionLedgerRecord | null) {
   if (data?.status === "reorged") return {reorged:data.canonicalBlock};
   return null;
 }
-function canReplaceQualifiedReceipt(previous: IncludedReceiptData, next: IncludedReceiptData): boolean {
-  const priorLogs = qualifiedReceiptLogFacts(previous.positionedLogs ?? [], previous.actualSender);
-  const currentLogs = qualifiedReceiptLogFacts(next.positionedLogs ?? [], next.actualSender);
+function observedTokenUnits(data: IncludedReceiptData) {
+  const units = new Map<EvmAddress, string>();
+  if (data.tokenUnitReads !== undefined) {
+    for (const read of data.tokenUnitReads) {
+      if (read.status === "observed" && isAdmittedReceiptUnit(read)) units.set(read.asset.address, read.value);
+    }
+  } else {
+    for (const amount of receiptAmountsWithUnits(data)) {
+      if (amount.asset.kind === "erc20" && amount.decimals.status === "available") {
+        units.set(amount.asset.address, amount.decimals.value);
+      }
+    }
+  }
+  return units;
+}
+
+type QualifiedLogFacts = ReturnType<typeof qualifiedReceiptLogFacts>;
+const positionedLogFacts = (data: IncludedReceiptData) => data.positionedLogs === undefined ? undefined :
+  qualifiedReceiptLogFacts(data.positionedLogs, data.actualSender);
+const isUsdcAmount = ({asset}: {asset: {kind: "native" | "erc20"; address?: EvmAddress}}) =>
+  asset.kind === "erc20" && asset.address === ethereumUsdc.address;
+type TokenApproval = Extract<ReturnType<typeof receiptLogFacts>[number], {kind: "erc20_approval"}>;
+
+function includesApprovals(container: readonly TokenApproval[], required: readonly TokenApproval[]): boolean {
+  let index = 0;
+  for (const approval of required) {
+    while (index < container.length && !sameRecordValue(approval, container[index])) index++;
+    if (index === container.length) return false;
+    index++;
+  }
+  return true;
+}
+
+function usdcLogFacts(data: IncludedReceiptData, qualified: QualifiedLogFacts | undefined) {
+  const movement = data.movements.find(({amount}) => isUsdcAmount(amount));
+  const quantity = movement ? BigInt(movement.amount.raw) : 0n;
+  const approvals = receiptLogFacts(data).filter((event): event is TokenApproval =>
+    event.kind === "erc20_approval" && isUsdcAmount(event.amount) && event.owner === data.actualSender);
+  return {
+    net: movement?.direction === "sent" ? -quantity : quantity,
+    approvals,
+    transfersComplete: qualified ? !qualified.incompleteTransferAssets.has(ethereumUsdc.address) : data.usdcLogCoverage?.transfers === true,
+    approvalsComplete: qualified ? qualified.erc20ApprovalCoverage : data.usdcLogCoverage?.approvals === true,
+  };
+}
+
+function preservesUsdcLogs(previous: ReturnType<typeof usdcLogFacts>, next: ReturnType<typeof usdcLogFacts>,
+  hasPositionedReceipts: boolean): boolean {
+  const sameNet = previous.net === next.net;
+  const preservesApprovals = includesApprovals(next.approvals, previous.approvals);
+  if ((previous.transfersComplete && next.transfersComplete && !sameNet) ||
+      (next.approvalsComplete && !preservesApprovals) ||
+      (previous.approvalsComplete && !includesApprovals(previous.approvals, next.approvals))) {
+    throw new ReceiptActivityError("source_inconsistent");
+  }
+  // With two positioned receipts, the log comparison owns preservation.
+  const preservesNet = hasPositionedReceipts || sameNet || (!previous.transfersComplete && previous.net === 0n);
+  return preservesNet && preservesApprovals && (!previous.transfersComplete || next.transfersComplete) &&
+    (!previous.approvalsComplete || next.approvalsComplete);
+}
+
+function preservesReceiptLogs(previous: IncludedReceiptData, next: IncludedReceiptData,
+  priorLogs: QualifiedLogFacts | undefined, currentLogs: QualifiedLogFacts | undefined): boolean {
+  if (!priorLogs || !currentLogs) {
+    const ordinary = priorLogs ? next : previous;
+    const qualified = priorLogs ? previous : next;
+    const facts = priorLogs ?? currentLogs!;
+
+    // An ordinary inspection reports decoded ERC-20 facts, without positions
+    // or coverage for undecoded logs. Missing protocol events cannot conflict.
+    const movements = new Map(facts.movements.map(entry => [entry.amount.asset.address, entry]));
+    let preservesOrdinary = true;
+    for (const movement of ordinary.movements) {
+      if (isUsdcAmount(movement.amount)) continue;
+      if (movement.amount.asset.kind !== "erc20") throw new ReceiptActivityError("source_inconsistent");
+      const token = movement.amount.asset.address;
+      const observed = movements.get(token);
+      if (observed?.direction === movement.direction && observed.amount.raw === movement.amount.raw) continue;
+      if (!facts.incompleteTransferAssets.has(token) && (observed || qualified.eventCoverage === "complete")) {
+        throw new ReceiptActivityError("source_inconsistent");
+      }
+      preservesOrdinary = false;
+    }
+
+    const approvals = facts.events.filter((event): event is TokenApproval => event.kind === "erc20_approval" && !isUsdcAmount(event.amount));
+    const ordinaryApprovals = receiptLogFacts(ordinary).filter((event): event is TokenApproval =>
+      event.kind === "erc20_approval" && !isUsdcAmount(event.amount));
+    const preservesApprovals = includesApprovals(approvals, ordinaryApprovals);
+    if (!preservesApprovals && qualified.eventCoverage === "complete") throw new ReceiptActivityError("source_inconsistent");
+    return previous === ordinary && preservesOrdinary && preservesApprovals;
+  }
   const priorPositions = new Map(priorLogs.relevantLogs.map(log => [log.logIndex, log]));
   const currentPositions = new Map(currentLogs.relevantLogs.map(log => [log.logIndex, log]));
   let preservesLogs = true;
@@ -350,15 +463,18 @@ function canReplaceQualifiedReceipt(previous: IncludedReceiptData, next: Include
     [...currentLogs.incompleteTransferAssets].every(asset =>
       !priorLogs.transferAssets.has(asset) || priorLogs.incompleteTransferAssets.has(asset));
 
-  const currentUnits = new Map(next.tokenUnitReads?.map(read => [read.asset.address, read]));
+  return preservesLogs && preservesCoverage;
+}
+
+function canReplaceReceiptEvidence(previous: IncludedReceiptData, next: IncludedReceiptData,
+  priorLogs: QualifiedLogFacts | undefined, currentLogs: QualifiedLogFacts | undefined): boolean {
+  const preservesLogs = preservesReceiptLogs(previous, next, priorLogs, currentLogs);
+  const currentUnits = observedTokenUnits(next);
   let preservesUnits = true;
-  for (const read of previous.tokenUnitReads ?? []) {
-    if (read.status !== "observed" || !isAdmittedReceiptUnit(read)) continue;
-    const current = currentUnits.get(read.asset.address);
-    if (current?.status === "observed" && isAdmittedReceiptUnit(current) && current.value !== read.value) {
-      throw new ReceiptActivityError("source_inconsistent");
-    }
-    if (!isAdmittedReceiptUnit(current)) preservesUnits = false;
+  for (const [token, decimals] of observedTokenUnits(previous)) {
+    const current = currentUnits.get(token);
+    if (current === undefined) preservesUnits = false;
+    else if (current !== decimals) throw new ReceiptActivityError("source_inconsistent");
   }
 
   const currentPostState = new Map(receiptPostStateClaim(next).postState.map(entry => [entry.token, entry]));
@@ -371,7 +487,7 @@ function canReplaceQualifiedReceipt(previous: IncludedReceiptData, next: Include
   }
 
   const preservesNativeTransfers = !previous.nativeSwap?.transfers || !!next.nativeSwap?.transfers;
-  if (!preservesLogs || !preservesCoverage || !preservesNativeTransfers) return false;
+  if (!preservesLogs || !preservesNativeTransfers || (previous.conditions && !next.conditions)) return false;
   if (preservesUnits && preservesPostState) return true;
 
   // A late original reference can establish a mismatch from this lookup's own
@@ -406,20 +522,29 @@ export const recordReceiptInspection = (stored: TransactionLedgerRecord | null, 
     body = previous.inspection;
     finalityUpdate = previous.finalityUpdate;
   } else if (previous?.inspection && old?.status === "included" && data.status === "included" && old.block.blockHash === data.block.blockHash) {
-    const qualified = old.positionedLogs !== undefined && data.positionedLogs !== undefined;
-    const receiptFacts = qualified ? receiptIdentityFacts : receiptExecutionFacts;
+    const ordinaryPair = old.positionedLogs === undefined && data.positionedLogs === undefined;
+    const compareUsdc = data.block.chainId === ethereumMainnetId && data.execution === "success";
+    const receiptFacts = (receipt: IncludedReceiptData) => {
+      if (!ordinaryPair) return receiptIdentityFacts(receipt);
+      const facts = receiptExecutionFacts(receipt);
+      return compareUsdc ? {...facts, movements: facts.movements.filter(({amount}) => !isUsdcAmount(amount))} : facts;
+    };
     if (!sameRecordValue(receiptFacts(old),receiptFacts(data)) ||
-        (!qualified && old.eventCoverage === "complete" && data.eventCoverage === "complete" && !sameRecordValue(receiptLogFacts(old),receiptLogFacts(data))) ||
+        (ordinaryPair && old.eventCoverage === "complete" && data.eventCoverage === "complete" && !sameRecordValue(receiptLogFacts(old),receiptLogFacts(data))) ||
+        (!ordinaryPair && old.conditions && data.conditions && !sameRecordValue(old.conditions, data.conditions)) ||
         (old.nativeSwap?.transfers && data.nativeSwap?.transfers && !sameRecordValue(old.nativeSwap.transfers,data.nativeSwap.transfers))) {
       throw new ReceiptActivityError("source_inconsistent");
     }
-    const preservesObservations = !qualified || canReplaceQualifiedReceipt(old, data);
+    const priorLogs = positionedLogFacts(old), currentLogs = positionedLogFacts(data);
+    const preservesUsdc = !compareUsdc || preservesUsdcLogs(usdcLogFacts(old, priorLogs), usdcLogFacts(data, currentLogs),
+      priorLogs !== undefined && currentLogs !== undefined);
+    const preservesObservations = ordinaryPair || canReplaceReceiptEvidence(old, data, priorLogs, currentLogs);
     const requiredHeads = finalityHeadsToConfirm(previous, next);
     if (requiredHeads.some(head => !input.confirmedHeads.some(confirmed => sameRecordValue(confirmed, head)))) throw new ReceiptActivityError("state_conflict");
-    const oldMismatch = (qualified || old.nativeSwap?.transfers) && old.effectComparison === "mismatched";
-    if (!preservesObservations || (oldMismatch && data.effectComparison !== "mismatched") ||
+    const oldMismatch = (!ordinaryPair || old.nativeSwap?.transfers) && old.effectComparison === "mismatched";
+    if (!preservesUsdc || !preservesObservations || (oldMismatch && data.effectComparison !== "mismatched") ||
         (old.effectComparison !== "unavailable" && data.effectComparison === "unavailable") ||
-        (!qualified && old.metadataComplete && !data.metadataComplete && data.effectComparison !== "mismatched") ||
+        (ordinaryPair && old.metadataComplete && !data.metadataComplete && data.effectComparison !== "mismatched") ||
         (old.requestComparison !== "unavailable" && data.requestComparison === "unavailable")) body = previous.inspection;
     const own = inspectionFinality(body);
     const best = strongerFinality(own, strongerFinality(ledgerFinality(previous),inspectionFinality(next)));

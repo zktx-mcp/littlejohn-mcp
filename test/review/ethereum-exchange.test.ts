@@ -7,6 +7,8 @@ import {normalizeIncludedTransaction,normalizeRpcBlockAnchor,normalizeRpcTransac
 import {serializeDynamicFeeRequest} from "../../src/chain/transaction-reads.js";
 import type {NativeSwapReceipt} from "../../src/receipt-activity/native-swap.js";
 import {createReceiptInspector} from "../../src/receipt-activity/inspection.js";
+import {createGethNativeTransferSource} from "../../src/receipt-activity/geth-transfer-source.js";
+import {readRuntimeConfiguration} from "../../src/runtime/configuration.js";
 import {activityTransactionRecordSchema,toActivityTransactionRecord,transactionLedgerRecordSchema} from "../../src/receipt-activity/contracts.js";
 import type {WalletRequestInput,WalletTransactionResponse} from "../../src/wallet/request-contract.js";
 import {createSigningCodec} from "../../src/chain/evm-standard.js";
@@ -20,6 +22,7 @@ import {uniswapV4SwapTopic} from "../../src/protocols/uniswap-v4/client.js";
 import {createEthereumV4Evm} from "../../src/protocols/uniswap-v4/ethereum-evm.js";
 import {exchangeReviewSections,transactionRecordSections,transactionSectionsText} from "../../src/interfaces/exchange-presentation.js";
 import {PresentationCardApplication} from "../../src/interfaces/mcp-app/card-application.js";
+import {admitSnapshotRecord} from "../../src/interfaces/mcp-app/snapshot-record.js";
 import {PresentationWorkBudget} from "../../src/interfaces/presentation-work.js";
 import {ethereumMainnetId,ethereumUsdc,nativeAssetUnitFor} from "../../src/registry/client.js";
 import {exchangeApplicationContracts} from "../../src/review/application-contracts.js";
@@ -77,7 +80,7 @@ function walletSwapBytes(codec: EvmAbiCodec, nativeIn: boolean, exactIn: boolean
   return parseHexBytes("0x3593564c"+execute.slice(2));
 }
 
-async function setup(otherToken = parseEvmAddress("0x"+"ce".repeat(20))) {
+async function setup(otherToken = parseEvmAddress("0x"+"ce".repeat(20)), traceFetch?: typeof fetch) {
   const base=createExchangeFixture();
   const {deps,codec}=base;
   const account={chainId:ethereumMainnetId,address:base.permission.account.address};
@@ -110,7 +113,7 @@ async function setup(otherToken = parseEvmAddress("0x"+"ce".repeat(20))) {
   const word=(n:bigint)=>codec.encodeParameters([{type:"uint256"}],[n]);
   const state={erc20:100n,permit:100n,paused:false,blacklisted:false,admin:parseEvmAddress("0x"+"ef".repeat(20)),
     value:"10000000", walletResponse:{status:"wallet_rejected"} as WalletTransactionResponse,
-    receiptDecimals:"6" as string|null, receiptAllowanceUnavailable:false, otherUnitFails:false, otherUnitMalformed:false,
+    receiptFinality:"finalized" as "safe"|"finalized", receiptDecimals:"6" as string|null, receiptAllowanceUnavailable:false, otherUnitFails:false, otherUnitMalformed:false,
     onReceiptDecimals:undefined as (()=>void|Promise<void>)|undefined,
     transfers:null as NativeSwapReceipt["transfers"], predecessor:undefined as Awaited<ReturnType<typeof deps.transactions.readTransaction>>|undefined};
   const calls:string[]=[];
@@ -164,7 +167,7 @@ async function setup(otherToken = parseEvmAddress("0x"+"ce".repeat(20))) {
     estimateGas:vi.fn(async()=>"21000"),
     simulate:vi.fn(async(..._args: Parameters<typeof deps.transactions.simulate>)=>({status:"returned" as const,data:word(1n)})),
     readTransaction:vi.fn(async()=>state.predecessor??{status:"not_found" as const}),
-    finality:async()=>({status:"finalized" as const,head:anchor}),
+    finality:async()=>({status:state.receiptFinality,head:anchor}),
   };
   const active=await deps.activeWallet.capture();
   if (active.connection.status!=="connected") throw Error("Fixture requires an active connection.");
@@ -178,20 +181,26 @@ async function setup(otherToken = parseEvmAddress("0x"+"ce".repeat(20))) {
     invocationAuthority:createCapabilityInvocationAuthority(deps.clock,ethereumMainnetId),
     invocationPorts:{observations:new ObservationAuthorityRegistry(deps.clock,[source,nativeUnitAuthority])}};
   const ledger=await createReceiptLedgerFixture(deps.clock,ethereumMainnetId);
-  const app=createReviewApplication({clock:deps.clock,activeWallet:activeWalletFixturePort(()=>({...active,connection})),
+  const readTransfers = vi.fn(async () => state.transfers);
+  const nativeTransfers = traceFetch ? createGethNativeTransferSource({
+    configuration:readRuntimeConfiguration({LITTLEJOHN_MCP_ETHEREUM_RPC_URL:"https://ethereum.invalid"}).ethereumRpc!,
+    sourceAuthority:{observationAuthority:source},
+  }, traceFetch) : {observationAuthority:source, readTransfers};
+  const createApp = (execution: boolean) => createReviewApplication({
+    clock:deps.clock, activeWallet:activeWalletFixturePort(()=>({...active,connection})),
     signingCodec:createSigningCodec(),ledger:ledger.database.transactionLedgerStore(),walletRequests:{hasPendingRequest:()=>false,startRequest:wallet},
-    networks:[{codec,nativeUnitAuthority,
-      nativeTransfers:{observationAuthority:source,readTransfers:async()=>state.transfers},chain,
+    networks:[{codec,nativeUnitAuthority,chain,...(execution && {nativeTransfers,
       execution:{deployment:profile,createInvocationPorts:session=>({
         observations:new ObservationAuthorityRegistry(deps.clock,[source,nativeUnitAuthority,session.observationAuthority]),
-      })}}]});
+      })}})}]});
+  const app=createApp(true);
   const request=(direction:"buy"|"sell",basis:"sent"|"received",gasLimit?:string)=>ethereumExchangeRequestSchema.parse({
     chainId:ethereumMainnetId,account:{kind:"active_wallet"},direction,poolId:ethereumEthUsdcPool.poolId,
     conditions:{basis,inputRelation:basis==="sent"?"equal":"at_most",outputRelation:basis==="sent"?"at_least":"equal",
       inputAmount:direction==="sell"?"0.00000000000000001":"0.00001",outputAmount:direction==="sell"?"0.00002":"0.00000000000000002"},
     fees:{maxFeePerGas:"10",maxPriorityFeePerGas:"1"},deadline:"2027-01-01T00:00:00.000Z",...(gasLimit?{gasLimit}:{}),
   });
-  return {app,codec,request,state,tx,calls,wallet,account,hash,ledger,clock:deps.clock,setTime:base.setTime,
+  return {app,createApp,readTransfers,codec,request,state,tx,calls,wallet,account,hash,ledger,clock:deps.clock,setTime:base.setTime,
     inspectWithoutDeployment: () => lifecycle.run(signal, context =>
       createReceiptInspector({chain,codec,nativeUnitAuthority}).inspect({account,transactionHash:hash,reference:null},
         context,async()=>{},()=>{})),
@@ -201,6 +210,16 @@ async function setup(otherToken = parseEvmAddress("0x"+"ce".repeat(20))) {
           logIndex:"0x"+index.toString(16),removed:false,...log}))},block,ethereumMainnetId),
     useSameTimeChild(){sameTimeChild=true;},
     async close(){await app.close();await lifecycle.close();await base.close();await ledger.close();}};
+}
+
+function cardDomains(app: ReturnType<typeof createReviewApplication>) {
+  const unexpected = (): never => { throw new Error("Unexpected card domain call."); };
+  return {exchange:app.exchange, signing:app.signing,
+    wallet:{prepareReview:unexpected, discardPreparedReview:unexpected, getReviewSource:unexpected, getAccountSelection:unexpected,
+      selectAccount:unexpected, review:unexpected, decide:unexpected, get:unexpected, readStoredOperation:unexpected,
+      getPresentation:unexpected, cancel:unexpected},
+    token:{prepareReview:unexpected, discardPreparedReview:unexpected, getReviewSource:unexpected, review:unexpected,
+      decide:unexpected, readStoredOperation:unexpected}};
 }
 
 describe("qualified Ethereum V4 exchange",()=>{
@@ -231,6 +250,133 @@ describe("qualified Ethereum V4 exchange",()=>{
         expect(f.tx.simulate.mock.calls[1]?.[2]).toEqual(raw);
       } finally {await f.close();}
     });
+
+  it.each([
+    {direction:"buy", traceResponse:"transfers", usdcMoved:8n, effect:"matched", failure:null},
+    {direction:"sell", traceResponse:"transfers", usdcMoved:20n, effect:"matched", failure:null},
+    {direction:"sell", traceResponse:"unsupported", usdcMoved:20n, effect:"unavailable", failure:"source_unavailable"},
+    {direction:"sell", traceResponse:"http_limit", usdcMoved:20n, effect:"unavailable", failure:"rate_limited"},
+    {direction:"sell", traceResponse:"rpc_limit", usdcMoved:19n, effect:"mismatched", failure:"rate_limited"},
+    {direction:"sell", traceResponse:"no_slot", usdcMoved:20n, effect:"unavailable", failure:"runtime_busy"},
+  ] as const)("records the $direction receipt with ETH trace $traceResponse", async ({direction, traceResponse, usdcMoved, effect, failure}) => {
+    const trace: unknown[] = [];
+    const fetchTrace = vi.fn<typeof fetch>(async (url, init) => {
+      expect(String(url)).toBe("https://ethereum.invalid/");
+      const request = JSON.parse(String(init?.body));
+      expect(request.method).toBe("debug_traceTransaction");
+      expect(request.params).toEqual([hash, {tracer:"flatCallTracer", tracerConfig:{includePrecompiles:true}}]);
+      if (traceResponse === "http_limit") return new Response(null, {status:429});
+      if (traceResponse === "rpc_limit" || traceResponse === "unsupported") return Response.json({
+        jsonrpc:"2.0", id:request.id, error:{code:traceResponse === "rpc_limit" ? -32005 : -32601, message:"Unavailable"},
+      });
+      return Response.json({jsonrpc:"2.0", id:request.id, result:trace});
+    });
+    const f = await setup(undefined, traceResponse === "no_slot" ? undefined : fetchTrace);
+    const {hash, account} = f;
+    try {
+      if (traceResponse === "no_slot") f.readTransfers.mockRejectedValue(new ChainOperationError("runtime_busy"));
+      const sell = direction === "sell";
+      const review = await f.app.exchange.start(f.request(direction, "received"), signal);
+      if (review.state !== "ready_for_wallet_review") throw new Error("Expected a ready Ethereum swap.");
+      const wire = serializeDynamicFeeRequest(f.tx.simulate.mock.calls[0]![2]);
+      const manager = deployment.poolManager;
+      const included = f.include(wire, [
+        {address:usdc, topics:[keccak256FromUtf8("Transfer(address,address,uint256)"),
+          slotWord(sell ? manager : account.address), slotWord(sell ? account.address : manager)],
+          data:f.codec.encodeParameters([{type:"uint256"}], [usdcMoved])},
+        {address:manager, topics:[uniswapV4SwapTopic, ethereumEthUsdcPool.poolId, slotWord(deployment.router)],
+          data:f.codec.encodeParameters(["int128","int128","uint160","uint128","int24","uint24"].map(type=>({type})),
+            sell ? [-8n,20n,1n<<96n,100n,0,500] : [20n,-8n,1n<<96n,100n,0,500])},
+      ]);
+      const frame = (traceAddress: number[], subtraces: number, from: string, to: string,
+        value: string, input = "0x") => ({
+        type:"call", traceAddress, subtraces, transactionPosition:0, transactionHash:hash,
+        blockNumber:100, blockHash:included.block.blockHash,
+        action:{callType:"call", from, to, value, input, gas:wire.gas},
+        result:{gasUsed:traceAddress.length ? "0x0" : "0x5208", output:"0x"},
+      });
+      trace.push(frame([], 1, account.address, deployment.router, wire.value!, wire.data));
+      if (sell) {
+        trace.push(frame([0], 1, deployment.router, manager, "0xa"),
+          frame([0,0], 0, manager, account.address, "0x2"));
+      } else {
+        trace.push(frame([0], 1, deployment.router, manager, "0x0"),
+          frame([0,0], 0, manager, account.address, "0x14"));
+      }
+      f.state.predecessor = {status:"included", value:included};
+      f.state.walletResponse = {status:"hash_returned", transactionHash:hash};
+      let postStateStart = 0;
+      const unitRead = vi.fn(() => { postStateStart = f.calls.length; });
+      f.state.onReceiptDecimals = unitRead;
+      expect(fetchTrace).not.toHaveBeenCalled();
+      expect(await f.app.exchange.confirm({review, initiatedBy:"cli"}, signal)).toMatchObject({
+        outcome:{status:"hash_returned", lookup:failure ? "failed" : "completed"},
+      });
+      const traceReads = traceResponse === "no_slot" ? f.readTransfers : fetchTrace;
+      expect(traceReads).toHaveBeenCalledTimes(1);
+      expect(unitRead).toHaveBeenCalledTimes(1);
+      expect(f.calls.slice(postStateStart).sort()).toEqual([
+        usdc + ":" + selector("balanceOf(address)"),
+        usdc + ":" + selector("allowance(address,address)"),
+        deployment.permit2 + ":" + selector("allowance(address,address,address)"),
+      ].sort());
+      const stored = await f.app.activity.get({account, transactionHash:hash});
+      expect(stored?.inspection?.data).toMatchObject({
+        status:"included", requestComparison:"matched", effectComparison:effect,
+        fees:{amount:{raw:"105000"}}, tokenUnitReads:[{asset:{address:usdc}, status:"observed", value:"6"}],
+        metadataComplete:true, postState:[{token:usdc, status:"observed", balance:{raw:"100"}}], finality:{status:"finalized"},
+        nativeSwap:{terms:{kind:sell ? "pool_refund" : "payout"}, transfers:failure ? null : {transactionHash:hash,
+          transfers:sell ? [
+            {from:deployment.router, to:manager, wei:"10"}, {from:manager, to:account.address, wei:"2"},
+          ] : [{from:manager, to:account.address, wei:"20"}]}},
+      });
+      expect(f.app.activity.list({account, cursor:null}).records).toEqual([stored]);
+      expect(traceReads).toHaveBeenCalledTimes(1);
+      if (failure) {
+        expect(await f.app.activity.inspect({account, transactionHash:hash}, signal)).toMatchObject({
+          status:"unavailable", observation:"included", recorded:true, failure:{error:{code:failure}},
+        });
+        expect(traceReads).toHaveBeenCalledTimes(2);
+      }
+    } finally { await f.close(); }
+  });
+
+  it("stops receipt enrichment on an inconsistent trace or a cancelled lookup", async () => {
+    const f = await setup();
+    try {
+      const review = await f.app.exchange.start(f.request("sell", "received"), signal);
+      if (review.state !== "ready_for_wallet_review") throw new Error("Expected a ready Ethereum swap.");
+      const wire = serializeDynamicFeeRequest(f.tx.simulate.mock.calls[0]![2]);
+      const included = f.include(wire, []);
+      f.state.predecessor = {status:"included", value:included};
+      f.state.walletResponse = {status:"hash_returned", transactionHash:f.hash};
+      f.readTransfers.mockResolvedValue({
+        block:{...included.block, blockHash:parseHash32("0x" + "de".repeat(32))},
+        transactionHash:f.hash, transfers:[],
+      });
+      const unitRead = vi.fn();
+      f.state.onReceiptDecimals = unitRead;
+      expect(await f.app.exchange.confirm({review, initiatedBy:"cli"}, signal)).toMatchObject({
+        outcome:{status:"hash_returned", recording:"recorded", lookup:"failed"},
+      });
+      const subject = {account:f.account, transactionHash:f.hash};
+      expect(await f.app.activity.inspect(subject, signal)).toMatchObject({
+        status:"unavailable", observation:"included", recorded:true, failure:{error:{code:"source_inconsistent"}},
+      });
+      const prior = await f.app.activity.get(subject);
+      expect(prior).toMatchObject({inspection:null});
+      const controller = new AbortController();
+      f.readTransfers.mockImplementationOnce(async () => {
+        controller.abort();
+        throw new ChainOperationError("rate_limited");
+      });
+      expect(await f.app.activity.inspect(subject, controller.signal)).toMatchObject({
+        status:"unavailable", observation:"included", recorded:true, failure:{error:{code:"request_aborted"}},
+      });
+      expect(await f.app.activity.get(subject)).toEqual(prior);
+      expect(unitRead).not.toHaveBeenCalled();
+    } finally { await f.close(); }
+  });
 
   it("shows the reviewed ETH value, maximum gas fee and refund recipient before approval",async()=>{
     const f=await setup();
@@ -328,6 +474,14 @@ describe("qualified Ethereum V4 exchange",()=>{
     {name:"missing USDC units with exact raw amounts",charge:8,refund:2,missingDecimals:true,outcome:"unavailable"},
     {name:"missing USDC units with lower raw USDC",charge:8,refund:2,received:19n,missingDecimals:true,outcome:"unavailable"},
     {name:"valid USDC units with lower raw USDC",charge:8,refund:2,received:19n,outcome:"mismatched"},
+    {name:"USDC shortfall without an ETH report",charge:8,refund:null,received:19n,outcome:"mismatched"},
+    {name:"USDC shortfall without a decoded Swap",charge:8,refund:2,received:19n,undecodableSwap:true,outcome:"mismatched"},
+    {name:"partial USDC transfers without an ETH report",charge:8,refund:null,received:19n,undecodableTransfer:true,outcome:"unavailable"},
+    {name:"ETH deposit fully refunded without a decoded Swap",charge:8,refund:10,undecodableSwap:true,outcome:"mismatched"},
+    {name:"pool charge above the ETH maximum without a trace",charge:11,refund:null,outcome:"mismatched"},
+    {name:"pool USDC amount contradicts the exact output despite partial Transfer coverage",charge:8,refund:null,poolUsdc:19n,undecodableTransfer:true,outcome:"mismatched"},
+    {name:"pool USDC amount lacks its required unit",charge:8,refund:null,poolUsdc:19n,missingDecimals:true,outcome:"unavailable"},
+    {name:"pool USDC delta has the wrong direction",charge:8,refund:null,poolUsdc:-20n,missingDecimals:true,outcome:"mismatched"},
     {name:"wrong ETH recipient despite missing USDC units",charge:8,refund:2,missingDecimals:true,wrongRecipient:true,outcome:"mismatched"},
     {name:"undecodable Swap log with the right ETH recipient",charge:8,refund:2,undecodableSwap:true,outcome:"unavailable"},
     {name:"wrong ETH recipient despite an undecodable Swap log",charge:8,refund:2,undecodableSwap:true,wrongRecipient:true,outcome:"mismatched"},
@@ -341,7 +495,7 @@ describe("qualified Ethereum V4 exchange",()=>{
     {name:"valid USDC shortfall after a separate unit lookup fails",charge:8,refund:2,received:19n,extraApproval:true,otherUnitFails:true,otherAssetFirst:true,outcome:"mismatched"},
     {name:"valid USDC shortfall with a malformed unit result for another asset",charge:8,refund:2,received:19n,extraApproval:true,otherUnitFails:true,otherUnitMalformed:true,outcome:"mismatched"},
     {name:"valid USDC shortfall with both unit lookups available",charge:8,refund:2,received:19n,extraApproval:true,outcome:"mismatched"},
-  ])("stores and rereads the product PoolManager refund with $name",async({charge,refund,outcome,wrongRecipient,reversed,wrongPool,received=20n,missingDecimals,undecodableSwap,undecodableTransfer,unrelatedTransfer,extraApproval,otherUnitFails,otherAssetFirst,otherUnitMalformed,undecodableApproval,foreignPartialTransfer})=>{
+  ])("stores and rereads the product PoolManager refund with $name",async({charge,refund,outcome,wrongRecipient,reversed,wrongPool,received=20n,poolUsdc=20n,missingDecimals,undecodableSwap,undecodableTransfer,unrelatedTransfer,extraApproval,otherUnitFails,otherAssetFirst,otherUnitMalformed,undecodableApproval,foreignPartialTransfer})=>{
       const otherToken=parseEvmAddress("0x"+(otherAssetFirst?"47":"ce").repeat(20));
       const f=await setup(otherToken);
       try {
@@ -356,7 +510,7 @@ describe("qualified Ethereum V4 exchange",()=>{
               data:f.codec.encodeParameters([{type:"uint256"}],[received])},
             {address:deployment.poolManager,
               topics:[uniswapV4SwapTopic,wrongPool?parseHash32("0x"+"a1".repeat(32)):ethereumEthUsdcPool.poolId,addressTopic(deployment.router)],
-              data:undecodableSwap?"0x":f.codec.encodeParameters(["int128","int128","uint160","uint128","int24","uint24"].map(type=>({type})),[-BigInt(charge),received,1n<<96n,100n,0,500])},
+              data:undecodableSwap?"0x":f.codec.encodeParameters(["int128","int128","uint160","uint128","int24","uint24"].map(type=>({type})),[-BigInt(charge),poolUsdc,1n<<96n,100n,0,500])},
             ...(undecodableTransfer?[{address:usdc,topics:[keccak256FromUtf8("Transfer(address,address,uint256)"),
               addressTopic(deployment.poolManager),addressTopic(f.account.address)],data:"0x"}]:[]),
             ...(foreignPartialTransfer?[
@@ -390,7 +544,7 @@ describe("qualified Ethereum V4 exchange",()=>{
           kind:"wallet_result",outcome:{status:"hash_returned",recording:"recorded",lookup:otherUnitFails?"failed":"completed"},
         });
         const stored=await f.app.activity.get({account:f.account,transactionHash:f.hash});
-        expect(stored).toMatchObject({inspection:{meta:{contractVersion:"3"},
+        expect(stored).toMatchObject({inspection:{meta:{contractVersion:"4"},
           data:{effectComparison:outcome,nativeSwap:{terms:{kind:"pool_refund"}}}}});
         if (undecodableTransfer || unrelatedTransfer || undecodableApproval || foreignPartialTransfer) {
           expect(stored).toMatchObject({inspection:{data:{eventCoverage:unrelatedTransfer?"complete":"unavailable"}}});
@@ -421,6 +575,38 @@ describe("qualified Ethereum V4 exchange",()=>{
         expect(text).toContain("Gas fee (receipt)");
         expect(text.includes("Gross ETH paid to PoolManager:")).toBe(refund!==null);
       } finally {await f.close();}
+    });
+
+  it.each([
+    {observedPaid:11n, traceAvailable:false, swapDecodable:true, result:"mismatched"},
+    {observedPaid:11n, traceAvailable:true, swapDecodable:false, result:"mismatched"},
+    {observedPaid:8n, traceAvailable:false, swapDecodable:true, result:"unavailable"},
+  ])("checks USDC spending of $observedPaid with trace=$traceAvailable and decoded Swap=$swapDecodable",
+    async ({observedPaid, traceAvailable, swapDecodable, result}) => {
+      const f = await setup();
+      try {
+        const review = await f.app.exchange.start(f.request("buy", "received"), signal);
+        if (review.state !== "ready_for_wallet_review") throw new Error("Expected an ETH payout review.");
+        const wire = serializeDynamicFeeRequest(f.tx.simulate.mock.calls[0]![2]);
+        const included = f.include(wire, [
+          {address:usdc, topics:[keccak256FromUtf8("Transfer(address,address,uint256)"),
+            slotWord(f.account.address), slotWord(deployment.poolManager)],
+            data:f.codec.encodeParameters([{type:"uint256"}], [observedPaid])},
+          {address:deployment.poolManager, topics:[uniswapV4SwapTopic, ethereumEthUsdcPool.poolId, slotWord(deployment.router)],
+            data:swapDecodable ? f.codec.encodeParameters(["int128","int128","uint160","uint128","int24","uint24"].map(type=>({type})),
+              [20n,-8n,1n<<96n,100n,0,500]) : "0x"},
+        ]);
+        f.state.predecessor = {status:"included", value:included};
+        f.state.walletResponse = {status:"hash_returned", transactionHash:f.hash};
+        f.state.transfers = traceAvailable ? {block:included.block, transactionHash:f.hash,
+          transfers:[{transferIndex:0, from:deployment.poolManager, to:f.account.address, wei:parseUnsignedDecimal("20")}] } : null;
+        expect(await f.app.exchange.confirm({review, initiatedBy:"cli"}, signal)).toMatchObject({
+          outcome:{status:"hash_returned", lookup:"completed"},
+        });
+        expect(f.app.activity.get({account:f.account, transactionHash:f.hash})).toMatchObject({inspection:{data:{
+          requestComparison:"matched", effectComparison:result, movements:[{direction:"sent", amount:{raw:String(observedPaid)}}],
+        }}});
+      } finally { await f.close(); }
     });
 
   it.each([
@@ -467,7 +653,7 @@ describe("qualified Ethereum V4 exchange",()=>{
         topics:[uniswapV4SwapTopic],data:"0x"}]:[])]);
       f.state.predecessor={status:"included",value:included};
       if (observed==="exact") {
-        expect(await f.inspectWithoutDeployment()).toMatchObject({meta:{contractVersion:"2"},data:{status:"included",conditions:null,
+        expect(await f.inspectWithoutDeployment()).toMatchObject({meta:{contractVersion:"5"},data:{status:"included",conditions:null,
           effectComparison:"unavailable",postState:[]}});
       }
       const subject={account:f.account,transactionHash:f.hash};
@@ -646,7 +832,9 @@ describe("qualified Ethereum V4 exchange",()=>{
         const postStateConflict=mode==="changesPostState"||mode==="changesPostStateWithMissingLog";
         const partial=missingLog||mode==="retainsKnownLog"||mode==="losesPostState"||mode==="gainsPostState";
         f.state.receiptAllowanceUnavailable=mode==="gainsPostState";
-        const first=f.include(wire,partial?[original,undecodable]:[original]);
+        const unknownApproval={...original,data:"0x",logIndex:"0x2"};
+        const first=f.include(wire,[original,...(partial?[undecodable]:[]),
+          ...(mode==="retainsKnownLog"||mode==="changesPostStateWithMissingLog"?[unknownApproval]:[])]);
         f.state.predecessor={status:"included",value:first};
         const subject={account:f.account,transactionHash:f.hash};
         if (lateReference) {
@@ -681,6 +869,7 @@ describe("qualified Ethereum V4 exchange",()=>{
         const revision=ledger.revision(f.account);
         const nextLogs: object[] = missingLog ? [] : [original];
         if (partial) nextLogs.push({...undecodable,logIndex:"0x1"});
+        if (mode==="changesPostStateWithMissingLog") nextLogs.push(unknownApproval);
         if (mode==="dropsKnownLog"||mode==="retainsKnownLog") {
           nextLogs.push({...approval("0x"+"be".repeat(20)),logIndex:"0x2"});
         }
@@ -693,7 +882,7 @@ describe("qualified Ethereum V4 exchange",()=>{
         const response=await f.app.activity.inspect(subject,signal);
         const current=await f.app.activity.get(subject);
         if (current?.inspection?.data.status!=="included") throw Error("Expected a current inclusion.");
-        if (postStateConflict) {
+        if (postStateConflict||mode==="dropsKnownLog") {
           expect(response).toMatchObject({status:"unavailable",observation:"included",recorded:true,failure:{error:{code:"source_inconsistent"}}});
         } else {
           expect(response).toMatchObject({status:"observed",observation:"included",recorded:true});
@@ -953,12 +1142,7 @@ describe("qualified Ethereum V4 exchange",()=>{
         return source.status==="available" && changed?.status==="available"
           ? {...source,value:{...source.value,snapshot:changed.value}} : source;
       }},
-      domains:{exchange:f.app.exchange,signing:f.app.signing,
-        wallet:{prepareReview:unexpected,discardPreparedReview:unexpected,getReviewSource:unexpected,getAccountSelection:unexpected,
-          selectAccount:unexpected,review:unexpected,decide:unexpected,get:unexpected,readStoredOperation:unexpected,
-          getPresentation:unexpected,cancel:unexpected},
-        token:{prepareReview:unexpected,discardPreparedReview:unexpected,getReviewSource:unexpected,review:unexpected,
-          decide:unexpected,readStoredOperation:unexpected}},
+      domains:cardDomains(f.app),
     });
     try{
       const command=f.request("buy","sent");
@@ -1020,4 +1204,368 @@ describe("qualified Ethereum V4 exchange",()=>{
     } finally {await f.close();}
   });
 
+});
+
+describe("Ethereum receipt evidence across execution settings", () => {
+  it.each([
+    {firstQualified:false, nextQualified:true, kind:"transfer", missing:false},
+    {firstQualified:true, nextQualified:false, kind:"transfer", missing:false},
+    {firstQualified:true, nextQualified:true, kind:"transfer", missing:false},
+    {firstQualified:false, nextQualified:false, kind:"transfer", missing:false},
+    {firstQualified:false, nextQualified:true, kind:"approval", missing:false},
+    {firstQualified:true, nextQualified:false, kind:"approval", missing:false},
+    {firstQualified:true, nextQualified:true, kind:"approval", missing:false},
+    {firstQualified:false, nextQualified:false, kind:"approval", missing:false},
+    {firstQualified:false, nextQualified:true, kind:"transfer", missing:true},
+    {firstQualified:true, nextQualified:false, kind:"approval", missing:true},
+  ] as const)("compares USDC $kind with modes $firstQualified/$nextQualified and missing scope=$missing", async scenario => {
+    const f = await setup();
+    const subject = {account:f.account, transactionHash:f.hash};
+    let app = f.app;
+    const restart = async (qualified: boolean) => {
+      await app.close();
+      await f.ledger.reopen();
+      app = f.createApp(qualified);
+    };
+    try {
+      if (scenario.kind === "approval") f.state.erc20 = 0n;
+      const review = await app.exchange.start(scenario.kind === "approval" ? f.request("buy","sent") : f.request("sell","received"),signal);
+      if (review.state !== "ready_for_wallet_review") throw new Error("Expected an Ethereum Review.");
+      const wire = serializeDynamicFeeRequest(f.tx.simulate.mock.calls[0]![2]);
+      const manager = deployment.poolManager;
+      const transfer = (from: string, to: string, index: string, data: string) => ({address:usdc,
+        topics:[keccak256FromUtf8("Transfer(address,address,uint256)"),slotWord(from),slotWord(to)],
+        data, logIndex:index});
+      const twenty = f.codec.encodeParameters([{type:"uint256"}],[20n]);
+      const incoming = transfer(manager,f.account.address,"0x0",twenty);
+      const outgoing = transfer(f.account.address,manager,"0x2",scenario.missing ? "0x" : twenty);
+      const approval = {address:usdc, topics:[keccak256FromUtf8("Approval(address,address,uint256)"),
+        slotWord(f.account.address),slotWord(deployment.permit2)],
+        data:f.codec.encodeParameters([{type:"uint256"}],[10n]),logIndex:"0x0"};
+      const swap = {address:manager,topics:[uniswapV4SwapTopic,ethereumEthUsdcPool.poolId,slotWord(deployment.router)],
+        data:f.codec.encodeParameters(["int128","int128","uint160","uint128","int24","uint24"].map(type=>({type})),[-8n,20n,1n<<96n,100n,0,500]),logIndex:"0x1"};
+      const unrelated = {address:deployment.permit2,topics:[keccak256FromUtf8("Approval(address,address,address,uint160,uint48)")],data:"0x",logIndex:"0x3"};
+      f.state.walletResponse = {status:"hash_returned",transactionHash:f.hash};
+      f.tx.readTransaction.mockRejectedValueOnce(new ChainOperationError("chain_response_unavailable"));
+      expect(await app.exchange.confirm({review,initiatedBy:"cli"},signal)).toMatchObject({outcome:{recording:"recorded",lookup:"failed"}});
+
+      await restart(scenario.firstQualified);
+      f.state.receiptFinality = "safe";
+      f.state.predecessor = {status:"included",value:f.include(wire,[...(scenario.kind === "transfer" ? [incoming,swap] : [approval]),unrelated])};
+      expect(await app.activity.inspect(subject,signal)).toMatchObject({status:"observed",recorded:true});
+      const original = app.activity.get(subject);
+      expect(original?.inspection?.meta.contractVersion).toBe(scenario.firstQualified ? "4" : "5");
+      if (!scenario.firstQualified) {
+        if (!original?.inspection || !("usdcLogCoverage" in original.inspection.data)) {
+          throw new Error("Expected admitted USDC log scope.");
+        }
+        const {usdcLogCoverage, ...withoutCoverage} = original.inspection.data;
+        expect(usdcLogCoverage).toEqual({transfers:true,approvals:true});
+        for (const data of [withoutCoverage, {...withoutCoverage,usdcLogCoverage:{transfers:false,approvals:true}}]) {
+          expect(activityTransactionRecordSchema.safeParse({...original,inspection:{...original.inspection,data}}).success).toBe(false);
+        }
+      }
+
+      await restart(scenario.nextQualified);
+      const ledger = f.ledger.database.transactionLedgerStore();
+      const revision = ledger.revision(f.account);
+      expect(ledger.listReconciliation(f.account,null,1)).toHaveLength(1);
+      f.setTime("2026-09-08T00:00:03.000Z");
+      f.state.receiptFinality = "finalized";
+      const changed = scenario.kind === "transfer" ? [incoming,swap,outgoing] : scenario.missing ? [{...approval,data:"0x"}] : [];
+      f.state.predecessor = {status:"included",value:f.include(wire,[...changed,unrelated])};
+      const observed = await app.activity.inspect(subject,signal);
+      const current = app.activity.get(subject);
+      expect(current?.inspection).toEqual(original?.inspection);
+      expect(app.activity.list({account:f.account,cursor:null}).records).toEqual([current]);
+      if (scenario.missing) {
+        expect(observed).toMatchObject({status:"observed",recorded:true,failure:null});
+        expect(current?.finalityUpdate?.claim.finality.status).toBe("finalized");
+      } else {
+        expect(observed).toMatchObject({status:"unavailable",observation:"included",recorded:true,failure:{error:{code:"source_inconsistent"}}});
+        expect(current).toEqual(original);
+        expect(ledger.revision(f.account)).toBe(revision);
+        expect(ledger.listReconciliation(f.account,null,1)).toHaveLength(1);
+      }
+      expect(f.wallet).toHaveBeenCalledOnce();
+    } finally {
+      await app.close();
+      await f.close();
+    }
+  });
+
+  it("keeps the Wallet hash on a conflicting automatic receipt lookup and blocks later reconciliation",async () => {
+    const f=await setup();
+    try {
+      const command=f.request("sell","received");
+      const initial=await f.app.exchange.start(command,signal);
+      if (initial.state!=="ready_for_wallet_review") throw new Error("Expected a ready Review.");
+      const wire=serializeDynamicFeeRequest(f.tx.simulate.mock.calls[0]![2]);
+      const manager=deployment.poolManager;
+      const transfer=(from: string,to: string,index: string)=>({address:usdc,logIndex:index,
+        topics:[keccak256FromUtf8("Transfer(address,address,uint256)"),slotWord(from),slotWord(to)],
+        data:f.codec.encodeParameters([{type:"uint256"}],[20n])});
+      const incoming=transfer(manager,f.account.address,"0x0");
+      const outgoing=transfer(f.account.address,manager,"0x2");
+      const swap={address:manager,logIndex:"0x1",topics:[uniswapV4SwapTopic,ethereumEthUsdcPool.poolId,slotWord(deployment.router)],
+        data:f.codec.encodeParameters(["int128","int128","uint160","uint128","int24","uint24"].map(type=>({type})),[-8n,20n,1n<<96n,100n,0,500])};
+      const unrelated={address:deployment.permit2,logIndex:"0x3",topics:[keccak256FromUtf8("Approval(address,address,address,uint160,uint48)")],data:"0x"};
+      const subject={account:f.account,transactionHash:f.hash};
+      f.state.receiptFinality="safe";
+      f.state.predecessor={status:"included",value:f.include(wire,[incoming,swap,unrelated])};
+      expect(await f.app.activity.inspect(subject,signal)).toMatchObject({status:"observed",recorded:true});
+      const review=await f.app.exchange.start(command,signal);
+      if (review.state!=="ready_for_wallet_review") throw new Error("Expected a new ready Review.");
+      f.wallet.mockImplementationOnce(async () => {
+        f.state.receiptFinality="finalized";
+        f.state.predecessor={status:"included",value:f.include(wire,[incoming,swap,outgoing,unrelated])};
+        return transactionAttempt(f.clock,Promise.resolve({status:"hash_returned",transactionHash:f.hash}));
+      });
+      const result=await f.app.exchange.confirm({review,initiatedBy:"cli"},signal);
+      expect(result).toMatchObject({kind:"wallet_result",outcome:{status:"hash_returned",transactionHash:f.hash,recording:"recorded",lookup:"failed"}});
+      const retained=f.app.activity.get(subject);
+      expect(retained).toMatchObject({origin:{kind:"wallet"},inspection:{data:{finality:{status:"safe"},
+        movements:[{amount:{raw:"20"}}]}},finalityUpdate:null});
+      expect(await f.app.exchange.start(command,signal)).toMatchObject({state:"blocked",failure:{error:{code:"source_inconsistent"}}});
+      expect(f.wallet).toHaveBeenCalledOnce();
+      expect(f.app.activity.get(subject)).toEqual(retained);
+    } finally { await f.close(); }
+  });
+
+  it.each(["order", "multiplicity"] as const)("retains confirmed USDC Approval %s without log positions",async variant=>{
+    const f=await setup();
+    const ordinary=f.createApp(false);
+    try {
+      f.state.erc20=0n;
+      const review=await f.app.exchange.start(f.request("buy","sent"),signal);
+      if (review.state!=="ready_for_wallet_review") throw new Error("Expected a ready approval Review.");
+      const wire=serializeDynamicFeeRequest(f.tx.simulate.mock.calls[0]![2]);
+      const approval=(spender: string)=>({address:usdc,
+        topics:[keccak256FromUtf8("Approval(address,address,uint256)"),slotWord(f.account.address),slotWord(spender)],
+        data:f.codec.encodeParameters([{type:"uint256"}],[10n])});
+      const first=approval(deployment.permit2);
+      const second=approval(variant==="order" ? deployment.router : deployment.permit2);
+      const subject={account:f.account,transactionHash:f.hash};
+      f.state.receiptFinality="safe";
+      f.state.predecessor={status:"included",value:f.include(wire,[first,second])};
+      expect(await ordinary.activity.inspect(subject,signal)).toMatchObject({status:"observed",recorded:true});
+      const before=ordinary.activity.get(subject);
+      f.state.receiptFinality="finalized";
+      f.state.predecessor={status:"included",value:f.include(wire,variant==="order" ? [second,first] : [first])};
+      expect(await ordinary.activity.inspect(subject,signal)).toMatchObject({status:"unavailable",failure:{error:{code:"source_inconsistent"}}});
+      expect(ordinary.activity.get(subject)).toEqual(before);
+    } finally { await ordinary.close(); await f.close(); }
+  });
+
+  it("records recovered positioned USDC transfers after finalization while preserving the original card", async () => {
+    const f = await setup();
+    const subject = {account:f.account, transactionHash:f.hash};
+    const db = f.ledger.database;
+    db.ownerStore().publishOwner(createOwnerInstanceId(), Buffer.alloc(32, 7).toString("base64url"), f.clock.now());
+    const cards = new PresentationCardApplication({
+      work:new PresentationWorkBudget(), ownerSignal:signal, clock:f.clock,
+      store:db.presentationCardStore(), snapshots:db.presentationSnapshotStore(),
+      admitReviewDiscard:f.app.admitReviewDiscard, reviews:f.app.presentations, domains:cardDomains(f.app),
+      readExecution:{execute:async () => captureCanonicalJson(f.app.activity.get(subject))},
+    });
+    const openCard = async (cardId: ReturnType<typeof createOperationId>) => {
+      const {presentation} = await cards.open({cardId, cardOpenRequestId:createOperationId()});
+      if (presentation.display.kind !== "snapshot") throw new Error("Expected a stored Activity snapshot.");
+      const snapshot = db.presentationSnapshotStore().read(presentation.display.resource.descriptor.snapshotId);
+      if (snapshot.status !== "available") throw new Error("Expected stored snapshot bytes.");
+      return admitSnapshotRecord(snapshot.value).admittedResult;
+    };
+    const publish = async () => (await cards.startRead({capabilityId:"activity.get_transaction", input:subject},signal)).cardId;
+    try {
+      const review = await f.app.exchange.start(f.request("sell","received"),signal);
+      if (review.state !== "ready_for_wallet_review") throw new Error("Expected an Ethereum Review.");
+      const wire = serializeDynamicFeeRequest(f.tx.simulate.mock.calls[0]![2]);
+      const manager = deployment.poolManager;
+      const amount = (raw: bigint) => f.codec.encodeParameters([{type:"uint256"}],[raw]);
+      const transfer = (from: string, to: string, data: string) => ({address:usdc,
+        topics:[keccak256FromUtf8("Transfer(address,address,uint256)"),slotWord(from),slotWord(to)],data});
+      const credit = transfer(manager,f.account.address,amount(20n));
+      const debit = transfer(f.account.address,manager,"0x");
+      const swap = {address:manager,topics:[uniswapV4SwapTopic,ethereumEthUsdcPool.poolId,slotWord(deployment.router)],
+        data:f.codec.encodeParameters(["int128","int128","uint160","uint128","int24","uint24"].map(type=>({type})),
+          [-8n,20n,1n<<96n,100n,0,500])};
+      const first = f.include(wire,[credit,swap,debit]);
+      const transfers = {block:first.block,transactionHash:f.hash,transfers:[
+        {transferIndex:0,from:deployment.router,to:manager,wei:parseUnsignedDecimal("10")},
+        {transferIndex:1,from:manager,to:f.account.address,wei:parseUnsignedDecimal("2")},
+      ]};
+      f.state.predecessor = {status:"included",value:first};
+      f.state.receiptFinality = "safe";
+      f.state.transfers = transfers;
+      f.state.walletResponse = {status:"hash_returned",transactionHash:f.hash};
+      expect(await f.app.exchange.confirm({review,initiatedBy:"cli"},signal)).toMatchObject({outcome:{recording:"recorded",lookup:"completed"}});
+      const partial = f.app.activity.get(subject);
+      expect(partial?.inspection).toMatchObject({meta:{contractVersion:"4"},data:{effectComparison:"unavailable",
+        eventCoverage:"unavailable",movements:[{amount:{raw:"20"}}]}});
+      const partialCard = await publish();
+
+      f.setTime("2026-09-08T00:00:02.000Z");
+      f.state.transfers = null;
+      f.state.receiptFinality = "finalized";
+      const observed = {status:"observed",observation:"included",recorded:true,failure:null};
+      expect(await f.app.activity.inspect(subject,signal)).toMatchObject(observed);
+      const finalized = f.app.activity.get(subject);
+      expect(finalized?.inspection).toEqual(partial?.inspection);
+      expect(finalized?.finalityUpdate?.claim.finality.status).toBe("finalized");
+      const store = db.transactionLedgerStore();
+      expect(store.listReconciliation(f.account,null,1)).toHaveLength(0);
+      const revision = store.revision(f.account);
+
+      f.setTime("2026-09-08T00:00:03.000Z");
+      f.state.transfers = transfers;
+      f.state.receiptFinality = "safe";
+      f.state.predecessor = {status:"included",value:f.include(wire,[{...credit,data:amount(21n)},swap,{...debit,data:amount(2n)}])};
+      expect(await f.app.activity.inspect(subject,signal)).toMatchObject({status:"unavailable",observation:"included",recorded:true,
+        failure:{error:{code:"source_inconsistent"}}});
+      expect(f.app.activity.get(subject)).toEqual(finalized);
+      expect(store.revision(f.account)).toBe(revision);
+
+      f.setTime("2026-09-08T00:00:04.000Z");
+      f.state.predecessor = {status:"included",value:f.include(wire,[credit,swap,{...debit,data:amount(1n)}])};
+      expect(await f.app.activity.inspect(subject,signal)).toMatchObject(observed);
+      const recovered = f.app.activity.get(subject);
+      expect(recovered?.inspection).toMatchObject({data:{effectComparison:"mismatched",eventCoverage:"complete",
+        movements:[{amount:{raw:"19"}}]}});
+      expect(recovered?.finalityUpdate).toEqual(finalized?.finalityUpdate);
+      expect(f.app.activity.list({account:f.account,cursor:null}).records).toEqual([recovered]);
+      expect(await openCard(await publish())).toEqual(recovered);
+      expect(await openCard(partialCard)).toEqual(partial);
+    } finally {
+      await cards.close();
+      await f.close();
+    }
+  });
+
+  it("preserves distinct evidence, accepts a complete or equivalent reread, and reopens each original card", async () => {
+    const f = await setup();
+    const subject = {account:f.account, transactionHash:f.hash};
+    const list = {account:f.account, cursor:null};
+    let app = f.app;
+    let cards: PresentationCardApplication | undefined;
+    const reopen = async (execution: boolean) => {
+      await cards?.close();
+      cards = undefined;
+      await app.close();
+      await f.ledger.reopen();
+      app = f.createApp(execution);
+    };
+    const cardApplication = () => {
+      const db = f.ledger.database;
+      return cards ??= new PresentationCardApplication({
+        work:new PresentationWorkBudget(), ownerSignal:signal, clock:f.clock,
+        store:db.presentationCardStore(), snapshots:db.presentationSnapshotStore(),
+        admitReviewDiscard:app.admitReviewDiscard, reviews:app.presentations, domains:cardDomains(app),
+        readExecution:{execute:async input => {
+          expect(input).toEqual({capabilityId:"activity.get_transaction", input:subject});
+          return captureCanonicalJson(app.activity.get(subject));
+        }},
+      });
+    };
+    const openCard = async (cardId: ReturnType<typeof createOperationId>) => {
+      const {presentation} = await cardApplication().open({cardId, cardOpenRequestId:createOperationId()});
+      if (presentation.display.kind !== "snapshot") throw new Error("Expected a stored Activity snapshot.");
+      const original = f.ledger.database.presentationSnapshotStore().read(presentation.display.resource.descriptor.snapshotId);
+      if (original.status !== "available") throw new Error("Expected the original snapshot bytes.");
+      return admitSnapshotRecord(original.value).admittedResult;
+    };
+    const publish = async () => (await cardApplication().startRead(
+      {capabilityId:"activity.get_transaction", input:subject}, signal)).cardId;
+    try {
+      f.ledger.database.ownerStore().publishOwner(createOwnerInstanceId(), Buffer.alloc(32, 7).toString("base64url"), f.clock.now());
+      const review = await app.exchange.start(f.request("sell","received"), signal);
+      if (review.state !== "ready_for_wallet_review") throw new Error("Expected the ETH/USDC review.");
+      const wire = serializeDynamicFeeRequest(f.tx.simulate.mock.calls[0]![2]);
+      f.state.walletResponse = {status:"hash_returned", transactionHash:f.hash};
+      f.tx.readTransaction.mockRejectedValueOnce(new ChainOperationError("chain_response_unavailable"));
+      expect(await app.exchange.confirm({review, initiatedBy:"cli"}, signal)).toMatchObject({
+        kind:"wallet_result", outcome:{status:"hash_returned", recording:"recorded", lookup:"failed"},
+      });
+
+      const included = f.include(wire, [
+        {address:usdc, topics:[keccak256FromUtf8("Transfer(address,address,uint256)"),
+          slotWord(deployment.poolManager), slotWord(f.account.address)], data:f.codec.encodeParameters([{type:"uint256"}],[20n])},
+        {address:deployment.poolManager, topics:[uniswapV4SwapTopic, ethereumEthUsdcPool.poolId, slotWord(deployment.router)],
+          data:f.codec.encodeParameters(["int128","int128","uint160","uint128","int24","uint24"].map(type=>({type})),
+            [-8n,20n,1n<<96n,100n,0,500])},
+      ]);
+      f.state.predecessor = {status:"included", value:included};
+      f.state.receiptFinality = "safe";
+      await reopen(false);
+      const accepted = {status:"observed", observation:"included", recorded:true, failure:null};
+      expect(await app.activity.inspect(subject,signal)).toMatchObject(accepted);
+      const ordinary = app.activity.get(subject);
+      expect(ordinary?.inspection?.data).toMatchObject({effectComparison:"unavailable",
+        movements:[{amount:{raw:"20", decimals:{status:"available", value:"6"}}}]});
+      const ordinaryCard = await publish();
+      expect(await openCard(ordinaryCard)).toEqual(ordinary);
+
+      await reopen(true);
+      f.state.transfers = {block:included.block, transactionHash:f.hash, transfers:[
+        {transferIndex:1, from:deployment.router, to:deployment.poolManager, wei:parseUnsignedDecimal("10")},
+        {transferIndex:2, from:deployment.poolManager, to:f.account.address, wei:parseUnsignedDecimal("2")},
+      ]};
+      f.state.receiptDecimals = null;
+      f.setTime("2026-09-08T00:00:01.000Z");
+      expect(await app.activity.inspect(subject,signal)).toMatchObject(accepted);
+      expect(app.activity.get(subject)).toEqual(ordinary);
+
+      f.state.receiptDecimals = "6";
+      f.state.receiptAllowanceUnavailable = true;
+      expect(await app.activity.inspect(subject,signal)).toMatchObject(accepted);
+      const qualified = app.activity.get(subject);
+      expect(qualified?.inspection?.data).toMatchObject({effectComparison:"unavailable", nativeSwap:{transfers:f.state.transfers},
+        positionedLogs:[{logIndex:"0"},{logIndex:"1"}], tokenUnitReads:[{status:"observed",value:"6"}]});
+
+      // The new observation has the same facts and a later independent source time.
+      f.setTime("2026-09-08T00:00:02.000Z");
+      expect(await app.activity.inspect(subject,signal)).toMatchObject(accepted);
+      const equivalent = app.activity.get(subject);
+      if (qualified?.inspection?.data.status !== "included" || equivalent?.inspection?.data.status !== "included") {
+        throw new Error("Expected both observed receipts.");
+      }
+      expect(equivalent.inspection.data.nativeSwap).toEqual(qualified.inspection.data.nativeSwap);
+      expect(equivalent.inspection.data.quantityObservationId).not.toBe(qualified.inspection.data.quantityObservationId);
+      const qualifiedCard = await publish();
+      expect(await openCard(qualifiedCard)).toEqual(equivalent);
+
+      await reopen(false);
+      f.state.receiptFinality = "finalized";
+      expect(await app.activity.inspect(subject,signal)).toMatchObject(accepted);
+      const current = app.activity.get(subject);
+      expect(current?.inspection).toEqual(equivalent.inspection);
+      expect(current?.finalityUpdate?.claim.finality.status).toBe("finalized");
+      expect(app.activity.list(list).records).toEqual([current]);
+      const currentCard = await publish();
+
+      f.state.receiptDecimals = "7";
+      const store = f.ledger.database.transactionLedgerStore();
+      const revision = store.revision(f.account);
+      expect(await app.activity.inspect(subject,signal)).toMatchObject({status:"unavailable", observation:"included", recorded:true,
+        failure:{error:{code:"source_inconsistent"}}});
+      expect(store.revision(f.account)).toBe(revision);
+      expect(app.activity.get(subject)).toEqual(current);
+
+      await reopen(true);
+      const lookups = f.tx.readTransaction.mock.calls.length;
+      const calls = f.calls.length;
+      const traces = f.readTransfers.mock.calls.length;
+      expect(await openCard(ordinaryCard)).toEqual(ordinary);
+      expect(await openCard(qualifiedCard)).toEqual(equivalent);
+      expect(await openCard(currentCard)).toEqual(current);
+      expect(app.activity.list(list).records).toEqual([current]);
+      expect(f.tx.readTransaction).toHaveBeenCalledTimes(lookups);
+      expect(f.calls).toHaveLength(calls);
+      expect(f.readTransfers).toHaveBeenCalledTimes(traces);
+      expect(f.wallet).toHaveBeenCalledOnce();
+    } finally {
+      await cards?.close();
+      await app.close();
+      await f.close();
+    }
+  });
 });

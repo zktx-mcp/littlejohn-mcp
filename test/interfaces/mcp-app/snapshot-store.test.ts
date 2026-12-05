@@ -361,7 +361,7 @@ describe("presentation snapshot store", () => {
     } finally { raw.close(); }
   });
 
-  it("allows history past the former row quota, exact reuse and restart", async () => {
+  it("reuses matching snapshots in a large history and reads them after restart", async () => {
     const {database, path} = await openDatabase(); const raw = new Database(path);
     try {
       const result = fixtureResult(Buffer.from("{}"));
@@ -377,7 +377,7 @@ describe("presentation snapshot store", () => {
     } finally {raw.close();}
   });
 
-  it("allows valid retained bytes past the former aggregate quota without global admission", async () => {
+  it("admits a new snapshot when retained snapshots exceed 512 MiB in total", async () => {
     const {database, path} = await openDatabase(); const raw = new Database(path);
     try {
       const common = fixtureResult(Buffer.from(`"${" ".repeat(8_388_605)}"`));

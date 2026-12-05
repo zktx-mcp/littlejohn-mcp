@@ -722,9 +722,8 @@ export const assertPackagedCanonicalReadSchemas = (tools) => {
     if (tool === undefined) throw new TypeError("Packaged MCP tool registry is incomplete.");
     return tool;
   });
-  // W4 adds a separate immutable reference transport branch. Preserve the
-  // accepted input/canonical-success/failure schema digest, rather than
-  // replacing its expected value with a digest copied from the new output.
+  // Check the snapshot reference separately so the digest covers the input,
+  // canonical success and failure schemas.
   const canonicalSchemaTools = exactSchemaTools.map(tool => {
     const output = tool.outputSchema;
     const alternatives = output["anyOf"];
@@ -976,6 +975,7 @@ const stockTokenTradeHistorySummary = (success, span) => {
   } else {
     lines.push(
       `Latest chart close: ${latest.close.numerator} / ${latest.close.denominator} USDG`,
+      "Latest candle volume: 0.000002 AAPL, 0.000003 USDG",
       `Trades observed: ${latest.observedStart} to ${latest.observedEnd}`,
     );
   }
@@ -2596,7 +2596,7 @@ export const verifyPackagedIntegration = async (prepared) => {
     ]) {
       const created = await appMcp.callTool("presentation_start_read", {capabilityId,input});
       const snapshot = await admitPackagedAppCreatingResult(appMcp, created, `Packaged ${capabilityId} card`);
-      if (snapshot.descriptor.contractId !== capabilityId || snapshot.descriptor.contractVersion !== "4" ||
+      if (snapshot.descriptor.contractId !== capabilityId || snapshot.descriptor.contractVersion !== "6" ||
           independentCanonicalJson(snapshot.value) !== independentCanonicalJson(expected)) {
         throw new TypeError("Packaged Activity card lost its installed ledger contract.");
       }

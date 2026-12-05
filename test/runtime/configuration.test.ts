@@ -51,6 +51,29 @@ describe("Runtime RPC configuration", () => {
     expect(String(failure.stack)).not.toContain(value);
   });
 
+  it("enables the Ethereum swap trace only when the configured endpoint and exact tracer are present", () => {
+    const endpoint = {LITTLEJOHN_MCP_ETHEREUM_RPC_URL: "https://ethereum.example/"};
+    expect(readRuntimeConfiguration({}).ethereumRpc).toBeUndefined();
+    expect(readRuntimeConfiguration(endpoint).ethereumRpc).not.toHaveProperty("swapTrace");
+    const enabled = readRuntimeConfiguration({...endpoint, LITTLEJOHN_MCP_ETHEREUM_SWAP_TRACE: "flatCallTracer"});
+    expect(enabled.ethereumRpc?.swapTrace).toBe("flatCallTracer");
+    expect(enabled.rpc).not.toHaveProperty("swapTrace");
+    for (const environment of [
+      {LITTLEJOHN_MCP_ETHEREUM_SWAP_TRACE: "flatCallTracer"},
+      {...endpoint, LITTLEJOHN_MCP_ETHEREUM_SWAP_TRACE: ""},
+      {...endpoint, LITTLEJOHN_MCP_ETHEREUM_SWAP_TRACE: "flatCallTracer "},
+      {...endpoint, LITTLEJOHN_MCP_ETHEREUM_SWAP_TRACE: "callTracer"},
+      {...endpoint, LITTLEJOHN_MCP_ETHEREUM_SWAP_TRACE: "secret-value"},
+    ]) {
+      let failure: Error | undefined;
+      try { readRuntimeConfiguration(environment); }
+      catch (error) { failure = getInvalidRpcConfigurationError(error); }
+      expect(failure?.message).toBe(
+        "LITTLEJOHN_MCP_ETHEREUM_SWAP_TRACE requires flatCallTracer and a configured LITTLEJOHN_MCP_ETHEREUM_RPC_URL.",
+      );
+    }
+  });
+
   it("keeps network projections out of Runtime state while preserving exact identity", () => {
     const exactUri = "https://user:password@rpc.example/private?key=secret";
     const configuration = readRuntimeConfiguration({ LITTLEJOHN_MCP_RPC_URL: exactUri });

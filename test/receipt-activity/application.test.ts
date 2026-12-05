@@ -29,7 +29,7 @@ const reconcile = async (test: Awaited<ReturnType<typeof fixture>>) => {
 };
 const qty = (value: string | bigint) => `0x${BigInt(value).toString(16)}`;
 describe("transaction ledger and receipt process", () => {
-  it("admits history beyond the former ledger quota and rejects corrupt or orphaned rows only when consumed", async () => {
+  it("reads a large ledger and rejects corrupt or orphaned rows when accessed", async () => {
     const test = await fixture(); const raw = new Database(test.path);
     try {
       test.receive(); const original = test.activity.get(test.reference.account, test.hash)!;

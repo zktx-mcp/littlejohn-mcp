@@ -176,7 +176,7 @@ describe("canonical primitives", () => {
   });
 
   it("orders Unicode by code-point sequence", () => {
-    const values = ["", "a", "aa", "\u{10000}", "\uffff", "\ud800", "\udfff", "😀", "😀a"];
+    const values = ["", "a", "aa", "\u{10000}", "\uffff", "\ud800", "\udfff", "\u{1f600}", "\u{1f600}a"];
     const reference = (left: string, right: string): number => {
       const a = Array.from(left, (character) => character.codePointAt(0) as number);
       const b = Array.from(right, (character) => character.codePointAt(0) as number);
@@ -213,7 +213,7 @@ describe("canonical primitives", () => {
         expect(isSafeSingleLineText(`safe${String.fromCodePoint(codePoint)}text`)).toBe(false);
       }
     }
-    expect(isSafeSingleLineText("safe text 😀")).toBe(true);
+    expect(isSafeSingleLineText("safe text \u{1f600}")).toBe(true);
   });
 
   it("rejects ill-formed Unicode before canonical text and JSON encoding", () => {
@@ -224,7 +224,7 @@ describe("canonical primitives", () => {
     expect(isSafeSingleLineText(`safe${high}text`)).toBe(false);
     expect(() => canonicalJsonStringify({ value: high })).toThrow("ill-formed Unicode");
     expect(() => canonicalJsonStringify({ [low]: "value" })).toThrow("ill-formed Unicode keys");
-    expect(canonicalJsonStringify({ value: "safe text 😀" })).toBe('{"value":"safe text 😀"}');
+    expect(canonicalJsonStringify({ value: "safe text \u{1f600}" })).toBe('{"value":"safe text \u{1f600}"}');
   });
 
   it("enforces each text boundary in its declared unit", () => {
@@ -233,7 +233,7 @@ describe("canonical primitives", () => {
     expect(snakeCaseCodeSchema.safeParse("a".repeat(64)).success).toBe(true);
     expect(snakeCaseCodeSchema.safeParse("a".repeat(65)).success).toBe(false);
 
-    const astralCharacter = "😀";
+    const astralCharacter = "\u{1f600}";
     expect(generalSingleLineTextSchema.safeParse(astralCharacter.repeat(512)).success).toBe(true);
     expect(generalSingleLineTextSchema.safeParse(astralCharacter.repeat(513)).success).toBe(false);
     expect(warningMessageSchema.safeParse(astralCharacter.repeat(256)).success).toBe(true);

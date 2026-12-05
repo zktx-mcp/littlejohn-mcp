@@ -276,6 +276,7 @@ export const deriveRuntimeConfigurationMac = (
     ...(configuration.ethereumRpc === undefined ? [] : [
       Buffer.from(readRuntimeChainConfiguration(configuration.ethereumRpc.chain).chainId, "utf8"),
       readConfiguredRpcEndpoint(configuration.ethereumRpc.endpoint).exactUtf8,
+      ...(configuration.ethereumRpc.swapTrace === undefined ? [] : [Buffer.from(configuration.ethereumRpc.swapTrace, "utf8")]),
     ]),
   ]);
   try {

@@ -319,7 +319,11 @@ establishes membership status and StockFactory deployment identity requires
 separate verification under [Evidence Policy](EVIDENCE_POLICY.md#robinhood-stock-token-classification).
 Ethereum's registered native ETH/USDC pool supplies a candidate and a spot-price
 read. On either network, current pool state and liquidity require onchain
-reads. Robinhood owns the registered transaction deployments and actions.
+reads. Robinhood uses its registered Stock Token execution deployment.
+The explicitly enabled Ethereum execution profile binds the selected
+Universal Router, Permit2, PoolManager and USDC implementation for native
+ETH/USDC reviews. The package checks contract identities and USDC controls
+at the review block.
 Review separately admits the selected PoolKey, source/code identities, current
 state, quote and simulation before creating a decision.
 

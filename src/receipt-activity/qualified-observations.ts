@@ -40,6 +40,29 @@ export const isQualifiedUsdcUnit = (value: string): boolean => value === String(
 export const isAdmittedReceiptUnit = (read: ReceiptTokenUnitRead | undefined): boolean =>
   read?.status === "observed" && (read.asset.address !== ethereumUsdc.address || isQualifiedUsdcUnit(read.value));
 
+export const usdcLogCoverageSchema = jsonObject({transfers: z.boolean(), approvals: z.boolean()}).strict();
+type UsdcLogCoverage = z.infer<typeof usdcLogCoverageSchema>;
+
+const unreadableErc20Kind = (topic: string | undefined, decoded: boolean) => {
+  if (decoded) return null;
+  if (topic === erc20TransferTopic0) return "transfer";
+  if (topic === erc20ApprovalTopic0) return "approval";
+  return null;
+};
+
+export function ordinaryUsdcLogCoverage(logs: readonly {
+  address: EvmAddress; topics: readonly string[]; decodedEvent: {kind: string};
+}[]): UsdcLogCoverage {
+  let transfers = true, approvals = true;
+  for (const log of logs) {
+    if (log.address !== ethereumUsdc.address) continue;
+    const missing = unreadableErc20Kind(log.topics[0], log.decodedEvent.kind !== "not_decoded");
+    if (missing === "transfer") transfers = false;
+    if (missing === "approval") approvals = false;
+  }
+  return {transfers, approvals};
+}
+
 export function qualifiedReceiptLogFacts(logs: readonly (Omit<PositionedReceiptLog, "topics"> & {
   readonly topics: Readonly<PositionedReceiptLog["topics"]>;
 })[], sender: EvmAddress) {
@@ -62,6 +85,7 @@ export function qualifiedReceiptLogFacts(logs: readonly (Omit<PositionedReceiptL
   const tokenAsset = (address: EvmAddress) => ({kind:"erc20" as const, chainId:ethereumMainnetId, address});
   for (const {log, tokenEvent} of parsed) {
     const {address, topics, data, logIndex} = log;
+    const missing = unreadableErc20Kind(topics[0], tokenEvent !== null);
     const retain = (confirmed: boolean) => {
       const entry = {address, topics:[...topics], data, logIndex};
       relevantLogs.push(entry);
@@ -76,10 +100,10 @@ export function qualifiedReceiptLogFacts(logs: readonly (Omit<PositionedReceiptL
       retain(true);
       events.push({kind:tokenEvent.kind, owner:tokenEvent.owner, spender:tokenEvent.spender,
         amount:{asset:tokenAsset(address), raw:tokenEvent.amountRaw}});
-    } else if (tokenEvent === null && topics[0] === erc20TransferTopic0 && transferAssets.has(address)) {
+    } else if (missing === "transfer" && transferAssets.has(address)) {
       retain(false);
       incompleteTransferAssets.add(address);
-    } else if (tokenEvent === null && topics[0] === erc20ApprovalTopic0 && address === ethereumUsdc.address) {
+    } else if (missing === "approval" && address === ethereumUsdc.address) {
       retain(false);
       erc20ApprovalCoverage = false;
     } else if (address === ethereumV4Execution.poolManager && topics[0] === uniswapV4SwapTopic) {

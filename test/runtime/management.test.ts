@@ -74,7 +74,7 @@ describe("Runtime management result handoff", () => {
     expect(await readdir(directory)).toEqual([]);
   });
 
-  it("serves both networks in one backend and refuses a client with a different Ethereum endpoint", async () => {
+  it("serves both networks in one backend and refuses an incompatible Ethereum endpoint or trace mode", async () => {
     const directory = await mkdtemp(join(tmpdir(), "littlejohn-networks-"));
     cleanup.push(() => rm(directory, {recursive: true, force: true}));
     const environment = {LITTLEJOHN_MCP_DATA_DIR: directory, LITTLEJOHN_MCP_RPC_URL: "https://robinhood.example/",
@@ -108,9 +108,13 @@ describe("Runtime management result handoff", () => {
         body: {chainId, account: {kind: "address", address: "0x" + "11".repeat(20)}, includeNative: true, tokens: [], block: {kind: "latest"}}});
       expect(result).toMatchObject({status: 200, body: {data: {block: {chainId}, native: {amount: {raw, asset: {chainId}}}}, meta: {chainId}}});
     }
-    await expect(runRuntimeManagement({kind: "status", json: true}, undefined,
-      {...environment, LITTLEJOHN_MCP_ETHEREUM_RPC_URL: "https://different.example/"}))
-      .rejects.toMatchObject({failure: {error: {code: "port_conflict"}}});
+    for (const different of [
+      {...environment, LITTLEJOHN_MCP_ETHEREUM_RPC_URL: "https://different.example/"},
+      {...environment, LITTLEJOHN_MCP_ETHEREUM_SWAP_TRACE: "flatCallTracer"},
+    ]) {
+      await expect(runRuntimeManagement({kind: "status", json: true}, undefined, different))
+        .rejects.toMatchObject({failure: {error: {code: "port_conflict"}}});
+    }
   });
 
   it("reads the selected Ethereum archive through CLI, MCP and an offline-reopened card", async () => {

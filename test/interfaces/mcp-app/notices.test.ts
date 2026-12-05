@@ -246,7 +246,7 @@ describe("complete App notice carriage", () => {
   });
 
   it("preserves delimiter and resource-attribute text without creating markup", () => {
-    const text = 'Copyright 🧭 & <text> "quoted" \'single\'\n</pre></template><script src="https://example.invalid/a"></script>';
+    const text = 'Copyright \u{1f9ed} & <text> "quoted" \'single\'\n</pre></template><script src="https://example.invalid/a"></script>';
     const html = mcpAppNoticesTemplate(text);
     const document = parseHtml(html);
     expect(document.querySelector("template")?.content.textContent).toBe(text);

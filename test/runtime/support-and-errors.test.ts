@@ -1,5 +1,5 @@
 import { priceInterfaceManifest } from "../market-prices/interface-fixture.js";
-import { uniswapV4PackageDescriptor, uniswapV4ActionSupport } from "../../src/protocols/uniswap-v4/register.js";
+import { uniswapV4PackageDescriptor } from "../../src/protocols/uniswap-v4/register.js";
 import { officialAssetErrorRegistry } from "../../src/registry/error-registry.js";
 import { officialAssetInterfaceErrorMappings } from "../../src/registry/errors.js";
 import { createHash } from "node:crypto";
@@ -240,9 +240,8 @@ describe("runtime support manifest authority", () => {
       ],
       [
         interfaceCapabilityCatalogSchema,
-        // Version 4 adds one enum entry and one digit to each projected schema URN pattern.
-        3_306,
-        "0bf88673ff3c70a74277ecebc147d960983599a7cc8307425a2dfefb8182e3af",
+        3_320,
+        "02d0eea0e7ab52429b4b2e1670548d8519757f218d5f8f591d4a7281e6299918",
       ],
     ] as const) {
       const projection = outputSchema(schema);
@@ -457,7 +456,14 @@ describe("runtime support manifest authority", () => {
       supportLevel: uniswapV3PackageRegistration.package.supportLevel,
       identityEvidence: uniswapV3PackageRegistration.package.identityEvidence,
     }, { protocolId: uniswapV4PackageDescriptor.protocolId, supportLevel: uniswapV4PackageDescriptor.supportLevel, identityEvidence: uniswapV4PackageDescriptor.identityEvidence }]);
-    expect(protocolSnapshot.transactionActions).toEqual(uniswapV4ActionSupport);
+    expect(protocolSnapshot.transactionActions).toEqual(
+      ["exchange.received_quantity", "exchange.router_allowance", "exchange.sent_quantity", "exchange.token_allowance"].flatMap(actionId =>
+        ["eip155:1", "eip155:4663"].map(chainId => ({actionId, chainId, contractVersion: "1", protocolId: "uniswap_v4", supportLevel: "L2_reviewed"}))),
+    );
+    const actions = protocolSnapshot.transactionActions;
+    expect(runtimeSupportManifestSchema.safeParse({
+      ...protocolSnapshot, transactionActions: [actions[0], actions[0], ...actions.slice(1)],
+    }).success).toBe(false);
     expect(() => runtimeSupportManifestSchema.parse({
       ...protocolSnapshot,
       protocols: protocolSnapshot.protocols.map((entry) => {
@@ -665,7 +671,7 @@ describe("interface error authority", () => {
     expect(stockTokenTradeHistoryInterfaceErrorMappings).toBe(officialAssetInterfaceErrorMappings);
   });
 
-  it("matches the complete WU2 error projection fixed by the accepted plan", () => {
+  it("maps each runtime error to its HTTP status, problem title and CLI exit code", () => {
     expect(runtimeInterfaceErrorMappings.values()).toEqual([
       { code: "invalid_input", httpStatus: 400, problemTitle: "Invalid request", cliExitCode: 2 },
       { code: "internal_error", httpStatus: 500, problemTitle: "Internal error", cliExitCode: 1 },

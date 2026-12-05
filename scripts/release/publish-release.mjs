@@ -13,8 +13,7 @@ import {
 import { readJsonFile, runCommand } from "./release-support.mjs";
 
 const verificationAttempts = 12;
-// The Sui release flow budgets 20 minutes for public npm visibility and
-// polls at most twice per minute. This is a CI budget, not an npm SLA.
+// Bound the time CI spends waiting for a published version to become visible on npm.
 const npmPublicationTimeoutMs = 20 * 60_000;
 const npmPollIntervalMs = 30_000;
 const npmRequestTimeoutMs = 10_000;

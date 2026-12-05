@@ -979,7 +979,8 @@ export const createMcpServer = (
       "Keep prices, charts, transaction lookups and wallet requests on the selected network. If the requested tool or market is unavailable there, report it without substituting another network or asset.",
       `${marketAssetsInterface.mcp.name}: ${marketAssetsInterface.mcp.description}`,
       `${poolPricesInterface.mcp.name}: ${poolPricesInterface.mcp.description}`,
-      "Trade-history charts and exchange reviews are available on Robinhood Chain only. An Ethereum ETH/USDC history request reports that its archive is not connected.",
+      `${stockTokenTradeHistoryInterface.mcp.name}: ${stockTokenTradeHistoryInterface.mcp.description}`,
+      `${exchangeBindings.start.mcp.name}: ${exchangeBindings.start.mcp.description}`,
       "Inspect token contracts, including scoped official-asset membership and deployment identity when established by their evidence. This does not establish token safety. Confirmation-dependent account token selection and wallet connection management changes require a direct App or interactive CLI decision. Models cannot sign or authorize transactions. A direct App or interactive CLI decision is required before requesting a transaction in the external Wallet.",
     ].join(" "),
   });

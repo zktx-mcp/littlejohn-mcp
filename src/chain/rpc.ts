@@ -475,7 +475,7 @@ const readBoundedBody = async (response: Response, signal: AbortSignal): Promise
 const parseResponseValue = (
   parsed: unknown,
   expectedId: string,
-  method: ChainRpcMethod,
+  method: ChainRpcMethod | "debug_traceTransaction",
 ): unknown => {
   if (!isPlainObject(parsed) || parsed["jsonrpc"] !== "2.0" || parsed["id"] !== expectedId) {
     throw new ChainRpcError("source_inconsistent");
@@ -511,6 +511,7 @@ const parseResponseValue = (
 
   const code = rpcError["code"] as number;
   if (code === limitExceededRpcCode) throw new ChainRpcError("rate_limited");
+  if (method === "debug_traceTransaction") throw new ChainRpcError("source_unavailable");
   if ((method === "eth_call" || method === "eth_estimateGas") && code === 3) {
     if (errorKeys.length !== 3 || !canonicalRpcBytes(rpcError["data"])) {
       throw new ChainRpcError("source_inconsistent");
@@ -527,7 +528,7 @@ const parseResponseValue = (
 const parseResponse = (
   body: string,
   expectedId: string,
-  method: ChainRpcMethod,
+  method: ChainRpcMethod | "debug_traceTransaction",
 ): unknown => {
   let parsed: unknown;
   try { parsed = JSON.parse(body) as unknown; }
@@ -579,15 +580,13 @@ const parseBatchResponse = (
   }));
 };
 
-export const createBoundedRpcRequester = (
-  options: BoundedRpcRequesterOptions,
-): RpcRequester => {
+const createBoundedRpcTransport = (options: BoundedRpcRequesterOptions) => {
   const { fetchUrl, authorization } = admitRpcTransportTarget(options.url);
   const fetchFn = options.fetch === undefined ? fetch : options.fetch;
   if (typeof fetchFn !== "function") throw new TypeError("RPC fetch implementation is unavailable.");
   const timeoutMs = parseBoundedInteger(options.timeoutMs, rpcRequestTimeoutMs, rpcRequestTimeoutMs, "RPC timeout");
 
-  const sendBody = async (body: string, signal: AbortSignal): Promise<string> => {
+  return async (body: string, signal: AbortSignal): Promise<string> => {
     if (!(signal instanceof AbortSignal)) throw new TypeError("RPC abort signal is invalid.");
     if (signal.aborted) throw new ChainRpcError("request_aborted");
     const controller = new AbortController();
@@ -650,7 +649,26 @@ export const createBoundedRpcRequester = (
       }
     }
   };
+};
 
+// The optional receipt source has one fixed tracing operation. Normal chain reads
+// retain their existing method allowlist.
+export const createFlatCallTraceReader = (options: BoundedRpcRequesterOptions) => {
+  const sendBody = createBoundedRpcTransport(options);
+  return async (hash: Hash32, signal: AbortSignal): Promise<unknown> => {
+    if (!canonicalRpcHash(hash)) throw new TypeError("Invalid transaction hash.");
+    const id = (nextRequestId++).toString(10);
+    const method = "debug_traceTransaction";
+    const params = [hash, { tracer: "flatCallTracer", tracerConfig: { includePrecompiles: true } }];
+    const body = JSON.stringify({ jsonrpc: "2.0", id, method, params });
+    return parseResponse(await sendBody(body, signal), id, method);
+  };
+};
+
+export const createBoundedRpcRequester = (
+  options: BoundedRpcRequesterOptions,
+): RpcRequester => {
+  const sendBody = createBoundedRpcTransport(options);
   const requester: RpcRequester = {
     async request<Method extends ChainRpcMethod>(
       method: Method,

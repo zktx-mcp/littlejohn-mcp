@@ -431,9 +431,9 @@ export const verifySemanticReadMaximumEnvelopes = async (): Promise<void> => {
   const token = await createInspectionSuccess(undefined, {
     analysis: tokenAnalysis,
     decimals: "255",
-    name: "😀".repeat(128),
+    name: "\u{1f600}".repeat(128),
     runtimeByteLength: String(readCapabilityLimits.runtimeCodeBytes),
-    symbol: "😀".repeat(128),
+    symbol: "\u{1f600}".repeat(128),
     totalSupply: maximumUint256,
     standards: tokenStandardObservationResultSchema.parse({
       asset: { kind: "erc20", chainId: tokenChainId, address: tokenAddress },
@@ -454,7 +454,7 @@ export const verifySemanticReadMaximumEnvelopes = async (): Promise<void> => {
     }),
   });
   expect(token.ok).toBe(true);
-  expect(token.data.metadata.name).toMatchObject({ status: "available", value: "😀".repeat(128) });
+  expect(token.data.metadata.name).toMatchObject({ status: "available", value: "\u{1f600}".repeat(128) });
 
   const pendingProvider = maximumPendingTransaction();
   const pending = await invokeChain(transactionInspectCapability, { transactionHash }, [

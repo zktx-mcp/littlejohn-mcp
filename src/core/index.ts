@@ -30,6 +30,7 @@ export {
   utf8ByteLength,
 } from "./canonical-json.js";
 export type { CanonicalJson } from "./canonical-json.js";
+export { canonicalJsonArrayLengthLimit } from "./canonical-json-limits.js";
 export {
   supportLevelDefinitions,
   supportLevelSchema,

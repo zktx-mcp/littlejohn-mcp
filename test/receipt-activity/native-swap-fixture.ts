@@ -89,7 +89,9 @@ export async function createNativeReceiptFixture(sample: NativeReceiptCase, opti
       };
       const profile: NativeTransferSource = {
         observationAuthority: rpc,
-        async readTransfers(_context, block, transactionHash) {
+        async readTransfers(_context, observed) {
+          const {block, transaction: {transactionHash}} = observed;
+          expect(observed.receipt.transactionIndex).toEqual(included.receipt.transactionIndex);
           expect(block).toEqual(included.block);
           expect(transactionHash).toBe(hash);
           const recipient = sample.wrongRecipient ? other : account.address;

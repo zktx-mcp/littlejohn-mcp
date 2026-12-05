@@ -77,8 +77,7 @@ describe("Runtime client ownership", () => {
     void client.startupFailure.then(() => { fatalStartup = true; });
     await client.start();
     await expect(client.openOwnerSession()).rejects.toMatchObject({ failure: { error: { code: "runtime_state_unavailable" } } });
-    // The accepted 60-second budget may stop before a final 2-second probe
-    // minimum can fit. Neither the old 2-second nor a reset deadline satisfies it.
+    // The shared deadline can expire with less than one probe's minimum budget left.
     expect(clock.now).toBeGreaterThanOrEqual(60000 - 2000);
     expect(clock.now).toBeLessThanOrEqual(60000);
     expect(candidates).toHaveLength(1);

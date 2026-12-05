@@ -41,10 +41,12 @@ function compareQualifiedEffects(value: IncludedReceiptData, expected: Expected,
     if (swaps.some(swap => swap.poolId !== expected.poolId || swap.sender !== expected.router) ||
         swaps.length > 1 || (evidence.swapCoverage && swaps.length === 0)) return "mismatched";
     if (!value.nativeSwap) return "unavailable";
-    const transferUnitsAvailable = unitAvailable && !evidence.incompleteTransferAssets.has(ethereumUsdc.address);
-    const native = compareNativeSwap(expected, value.nativeSwap, evidence.swapCoverage ? swaps[0]?.poolDelta : undefined,
-      transferUnitsAvailable ? tokenDelta(value, expected.tokenIn, "sent") : undefined,
-      transferUnitsAvailable ? tokenDelta(value, expected.tokenOut, "received") : undefined);
+    const tokenDirection = value.nativeSwap.terms.kind === "payout" ? "sent" : "received";
+    const native = compareNativeSwap(expected, value.nativeSwap, swaps[0]?.poolDelta, {
+      unitAvailable,
+      netAmount: evidence.incompleteTransferAssets.has(ethereumUsdc.address)
+        ? undefined : tokenDelta(value, ethereumUsdc.address, tokenDirection),
+    });
     if (native === "mismatched") return native;
     return complete && native === "matched" ? "matched" : "unavailable";
   }
@@ -82,10 +84,15 @@ export const evaluateReceiptEffects = (value: IncludedReceiptData) => {
     if (value.nativeSwap) {
       const poolDelta = swaps[0]!.poolDelta;
       if (!poolDelta) return result("unavailable");
-      const comparison = compareNativeSwap(expected, value.nativeSwap, poolDelta, paid, received);
-      if (comparison !== "matched") return result(comparison);
       const unitsConfirmed = value.postState.every(state => state.status === "observed" && "decimals" in state.balance && state.balance.decimals.status === "available" &&
         isQualifiedUsdcUnit(state.balance.decimals.value));
+      const comparison = compareNativeSwap(expected, value.nativeSwap, poolDelta, {
+        unitAvailable: unitsConfirmed || value.movements.some(({amount}) => amount.asset.kind === "erc20" &&
+          amount.asset.address === ethereumUsdc.address && "decimals" in amount &&
+          amount.decimals.status === "available" && isQualifiedUsdcUnit(amount.decimals.value)),
+        netAmount: value.nativeSwap.terms.kind === "payout" ? paid : received,
+      });
+      if (comparison !== "matched") return result(comparison);
       return result(completeDetails && unitsConfirmed ? "matched" : "unavailable");
     }
     return result(swapAmountsMatch(expected, paid, received) ? "matched" : "mismatched");

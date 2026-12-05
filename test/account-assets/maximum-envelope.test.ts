@@ -29,7 +29,7 @@ const block = {
 };
 const snapshotRevision = Buffer.alloc(16, 1).toString("base64url");
 const selectionSetRevision = Buffer.alloc(16, 2).toString("base64url");
-const maximumText = "🧪".repeat(128);
+const maximumText = "\u{1f9ea}".repeat(128);
 
 const maximumAssets = (count: number) => {
   const members = Array.from({ length: count }, (_, index) => {

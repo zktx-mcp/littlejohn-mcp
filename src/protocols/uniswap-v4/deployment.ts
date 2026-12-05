@@ -70,9 +70,11 @@ export const ethereumEthUsdcPool = deepFreezeValue({
 // block 26,521,155. The live reader must check these identities again.
 export const ethereumV4Execution = deepFreezeValue({
   chainId: ethereumMainnetId,
+  routerVersion: "2.0",
   router: evmAddressSchema.parse("0x66a9893cc07d91d95644aedd05d03f95e1dba8af"),
   permit2: evmAddressSchema.parse("0x000000000022d473030f116ddee9f6b43ac78ba3"),
   quoter: evmAddressSchema.parse("0x52f0e24d1c21c8a0cb1e5a5dd6198556bd9e1203"),
+  positionManager: ethereumV4Addresses.positionManager,
   poolManager: ethereumV4Addresses.poolManager,
   stateView: ethereumV4Addresses.stateView,
   usdcImplementation: evmAddressSchema.parse("0x43506849d7c04f9138d1a2050bbf3a0c054402dd"),

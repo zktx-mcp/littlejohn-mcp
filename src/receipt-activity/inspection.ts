@@ -16,11 +16,11 @@ import { receiptActivityErrorRegistry, ReceiptActivityError } from "./errors.js"
 import { createUniswapV4EventDecoder } from "../protocols/uniswap-v4/events.js";
 import type { UniswapV4ExpectedEffect } from "../protocols/uniswap-v4/effects.js";
 import { nativeAssetUnitFor } from "../registry/native-asset.js";
-import { receiptInspectionCapability, qualifiedReceiptInspectionCapability, receiptInspectionEvidence, admitReceiptInspection, type ReceiptInspectionSuccess } from "./contracts.js";
+import { receiptInspectionCapability, qualifiedReceiptInspectionCapability, ethereumOrdinaryReceiptInspectionCapability, receiptInspectionEvidence, admitReceiptInspection, type ReceiptInspectionSuccess } from "./contracts.js";
 import { receiptInspectionDataSchema, receiptFinalityClaim, receiptQuantityClaim, receiptUnitsClaim, receiptPostStateClaim, compareReceiptRequest, type RawReceiptFacts, type IncludedReceiptData, type ReceiptInspectionInput, type ReceiptUnitValue, type ReceiptAmount } from "./data.js";
 import type { EvmAbiCodec } from "../chain/index.js";
 import { evaluateReceiptEffects, usesQualifiedEthereumReceipt } from "./verification.js";
-import {isQualifiedUsdcUnit, isAdmittedReceiptUnit, qualifiedReceiptLogFacts, type ReceiptTokenUnitRead} from "./qualified-observations.js";
+import {isQualifiedUsdcUnit, isAdmittedReceiptUnit, ordinaryUsdcLogCoverage, qualifiedReceiptLogFacts, type ReceiptTokenUnitRead} from "./qualified-observations.js";
 
 import {nativeV4Currency} from "../protocols/uniswap-v4/identity.js";
 import {ethereumMainnetId, ethereumUsdc} from "../registry/client.js";
@@ -41,7 +41,7 @@ export interface ReceiptDeployment {
 
 export interface NativeTransferSource {
   readonly observationAuthority: ObservationAuthority;
-  readTransfers(context: ChainInvocationContext, block: ChainAnchor, hash: Hash32): Promise<NativeSwapReceipt["transfers"]>;
+  readTransfers(context: ChainInvocationContext, included: NormalizedIncludedTransaction): Promise<NativeSwapReceipt["transfers"]>;
 }
 
 export interface ReceiptInspectionDependencies {
@@ -134,6 +134,8 @@ const factsFromReceipt = (dependencies: ReceiptInspectionDependencies, input: Re
     nonce: transaction.nonce, block, execution: receipt.status, requestComparison, actualRequestCommitment,
     conditions, movements, events, eventCoverage, ...(nativeSwap && {nativeSwap}),
     ...(qualified && {positionedLogs: qualified.relevantLogs, tokenUnitReads: []}),
+    ...(!qualified && block.chainId === ethereumMainnetId && receipt.status === "success" &&
+      {usdcLogCoverage: ordinaryUsdcLogCoverage(receipt.logs)}),
     additionalTokenEffects: movements.some((movement) => !allowed.includes(movement.amount.asset.address)), metadataComplete: false,
     fees: { payer: transaction.from, amount: { asset: { kind: "native", chainId: transaction.chainScope },
       raw: parseUnsignedDecimal((BigInt(receipt.gasUsed) * BigInt(receipt.effectiveGasPrice)).toString()) },
@@ -148,6 +150,8 @@ function recordReceiptObservation(observations: ObservationWriter, target: typeo
   return observations.record(bound.slot, {source, claims: [{role: bound.roles.value, value, ...(chainAnchor && {chainAnchor})}]});
 }
 
+const unavailableTransferReadCodes = new Set(["source_unavailable", "chain_response_unavailable", "rate_limited", "runtime_busy"]);
+
 const readDetails = async (dependencies: ReceiptInspectionDependencies, value: NormalizedIncludedTransaction, initial: Detail, context: ChainInvocationContext,
   observations: ObservationWriter, qualified: boolean, recordInitial: () => void,
   retainDetail: (detail: Detail) => void): Promise<{detail: Detail; failure?: {error: unknown}}> => {
@@ -161,9 +165,17 @@ const readDetails = async (dependencies: ReceiptInspectionDependencies, value: N
   const affected = conditions === null ? [] : conditions.kind === "swap"
     ? [conditions.tokenIn, conditions.tokenOut].filter(address => address !== nativeV4Currency) : [conditions.token];
   const transfers = dependencies.nativeTransfers;
+  let failure: {error: unknown} | undefined;
   let nativeSwap = initial.raw.nativeSwap;
   if (transfers && nativeSwap && initial.raw.execution === "success" && initial.raw.requestComparison === "matched") {
-    const observed = await transfers.readTransfers(context, value.block, initial.raw.transactionHash);
+    let observed: NativeSwapReceipt["transfers"] = null;
+    try {
+      observed = await transfers.readTransfers(context, value);
+    } catch (error) {
+      const code = normalizeReceiptActivityFailure(error, context.signal).error.code;
+      if (!qualified || context.signal.aborted || !unavailableTransferReadCodes.has(code)) throw error;
+      failure = {error};
+    }
     if (observed !== null) {
       const report = nativeTransferReportSchema.parse(captureCanonicalJson(observed));
       if (report.transactionHash !== initial.raw.transactionHash || report.block.chainId !== value.block.chainId ||
@@ -181,7 +193,6 @@ const readDetails = async (dependencies: ReceiptInspectionDependencies, value: N
   const units = new Map<EvmAddress, ReceiptUnitValue["decimals"]>();
   const tokenUnitReads: ReceiptTokenUnitRead[] = [];
   let inconsistentTokenUnits = false;
-  let failure: {error: unknown} | undefined;
   for (const token of qualified ? tokens.sort() : tokens) {
     try {
       const result = await chain.reads.readTokenDecimals(context, block, token);
@@ -292,7 +303,8 @@ export const createReceiptInspector = (dependencies: ReceiptInspectionDependenci
     observeStatus(observed.status);
     const initial = observed.status === "included" ? factsFromReceipt(dependencies, input, observed.value) : undefined;
     const definition = initial && usesQualifiedEthereumReceipt(initial.raw)
-      ? qualifiedReceiptInspectionCapability : receiptInspectionCapability;
+      ? qualifiedReceiptInspectionCapability : initial?.raw.usdcLogCoverage !== undefined
+        ? ethereumOrdinaryReceiptInspectionCapability : receiptInspectionCapability;
     let detailFailure: {error: unknown} | undefined;
     const binding = bindCapability({
       definition, errorRegistry: receiptActivityErrorRegistry,

@@ -812,7 +812,7 @@ describe("WalletConnect public adapter boundary", () => {
           }
         }
       }
-      for (const text of ["a".repeat(512), "a".repeat(513), "😀".repeat(512), "😀".repeat(513)]) {
+      for (const text of ["a".repeat(512), "a".repeat(513), "\u{1f600}".repeat(512), "\u{1f600}".repeat(513)]) {
         created.sdk.sessions = [{ ...session(), namespaces: {
           eip155: { ...namespace(), methods: [text] },
         } }];

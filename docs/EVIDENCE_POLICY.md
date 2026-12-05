@@ -358,9 +358,11 @@ not reconstruct them from `1m` data or chart output.
 
 ### Internal Archive Source
 
-The internal archive source consumes provider revision
-[`db2a56433a39701307353375217998373b50e02d`](https://github.com/zktx-mcp/robinhood-stock-token-index/tree/db2a56433a39701307353375217998373b50e02d).
-It selects the greatest uploaded root and binds every selected state, month and
+The Robinhood archive contract uses provider revision
+[`db2a56433a39701307353375217998373b50e02d`](https://github.com/zktx-mcp/robinhood-token-index/tree/db2a56433a39701307353375217998373b50e02d).
+The [Ethereum archive](https://github.com/zktx-mcp/ethereum-token-index/releases/tag/market-data-catalog)
+publishes the registered native ETH/USDC pool on Ethereum Mainnet.
+Each reader selects its repository's greatest uploaded root and binds every selected state, month and
 resolution member to its physical membership, exact Range and content digests.
 Those three roles and their coverage remain distinct. Stored candles and their
 PoolId provenance pass through unchanged; an older root, packed-asset fallback,
@@ -504,10 +506,10 @@ decision, or safety conclusion.
 
 ## Exchange And Execution Evidence
 
-The V4 catalog identifies candidates only. Current official membership comes
-from Registry's admitted snapshot; execution admission separately uses its
-StockFactory proof, pinned Chain facts and the existing exact contract-analysis
-source. Native decoding, quote conditions and transfer/approval meanings belong
+The V4 catalog identifies candidates only. On Robinhood Chain, current official
+membership comes from Registry's admitted snapshot. Execution admission uses
+StockFactory proof, pinned Chain facts and the contract-analysis source.
+Ethereum native ETH/USDC uses its registered pool and execution identities. Native decoding, quote conditions and transfer/approval meanings belong
 to the protocol owner. Collected market candles never become current execution
 inputs.
 
@@ -517,6 +519,11 @@ request bodies. Its RPC facts, token-unit reads and Registry native-unit definit
 remain separate observations. A preliminary known receipt can survive unavailable
 later token metadata or post-state reads. End-of-block balances and allowances
 corroborate state but cannot stand for transaction-attributable movements.
+Ethereum native transfer evidence uses the same RPC authority as the included
+transaction. The transfer source checks the transaction position and block
+identity of the trace and binds its root call to the observed transaction.
+Only settled internal movements belong in this observation. Unavailable
+coverage leaves those effects unverified.
 
 An observed hash, inclusion, execution status, finality, request comparison and
 effect comparison are separate facts. Finality uses observed canonical tags,

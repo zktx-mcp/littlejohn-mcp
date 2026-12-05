@@ -35,10 +35,10 @@ const define = <Input, Output>(id: string, contractVersion: ContractVersion, inp
   return Object.freeze({ capabilityId: capabilityIdSchema.parse(id), ...applicationContract, applicationContract });
 };
 export const receiptApplicationContracts = Object.freeze({
-  get: define("activity.get_transaction", "4", subject, activityTransactionRecordSchema.nullable(), (input, value) => {
+  get: define("activity.get_transaction", "6", subject, activityTransactionRecordSchema.nullable(), (input, value) => {
     if (value !== null && (!sameEvmAccountIdentity(input.account, value.account) || input.transactionHash !== value.transactionHash)) throw new TypeError("Activity transaction identity changed.");
   }),
-  list: define("activity.list_transactions", "4", listInput, listResult, (input, value) => {
+  list: define("activity.list_transactions", "6", listInput, listResult, (input, value) => {
     if (!sameEvmAccountIdentity(input.account, value.account) || value.records.some((record, index) =>
       !sameEvmAccountIdentity(record.account, input.account) || (index > 0 && record.transactionHash <= value.records[index - 1]!.transactionHash) ||
       (input.cursor !== null && record.transactionHash <= input.cursor.after)) ||

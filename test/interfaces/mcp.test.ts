@@ -180,9 +180,7 @@ class FakeRuntime implements McpServerRuntimePort {
   async dispatchRuntimeRequest(request: RuntimeDispatchRequest): Promise<RuntimeDispatchResponse> {
     this.requests.push(request);
     const result = await this.handler(request);
-    // This fixture supplies admitted domain values. The native transport now
-    // carries them in its declared inline branch; the real reference producer
-    // is exercised by immutable-read.test.ts.
+    // The inline transport branch carries the fixture's admitted domain values.
     return request.path === immutableReadResultIdentity.path && result.status === 200
       ? {status: 200, body: {kind: "inline", result: result.body}} : result;
   }
@@ -752,7 +750,8 @@ describe("MCP binding projection", { timeout: DEFAULT_REQUEST_TIMEOUT_MSEC }, ()
     expect(instructions).toContain("without substituting another network or asset");
     expect(instructions).toMatch(/Ethereum Mainnet catalog is available offline/);
     expect(instructions).toMatch(/configured Ethereum RPC for native ETH\/USDC/);
-    expect(instructions).toContain("Trade-history charts and exchange reviews are available on Robinhood Chain only.");
+    expect(instructions).toContain("Stock Token/USDG on Robinhood Chain and native ETH/USDC on Ethereum Mainnet with a configured Ethereum RPC");
+    expect(instructions).toContain("Robinhood Chain supports USDG/Stock Token reviews. Ethereum Mainnet native ETH/USDC reviews require the Ethereum RPC and explicit flatCallTracer mode.");
     expect(instructions).not.toMatch(/native ETH prices[^.]*unavailable/i);
     expect(instructions).toContain("scoped official-asset membership and deployment identity");
     expect(instructions).toContain("when established by their evidence");

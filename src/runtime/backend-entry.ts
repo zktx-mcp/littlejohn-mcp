@@ -1,6 +1,7 @@
 import { createWalletOwnerApplication } from "../wallet/application.js";
 import { createChainOwnerApplication } from "../chain/application.js";
 import { createInterfaceOwnerApplication } from "../interfaces/application.js";
+import { createEthereumMarketHistoryArchive } from "../stock-token-trade-history/index.js";
 import { LocalRuntime } from "./composition.js";
 import { runBackend } from "./backend.js";
 
@@ -10,6 +11,7 @@ void runBackend({ host: {
 }, createRuntime: onShutdownRequested => LocalRuntime.create({
   walletApplicationFactory: createWalletOwnerApplication,
   chainApplicationFactory: createChainOwnerApplication,
+  ethereumHistoryArchiveFactory: clock => createEthereumMarketHistoryArchive({ clock }),
   interfaceApplicationFactory: createInterfaceOwnerApplication,
   onShutdownRequested,
 }) }).then(code => process.exit(code), () => process.exit(1));

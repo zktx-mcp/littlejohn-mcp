@@ -5,6 +5,7 @@ import {parseEvmAccountIdentity} from "../../src/evm/identities.js";
 import {parseHexBytes, parseHash32} from "../../src/core/index.js";
 import { parseExchangeRequest, resolveExchangeIntent } from "../../src/review/client.js";
 import { createUniswapV4Evm } from "../../src/protocols/uniswap-v4/evm.js";
+import { uniswapV4PackageRegistration } from "../../src/protocols/uniswap-v4/register.js";
 import { uniswapV4PoolCatalog, uniswapV4ContractAddresses } from "../../src/protocols/uniswap-v4/client.js";
 import { defaultStockTokenManifest } from "../../src/registry/default-stock-tokens.js";
 
@@ -49,6 +50,26 @@ const intent = (input: {
 };
 
 describe("Uniswap V4 native exchange profile", () => {
+  it("binds each chain's swap mapping to its own Router deployment and ABI", () => {
+    const deployed = uniswapV4PackageRegistration.package.deployments.filter(item => item.contractRole === "router");
+    expect(deployed.map(({chainId, address}) => [chainId, address])).toEqual([
+      ["eip155:1", "0x66a9893cc07d91d95644aedd05d03f95e1dba8af"],
+      ["eip155:4663", "0x06afba43fd06227fa663b0daecf536f6eaa6bf99"],
+    ]);
+    for (const profile of uniswapV4PackageRegistration.actions.filter(entry => entry.nativeOperation.startsWith("SWAP_"))) {
+      const fields = profile.parameters.map(row => row[0]);
+      if (profile.chainId === "eip155:1") {
+        expect(profile.nativeVersion).toBe("2.0");
+        expect(fields.includes("refundRecipient")).toBe(profile.nativeOperation === "SWAP_EXACT_OUT_SINGLE");
+        expect(fields).not.toContain("minHopPriceX36 / hookData");
+      } else {
+        expect(profile.nativeVersion).toBe("2.1.1");
+        expect(fields).toContain("minHopPriceX36 / hookData");
+        expect(fields).not.toContain("refundRecipient");
+      }
+    }
+  });
+
   it("encodes the native 2.1.1 tuple and fixed settlement independently of its product decoder", () => {
     const selected = intent({ outputRelation: "equal" });
     const call = evm.createSwap(selected);

@@ -73,7 +73,7 @@ describe("card SQLite ownership", () => {
     finally { reopened.close(); }
   });
 
-  it("creates beyond the former retained-row quota without eviction or resetting an existing decision", async () => {
+  it("adds a card to a large history while preserving existing decisions", async () => {
     const test = await setup(); const raw = new Database(test.path);
     try {
       const insert = raw.prepare("INSERT INTO presentation_card(card_id,owner_generation,kind,operation_id,record_json) VALUES (?,?,?,?,?)");

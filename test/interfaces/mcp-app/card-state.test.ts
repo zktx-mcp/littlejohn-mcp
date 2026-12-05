@@ -765,6 +765,19 @@ describe("backend card state", () => {
 });
 
 describe("activity snapshots from the installed ledger contract", () => {
+  it("rejects an unregistered Activity version on an otherwise valid stored snapshot", async () => {
+    const test = await setup();
+    const stored = test.database.presentationSnapshotStore().commit({
+      contractId: "activity.get_transaction", contractVersion: "5",
+      normalizedInput: {account: {chainId: "eip155:1", address: "0x" + "46".repeat(20)}, transactionHash: "0x" + "11".repeat(32)},
+      admittedResult: null,
+    });
+    if (stored.status !== "available") throw new Error("Expected a stored Activity snapshot.");
+    const snapshotId = stored.value.snapshotId;
+    expect(test.database.presentationSnapshotStore().read(snapshotId).status).toBe("available");
+    await expect(test.cards.get({kind: "snapshot", snapshotId})).rejects.toMatchObject({failure: {error: {code: "presentation_inconsistent"}}});
+  });
+
   it("keeps the card made before a late reference and shows the independently compared request on a new card", async () => {
     const f = await createNativeReceiptFixture({name:"late reference",direction:"input",settlement:7,final:2,result:"unavailable"},
       {wallet:false,otherRecipient:true});
@@ -785,7 +798,7 @@ describe("activity snapshots from the installed ledger contract", () => {
     };
     const create = async () => {
       const card = await app.startRead({capabilityId:"activity.get_transaction",input},test.owner.signal);
-      await vi.waitFor(()=>expect(test.database.presentationCardStore().read(card.cardId)).toMatchObject({preparationState:"completed",contractVersion:"4"}));
+      await vi.waitFor(()=>expect(test.database.presentationCardStore().read(card.cardId)).toMatchObject({preparationState:"completed",contractVersion:"6"}));
       return card.cardId;
     };
     try {
@@ -869,12 +882,12 @@ describe("activity snapshots from the installed ledger contract", () => {
       for (const list of [false,true]) {
         const capabilityId = list ? "activity.list_transactions" : "activity.get_transaction";
         const created = await app.startRead({capabilityId,input:list ? {account:f.account,cursor:null} : {account:f.account,transactionHash:f.hash}},test.owner.signal);
-        await vi.waitFor(()=>expect(test.database.presentationCardStore().read(created.cardId)).toMatchObject({preparationState:"completed",contractVersion:"4"}));
+        await vi.waitFor(()=>expect(test.database.presentationCardStore().read(created.cardId)).toMatchObject({preparationState:"completed",contractVersion:"6"}));
         const {display} = (await app.open(anotherOpening(created))).presentation;
         if (display.kind !== "snapshot") throw new Error("Missing activity snapshot");
         const snapshot = test.database.presentationSnapshotStore().read(display.resource.descriptor.snapshotId);
         if (snapshot.status !== "available") throw new Error("Missing stored receipt");
-        const expected = {requestComparison:"matched",inspection:{meta:{contractVersion:"2"},data:{effectComparison:"mismatched",finality:{status:"included"}},evidence:{sources:expect.arrayContaining([
+        const expected = {requestComparison:"matched",inspection:{meta:{contractVersion:"5"},data:{effectComparison:"mismatched",finality:{status:"included"}},evidence:{sources:expect.arrayContaining([
           expect.objectContaining({purpose:"receipt_native_transfers",observedAt:received}),
           expect.objectContaining({purpose:"receipt_finality",observedAt:finalized}),
         ])}},finalityUpdate:updated ?
@@ -897,11 +910,11 @@ describe("activity snapshots from the installed ledger contract", () => {
         const {created} = before[0]!;
         const saved = (await offline.open(anotherOpening(created))).presentation;
         expect(cardPresentationSchema.safeParse(saved).success).toBe(true);
-        expect(cardPresentationSchema.safeParse({...saved,state:{...saved.state,record:{...saved.state.record,contractVersion:"3"}}}).success).toBe(false);
+        expect(cardPresentationSchema.safeParse({...saved,state:{...saved.state,record:{...saved.state.record,contractVersion:"5"}}}).success).toBe(false);
         const raw = new Database(test.path);
         try {
           const changed = raw.prepare("UPDATE presentation_card SET record_json=replace(record_json,?,?) WHERE card_id=? AND instr(record_json,?)>0")
-            .run('"contractVersion":"4"', '"contractVersion":"3"', created.cardId, '"contractVersion":"4"');
+            .run('"contractVersion":"6"', '"contractVersion":"5"', created.cardId, '"contractVersion":"6"');
           expect(changed.changes).toBe(1);
         } finally {raw.close();}
         await offline.close();

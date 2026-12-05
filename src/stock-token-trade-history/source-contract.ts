@@ -16,7 +16,7 @@ import {
 
 export type { StockTokenTradeHistorySourceInput } from "./source-semantics.js";
 
-const archiveRepository = "zktx-mcp/robinhood-stock-token-index";
+const archiveRepository = "zktx-mcp/robinhood-token-index";
 export const ethereumHistoryRepository = "zktx-mcp/ethereum-token-index";
 const archiveRevisionUrl = `https://github.com/${archiveRepository}/blob/${stockTokenTradeHistorySourceIdentity.revision}`;
 

@@ -234,20 +234,20 @@ describe("WalletConnect persistent and volatile storage owner", () => {
     expect(owner.checkpoint()).toBe(2n);
     expect(await owner.storage.getItem(sessionKey))
       .toEqual({ accounts: ["0xdef"], expiry: 84 });
-    await owner.storage.setItem("제안/🔐", new Uint8Array([1, 2, 3]));
+    await owner.storage.setItem("제안/\u{1f510}", new Uint8Array([1, 2, 3]));
     expect(owner.checkpoint()).toBe(3n);
     await owner.storage.removeItem("missing");
     expect(owner.checkpoint()).toBe(3n);
 
-    expect(await owner.storage.getKeys()).toEqual([sessionKey, "제안/🔐"]);
+    expect(await owner.storage.getKeys()).toEqual([sessionKey, "제안/\u{1f510}"]);
     expect(await owner.storage.getEntries()).toEqual([
       [sessionKey, { accounts: ["0xdef"], expiry: 84 }],
-      ["제안/🔐", new Uint8Array([1, 2, 3])],
+      ["제안/\u{1f510}", new Uint8Array([1, 2, 3])],
     ]);
     expect(await owner.storage.getItem(sessionKey))
       .toEqual({ accounts: ["0xdef"], expiry: 84 });
 
-    await owner.storage.removeItem("제안/🔐");
+    await owner.storage.removeItem("제안/\u{1f510}");
     expect(owner.checkpoint()).toBe(4n);
     owner.close();
 

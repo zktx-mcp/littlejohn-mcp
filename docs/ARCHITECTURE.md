@@ -260,7 +260,7 @@ calls rather than unrelated scalar results.
 
 Runtime keeps the Robinhood Chain endpoint and the optional Ethereum Mainnet HTTPS
 endpoint in one backend. The configuration MAC binds the exact URI to each
-configured chain. A scoped read selects one chain's RPC, invocation authority
+configured chain and includes the Ethereum swap trace mode when enabled. A scoped read selects one chain's RPC, invocation authority
 and source together. Its configured-chain proof precedes dependent reads.
 WalletConnect may propose both configured chains; the connection Review lists
 the proposed networks and admission uses the session's actual CAIP-10 account
@@ -297,13 +297,14 @@ The current external integration classification is:
 | WalletConnect | Binding product transport | `docs/PRODUCT_POLICY.md` owns the wallet transport; this document owns session and handoff architecture | `wallet` owns SDK adaptation, project-ID validation, required namespace settings, metadata, SDK options, lifecycle, and provider defaults | The independent backend's wallet application constructs one parent `WalletConnectClientPort`; its fixed Wallet worker owns SDK construction and private storage. Other modules receive wallet product ports. The client/IPC contract is the replacement boundary |
 | Robinhood official-asset API | Binding source authority | `docs/EVIDENCE_POLICY.md` owns source authority; `officialAssetSourceDefinition` and the registry source contract own the exact source identity, normalized observed-or-unavailable read result, evidence, and storage ports | `src/registry/official-assets.ts` owns request and response admission, endpoint consumption, transport behavior, deadlines, and operational limits | Runtime composition constructs one source client; registry synchronization consumes its value result and the product-owned store without an exception translation layer; replacing the membership source changes the binding evidence authority |
 | Robinhood StockFactory | Binding source authority | `docs/EVIDENCE_POLICY.md` owns the independent UID-to-token-address proof meaning; `stockFactoryAdmissionManifest` and the registry verification contract own the admitted deployment identity and identity-bearing verification result | `src/registry/stock-factory.ts` owns StockFactory call and identity verification behind the pinned-block `OfficialAssetChainReadPort` in `src/chain/official-assets.ts`; common RPC configuration remains with the chain transport | The chain application constructs the port and preserves the same result contract for single and batch reads used by account-assets and token inspection; changing verification internals preserves the admitted identity, while changing the deployment or source owner changes the manifest and evidence authority |
-| Robinhood Uniswap V4 PoolManager events | Binding source authority | `docs/EVIDENCE_POLICY.md` owns trade evidence meaning; the V4 protocol owner supplies the shared deployment, Swap event and pool identity; `src/stock-token-trade-history/source-semantics.ts` owns archive finality, stored resolutions and source revision; `docs/NUMERIC_POLICY.md` owns exact trade-candle meaning | The separate collector owns bounded finalized log collection, exact decoding, cursor, repair, one-minute candle construction, and archive publication; Little John MCP has no log reader or candle builder | Little John MCP consumes only the admitted provider-neutral archive result; changing collection internals preserves its exact contract, while changing the deployment, Pool identity, event, quote asset, revision, or numeric construction changes the binding source contract and does not imply Uniswap transaction support |
-| GitHub Releases Stock Token trade-history data | Replaceable implementation provider | `stock-token-trade-history` owns the provider-neutral `StockTokenTradeHistorySourcePort`, canonical capability, source outcomes, limits, lifecycle, and evidence projection while finalized PoolManager events remain the semantic source | `src/stock-token-trade-history/github-source.ts` owns bounded catalog pagination, uploaded-root filtering, exact Range transport, redirects, response admission, and stream cleanup | The feature application factory constructs one GitHub transport and one archive source, registers the source before the application execution owner, and exposes only the canonical capability binding; another carrier may replace GitHub only by returning the unchanged provider facts to the same source process |
+| Uniswap V4 PoolManager events on Robinhood Chain and Ethereum Mainnet | Binding source authority | Evidence Policy owns trade evidence, the V4 package identifies each deployment and pool, and Numeric Policy owns candle meaning | The chain's collector reads finalized Swap events and publishes the stored candles. The history reader admits their market and coverage in the selected archive | Replacing the collector preserves the same deployment, event, pool, asset units, and admitted candle facts |
+| GitHub Releases market trade-history data | Replaceable implementation provider | The history module owns the Robinhood `StockTokenTradeHistorySourcePort`, the Ethereum `MarketHistoryArchive` port, and the corresponding evidence and result contracts | `stock-token-trade-history/github-source.ts` owns bounded catalog and Range reads, redirects, and stream cleanup. Each archive reader selects its chain's repository | The backend supplies the Ethereum reader factory. The history application owns both readers and their lifecycle. A replacement carrier must supply the same admitted market and publication facts |
+| Geth-compatible ETH transfer observations | Replaceable implementation provider | Receipt admits ordered internal transfers against an included Ethereum transaction and block | The Geth source selects a fixed trace method and requests precompile coverage through the bounded transport for the configured Ethereum endpoint | The Ethereum swap setting binds the source and the execution deployment to one network. A replacement must preserve the complete transfer and inclusion contract |
 | Sourcify API v2 | Replaceable implementation provider | `intelligence` owns `ContractSourceVerificationPort`, its normalized results and failures, evidence requirements, and lifecycle | `src/intelligence/sourcify.ts` owns the origin, path, request and response admission, deadline, response-size and concurrency limits, cleanup, and provider identity | Runtime composition constructs one Sourcify adapter and passes only `ContractSourceVerificationPort` to the shared contract-analysis process |
 | DEX Screener token-pairs API | Replaceable implementation provider | `market-prices/ports.ts` owns the candidate-source port; `source-contract.ts` owns the admitted source observation; price and asset facts retain their Chain, protocol and Registry owners | `market-prices/dexscreener-source.ts` owns the build-time endpoint, source-chain name, schema/hint mapping, bounded HTTP read, quota and cleanup | The price application factory selects one adapter; the feature consumes the unchanged candidate contract and its evidence authority. A replacement supplies the same role without changing the price or presentation contracts |
 | Uniswap V2 | Binding protocol identity | `docs/PROTOCOL_ADAPTERS.md` and `src/protocols/uniswap-v2` own the exact V2 package, deployment records, native mapping, and capability registration; `docs/NUMERIC_POLICY.md` owns numeric meaning and `docs/EVIDENCE_POLICY.md` owns evidence meaning | `src/protocols/uniswap-v2/sdk.ts` owns the pinned Uniswap SDK loading and admission boundary; the package owns immutable deployment and route-asset records | Runtime composition constructs the statically registered V2 package once and passes only its canonical quote binding to interfaces |
 | Uniswap V3 | Binding protocol identity | `docs/PROTOCOL_ADAPTERS.md` and `src/protocols/uniswap-v3` own the version, factory admission and native pool-state read | The V3 package owns deployment/source records and ABI; the existing pinned Chain port owns transport | Protocol composition registers the package and supplies its reader through `PoolPriceReadPort`; the market feature owns the public price capability, and no V3 transaction action is registered |
-| Uniswap V4 | Binding protocol identity | `docs/PROTOCOL_ADAPTERS.md` and `src/protocols/uniswap-v4` own the native registration, selected deployment, pool identity and action mapping | V4 owns native ABI/codec and immutable catalog; the existing Chain requester and viem codec supply transport/encoding | Runtime binds the selected network's pinned Chain reader to its V4 deployment for market prices. The Robinhood transaction path uses its admitted exchange catalog and native operations. See [Market Price Read Ownership](#market-price-read-ownership) |
+| Uniswap V4 | Binding protocol identity | `docs/PROTOCOL_ADAPTERS.md` and `src/protocols/uniswap-v4` own the native registration, selected deployment, pool identity and action mapping | V4 owns native ABI/codec and immutable catalog; the existing Chain requester and viem codec supply transport/encoding | Runtime binds the selected network's pinned Chain reader to its V4 deployment for market prices. Review uses its network's admitted execution deployment and native operations. See [Market Price Read Ownership](#market-price-read-ownership) |
 
 This table contains implemented external integrations only. The implementation
 task that adds or removes an integration updates the table after the runtime
@@ -487,7 +488,7 @@ them:
   provider schemas, SDK options, or provider limits.
 
 WalletConnect is the current binding wallet transport. The Robinhood
-official-asset API, Robinhood StockFactory, and Robinhood Uniswap V4 PoolManager
+official-asset API, Robinhood StockFactory, and each chain's Uniswap V4 PoolManager
 events are separate binding source identities with separate admission and
 replacement boundaries. A supported DeFi protocol is a binding protocol
 identity. Replacing any of those with a different external owner changes its
@@ -1483,11 +1484,11 @@ an explicit inspection requires the configured reader.
 The history application owns the chain-scoped `market.trade_history` result.
 Runtime supplies an invocation scope for each supported chain. The application
 looks up the registered market’s archive before starting a block or catalog read.
-The active Robinhood source is confined to its repository. The default runtime
-registers the Ethereum ETH/USDC market with its archive disconnected. When
-Runtime supplies an Ethereum archive factory, the history application registers
-the returned reader and its observation authority for that market. A connected
-source supplies admitted publication facts. All markets use the same natural
+The backend supplies the Ethereum ETH/USDC archive factory. The history
+application registers its reader and observation authority for that market.
+Each reader uses its chain's repository. Ethereum queries require the configured
+Ethereum RPC to establish the request block and USDC decimals before reading
+the archive. All markets use the same natural
 positions, coverage meanings, result admission and presentation paths. Its period owner fixes one half-open request interval and
 the finest stored resolution with at most `185` positions from the canonical
 result block. No provider, chart, or interface recalculates them.
@@ -1999,8 +2000,13 @@ is defined by [Protocol Adapters](PROTOCOL_ADAPTERS.md). A blocked transaction c
 retains the requested chain and action for subsequent views. A supported
 request fixes the Wallet permission for the selected account and method.
 The Ethereum receipt comparison can consume deployment-specific decoded terms
-and a transaction- and block-bound observation of native transfers. Runtime has
-no Ethereum execution profile or internal-transfer source installed.
+and a transaction- and block-bound observation of native transfers.
+With the Ethereum RPC and explicit `flatCallTracer` swap mode configured,
+Runtime binds the Ethereum execution deployment and receipt source to the same
+chain RPC authority. Ethereum reads alone do not install an execution source. The Geth adapter reads a flat call trace for one included transaction
+through the bounded HTTPS transport, matches its inclusion and root call to the
+admitted transaction and receipt, and records successful internal ETH movements
+in execution order. Incomplete coverage leaves the effect unverified.
 
 Wallet owns the request continuation and the SDK's private protocol state.
 Local wait termination and SDK request settlement are separate events. Request

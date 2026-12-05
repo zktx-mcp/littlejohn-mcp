@@ -10,7 +10,7 @@ import { isEthereumV4Approval, uniswapV4ExpectedEffectSchema } from "../protocol
 import { nativeAssetUnitFor } from "../registry/native-asset.js";
 import { reviewedRequestReferenceSchema } from "../review/request-reference.js";
 import { evaluateReceiptEffects, usesQualifiedEthereumReceipt } from "./verification.js";
-import {isAdmittedReceiptUnit, qualifiedReceiptLogFacts, qualifiedReceiptLogsSchema, qualifiedReceiptUnitReadsSchema} from "./qualified-observations.js";
+import {isAdmittedReceiptUnit, qualifiedReceiptLogFacts, qualifiedReceiptLogsSchema, qualifiedReceiptUnitReadsSchema, usdcLogCoverageSchema} from "./qualified-observations.js";
 
 import {ethereumEthUsdcPool} from "../protocols/uniswap-v4/client.js";
 import {nativeV4Currency} from "../protocols/uniswap-v4/identity.js";
@@ -62,6 +62,7 @@ const inclusion = jsonObject({
   events: z.array(receiptEventSchema).max(readCapabilityLimits.transactionReceiptLogs),
   positionedLogs: qualifiedReceiptLogsSchema.optional(),
   tokenUnitReads: qualifiedReceiptUnitReadsSchema.optional(),
+  usdcLogCoverage: usdcLogCoverageSchema.optional(),
   eventCoverage: z.enum(["complete", "unavailable"]),
   movements: z.array(movement).max(readCapabilityLimits.transactionReceiptLogs),
   additionalTokenEffects: z.boolean(),
@@ -79,14 +80,17 @@ const inclusion = jsonObject({
   nativeUnitsObservationId: observationIdSchema,
 }).strict();
 export type IncludedReceiptData = z.infer<typeof inclusion>;
-export const receiptInspectionDataSchema = z.discriminatedUnion("status", [
+const nonIncludedReceiptStates = [
   jsonObject({ ...subject, status: z.literal("not_found") }).strict(),
   jsonObject({ ...subject, status: z.literal("pending"), nonce: uint256DecimalSchema,
     actualSender: evmAddressSchema, actualRequestCommitment: hash32Schema.nullable(), requestComparison: receiptRequestComparisonSchema }).strict(),
   jsonObject({ ...subject, status: z.literal("reorged"), nonce: uint256DecimalSchema,
     canonicalBlock: chainAnchorSchema }).strict(),
-  inclusion,
-]).superRefine((value, context) => {
+] as const;
+const receiptInspectionData = z.discriminatedUnion("status", [...nonIncludedReceiptStates, inclusion]);
+export type ReceiptInspectionData = z.infer<typeof receiptInspectionData>;
+
+function validateReceiptInspectionData(value: ReceiptInspectionData, context: z.RefinementCtx) {
   if (context.issues.length > 0 || value.status !== "included") return;
   const invalid = () => context.addIssue({ code: "custom", message: "Receipt accounting or its source binding is inconsistent." });
   if (value.block.chainId !== value.account.chainId || value.fees.payer !== value.actualSender ||
@@ -121,6 +125,7 @@ export const receiptInspectionDataSchema = z.discriminatedUnion("status", [
   const tokens = value.conditions === null ? [] : value.conditions.kind === "swap"
     ? [value.conditions.tokenIn, value.conditions.tokenOut].filter(token => token !== nativeV4Currency) : [value.conditions.token];
   const qualified = usesQualifiedEthereumReceipt(value);
+  if (value.usdcLogCoverage !== undefined && (qualified || value.block.chainId !== ethereumMainnetId || value.execution !== "success")) invalid();
   if (qualified) {
     if (value.positionedLogs === undefined || value.tokenUnitReads === undefined ||
         (value.unitsObservationId === null) !== (value.tokenUnitReads.length === 0) ||
@@ -185,8 +190,16 @@ export const receiptInspectionDataSchema = z.discriminatedUnion("status", [
     actualRequestCommitment:value.actualRequestCommitment, finality:value.finality,
   }).success) invalid();
   if (value.conditions?.kind === "swap" && value.conditions.payer !== value.actualSender) invalid();
-});
-export type ReceiptInspectionData = z.infer<typeof receiptInspectionDataSchema>;
+}
+
+export const receiptInspectionDataSchema = receiptInspectionData.superRefine(validateReceiptInspectionData);
+const inclusionWithoutUsdcCoverage = inclusion.omit({usdcLogCoverage:true});
+export const unscopedReceiptInspectionDataSchema = z.discriminatedUnion("status", [
+  ...nonIncludedReceiptStates, inclusionWithoutUsdcCoverage,
+]).superRefine(validateReceiptInspectionData);
+export const qualifiedReceiptInspectionDataSchema = inclusionWithoutUsdcCoverage.superRefine(validateReceiptInspectionData);
+export const ethereumOrdinaryReceiptInspectionDataSchema = inclusion.extend({execution:z.literal("success"),
+  usdcLogCoverage:usdcLogCoverageSchema}).superRefine(validateReceiptInspectionData);
 
 export const receiptInspectionInputSchema = jsonObject({
   ...subject,
@@ -242,6 +255,7 @@ export const receiptQuantityClaim = (data: ReceiptInspectionData | RawReceiptFac
     ...receiptExecutionFacts(data),
     ...(data.nativeSwap && {nativePayment: {value: data.nativeSwap.value, terms: data.nativeSwap.terms}}),
     conditions: data.conditions, eventCoverage: data.eventCoverage, events:receiptLogFacts(data),
+    ...(data.usdcLogCoverage === undefined ? {} : {usdcLogCoverage: data.usdcLogCoverage}),
     ...(data.positionedLogs === undefined ? receiptPostStateClaim(data) : {positionedLogs: data.positionedLogs}),
   });
 };
@@ -263,9 +277,10 @@ export const receiptUnitsClaim = (amounts: readonly ReceiptUnitValue[]) => {
   }
   return captureCanonicalJson([...units].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([, value]) => value));
 };
-export const receiptUnitClaim = (data: Extract<ReceiptInspectionData, { status: "included" }>) => data.tokenUnitReads !== undefined
-  ? captureCanonicalJson(data.tokenUnitReads) : receiptUnitsClaim([
+export const receiptAmountsWithUnits = (data: IncludedReceiptData) => [
   ...data.movements.map((entry) => entry.amount),
   ...data.postState.flatMap(entry => entry.status === "observed" ? [entry.balance, entry.erc20Allowance, entry.permit2Allowance] : []),
   ...data.events.flatMap((entry) => entry.kind === "swap" ? [] : [entry.amount]),
-].filter((amount): amount is CanonicalAmount => "decimals" in amount));
+].filter((amount): amount is CanonicalAmount => "decimals" in amount);
+export const receiptUnitClaim = (data: IncludedReceiptData) => data.tokenUnitReads !== undefined
+  ? captureCanonicalJson(data.tokenUnitReads) : receiptUnitsClaim(receiptAmountsWithUnits(data));

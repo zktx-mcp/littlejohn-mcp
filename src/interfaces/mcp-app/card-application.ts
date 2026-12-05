@@ -527,9 +527,13 @@ export class PresentationCardApplication {
     return result.value;
   }
   #resource(record: PresentationSnapshotRecord, source: import("./contracts.js").PresentationSource = {kind: "sqlite"}) {
-    const entry = presentationContractRegistry.requireIdentity(record.contractId, record.contractVersion);
-    const input = entry.parseNormalizedInput(JSON.parse(new TextDecoder("utf-8", {fatal: true}).decode(record.inputBytes)));
-    return createPresentationSnapshotResource(record, input, source);
+    try {
+      const entry = presentationContractRegistry.requireIdentity(record.contractId, record.contractVersion);
+      const input = entry.parseNormalizedInput(JSON.parse(new TextDecoder("utf-8", {fatal: true}).decode(record.inputBytes)));
+      return createPresentationSnapshotResource(record, input, source);
+    } catch {
+      throw new CardError("presentation_inconsistent");
+    }
   }
   #delivery(presentation: CardPresentation, qr?: CardPresentationDelivery["qr"]): CardPresentationDelivery {
     const value = cardPresentationDeliverySchema.parse(captureCanonicalJson({presentation, ...(qr === undefined ? {} : {qr})}));

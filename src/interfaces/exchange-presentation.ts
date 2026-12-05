@@ -174,12 +174,20 @@ export const transactionRecordSections = (record: ActivityTransactionRecord): re
     ...(data?.status === "pending" ? {pendingQuery: true} : {})}];
   if (data?.status === "pending") result.push({title: copy.label.transactionDetails, details: true,
     lines: [`${copy.label.nonce}: ${data.nonce}. ${copy.label.requestCheck}: ${copy.comparison[record.requestComparison]}.`]});
+  const usdcCoverage = data?.status === "included" ? data.usdcLogCoverage : undefined;
   if (data?.status === "included") result.push(
     {title: copy.label.accountAndFees, lines: [
       ...(data.nativeSwap && data.conditions?.kind === "swap"
         ? nativePaymentLines(data.requestComparison === "matched", data.conditions, data.nativeSwap, poolRefundCharge(data)) : []),
-      ...data.movements.map(entry => `${entry.direction === "sent" ? copy.label.sent : copy.label.received}: ${amountText(entry.amount)}.`),
+      ...(usdcCoverage?.transfers === false ? ["USDC transfer coverage is incomplete."] : []),
+      ...data.movements.map(({direction, amount}) => {
+        const label = direction === "sent" ? copy.label.sent : copy.label.received;
+        const partialUsdc = usdcCoverage?.transfers === false && amount.asset.kind === "erc20" &&
+          amount.asset.address === ethereumUsdc.address;
+        return `${partialUsdc ? `${label} from decoded USDC transfers (partial)` : label}: ${amountText(amount)}.`;
+      }),
       `${copy.label.networkFee}: ${amountText(data.fees.amount)}.`,
+      ...(usdcCoverage?.approvals === false ? ["USDC approval coverage is incomplete."] : []),
       ...data.events.flatMap(event => event.kind === "swap" ? [] : [
         `${copy.label.approvedAmount}: ${amountText(event.amount)}. ${copy.label.spender}: ${event.spender}.`,
         event.kind === "permit2_approval" ? recordedApprovalExpiry(event.expiration) : copy.scope.approvalNoExpiry,

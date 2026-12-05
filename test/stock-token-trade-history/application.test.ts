@@ -345,7 +345,7 @@ describe("Stock Token trade-history application", () => {
     }
   });
 
-  it("binds one period through official identity, same-block decimals, WU1, evidence, and positions", async () => {
+  it("binds a one-day history to the official asset, same-block decimals and archive evidence", async () => {
     const fixture = createFixture({ source: admittedSource() });
     try {
       const result = await fixture.invoke({ symbol: "aapl", period: { count: 1, unit: "day" } });

@@ -8,6 +8,7 @@ import Database from "better-sqlite3";
 import {describe, expect, it, vi} from "vitest";
 import {CapabilityBindingRegistry, CapabilityRegistry, captureCanonicalJson, parseCapabilitySuccess, parseHash32, parseUtcTimestamp, type CanonicalJson} from "../../src/core/index.js";
 import {createErc20CallEncoder} from "../../src/chain/evm-standard.js";
+import {normalizeIncludedTransaction} from "../../src/chain/normalization.js";
 import {transactionInspectCapability} from "../../src/chain/read-contracts.js";
 import {ProductDatabase} from "../../src/runtime/database.js";
 import {loadOrCreateControlCredential, createControlCredentialVerifier} from "../../src/runtime/control-credential.js";
@@ -29,7 +30,8 @@ import {createAccountAssetFailure} from "../../src/account-assets/errors.js";
 import {accountAssetApplicationContracts} from "../../src/account-assets/client.js";
 import {tokenCatalogApplicationContracts} from "../../src/token-catalog/client.js";
 import {evmChainIdSchema} from "../../src/evm/identities.js";
-import {createReceiptFixture} from "../receipt-activity/fixture.js";
+import {createNativeReceiptFixture} from "../receipt-activity/native-swap-fixture.js";
+import {ReceiptActivity} from "../../src/receipt-activity/application.js";
 import {receiptApplicationContracts} from "../../src/receipt-activity/application-contracts.js";
 import {toActivityTransactionRecord} from "../../src/receipt-activity/contracts.js";
 
@@ -122,27 +124,38 @@ describe("immutable read transport", () => {
   });
 
   it("delivers a large Activity page made of individually admitted receipt records without a component descriptor", async () => {
-    const test = await createReceiptFixture();
+    const test = await createNativeReceiptFixture({name:"large Activity page", direction:"input", settlement:8, final:2, result:"matched"},{wallet:false});
+    const {fixture, account} = test;
+    const block = fixture.block;
+    const usdc = "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48";
+    const operator = "0x"+"59".repeat(20);
+    const position = {blockNumber:block.number,blockHash:block.hash,transactionIndex:"0x0"};
+    const activity = new ReceiptActivity({codec:test.scope.codec,nativeUnitAuthority:test.scope.nativeUnitAuthority,
+      chain:{...test.scope.chain,transactions:{...test.scope.chain.transactions,readTransaction:async (_context, transactionHash) => {
+        const tx = {...position,hash:transactionHash,chainId:"0x1",from:account.address,to:usdc,value:"0x0",input:"0x",
+          nonce:"0x1",gas:"0x5208",type:"0x0",gasPrice:"0x5"};
+        const receipt = {...position,transactionHash,from:account.address,to:usdc,type:"0x0",gasUsed:"0x5208",cumulativeGasUsed:"0x5208",
+          status:"0x1",effectiveGasPrice:"0x5",contractAddress:null,
+          logs:Array.from({length:110},(_,i)=>({...position,transactionHash,address:usdc,logIndex:"0x"+i.toString(16),
+            topics:["0x8c5be1e5ebec7d5bd14f71427d1e84f3dd0314c0f7b2291e5b200ac8c7c3b925",
+              "0x"+account.address.slice(2).padStart(64,"0"),"0x"+operator.slice(2).padStart(64,"0")],
+            data:"0x"+i.toString(16).padStart(64,"0"),removed:false}))};
+        return {status:"included",value:normalizeIncludedTransaction(tx,receipt,{...block,transactions:[transactionHash]},account.chainId)};
+      }}}},fixture.database.transactionLedgerStore());
     let consumer: Awaited<ReturnType<typeof immutableSdkConsumer>> | undefined;
     let application: ImmutableReadApplication | undefined;
     try {
-      const originalLog = test.receipt.logs[2] as Record<string, unknown>;
-      // Transfer movements coalesce by asset. Swap observations are retained
-      // independently; each has a distinct actual source log position.
-      for (let index = 3; index < 131; index += 1) test.receipt.logs.push({...originalLog, logIndex: `0x${index.toString(16)}`});
       for (let index = 0; index < 25; index += 1) {
         const transactionHash = parseHash32(`0x${index.toString(16).padStart(64, "0")}`);
-        test.tx.hash = transactionHash; test.receipt.transactionHash = transactionHash; test.block.transactions = [transactionHash];
-        for (const log of test.receipt.logs) (log as Record<string, unknown>)["transactionHash"] = transactionHash;
-        const result = await test.activity.inspect(test.reference.account, transactionHash, new AbortController().signal);
+        const result = await activity.inspect(account, transactionHash, new AbortController().signal);
         expect(result.status).toBe("observed");
         expect(result.record).not.toBeNull();
         const length = Buffer.byteLength(serialize(captureCanonicalJson(result.record)));
         expect(length).toBeLessThanOrEqual(65_535);
         expect(length).toBeGreaterThan(65_535 / 25);
       }
-      const input = {account: test.reference.account, cursor: null};
-      const storedPage = test.activity.list(input.account);
+      const input = {account, cursor: null};
+      const storedPage = activity.list(input.account);
       const original = receiptApplicationContracts.list.parsePublicSuccess(input, {
         ...storedPage, records:storedPage.records.map(toActivityTransactionRecord),
       });
@@ -150,20 +163,21 @@ describe("immutable read transport", () => {
       expect(originalBytes.length).toBeGreaterThan(1_048_575 / 2);
       let reads = 0;
       application = new ImmutableReadApplication({signal: new AbortController().signal, work: new PresentationWorkBudget(),
-        snapshots: test.database.presentationSnapshotStore(), bindings: unusedBindings, accountAssets: {list: unused},
+        snapshots: fixture.database.presentationSnapshotStore(), bindings: unusedBindings, accountAssets: {list: unused},
         token: {getSelection: unused, listSelections: unused}, activity: {
           get: value => {
-            const record = test.activity.get(value.account, value.transactionHash);
+            const record = activity.get(value.account, value.transactionHash);
             return receiptApplicationContracts.get.parsePublicSuccess(value, record && toActivityTransactionRecord(record));
           },
-          list: value => {reads += 1; const page = test.activity.list(value.account, value.cursor?.after ?? null);
+          list: value => {reads += 1; const page = activity.list(value.account, value.cursor?.after ?? null);
             return receiptApplicationContracts.list.parsePublicSuccess(value,
               {...page, records:page.records.map(toActivityTransactionRecord),
                 nextCursor: page.nextCursor === null ? null : {account: page.account, after: page.nextCursor}});}, inspect: unused}});
-      consumer = await immutableSdkConsumer(application, test.database, test.path);
+      consumer = await immutableSdkConsumer(application, fixture.database, fixture.path);
       const reply = await consumer.client.callTool({name: "activity_list_transactions", arguments: input});
       expect(reply.isError).not.toBe(true);
       const reference = admitPresentationSnapshotResource(reply.structuredContent);
+      expect(reference.descriptor.contractVersion).toBe("6");
       expect(reply._meta?.["littlejohn/operation-tool-result"]).toBeUndefined();
       const pieces: Buffer[] = [];
       for (let index = 0; index < reference.descriptor.resultChunkCount; index += 1) {
@@ -181,9 +195,11 @@ describe("immutable read transport", () => {
       const decoded = JSON.parse(new TextDecoder("utf-8", {fatal: true}).decode(bytes));
       const admitted = receiptApplicationContracts.list.parsePublicSuccess(input, decoded);
       expect(admitted.records.every(record => record.requestComparison === "unavailable")).toBe(true);
+      expect(admitted.records.every(record => record.inspection?.meta.contractVersion === "5" &&
+        "usdcLogCoverage" in record.inspection.data && record.inspection.data.usdcLogCoverage.approvals)).toBe(true);
       expect(admitted.records.map(record => record.transactionHash)).toEqual(Array.from({length: 25}, (_, index) => `0x${index.toString(16).padStart(64, "0")}`));
       expect(reads).toBe(1);
-    } finally {await consumer?.close(); await application?.close(); await test.close();}
+    } finally {await consumer?.close(); await application?.close(); await activity.close(); await test.close();}
     // This fixture admits 25 receipts and reconstructs the complete large page.
     // Runner headroom does not change product deadlines or result assertions.
   }, 20_000);

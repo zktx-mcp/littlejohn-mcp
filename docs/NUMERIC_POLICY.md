@@ -890,9 +890,10 @@ coordinates are at most `2^256 - 1`; a Swap magnitude is at most `2^127`; one
 derived trade count is at most `sourceCandleCount × Number.MAX_SAFE_INTEGER`;
 and each raw volume is between that trade count and
 `tradeCount × 2^127`. A stored price is admitted only when its scale can be
-reversed to one positive base amount and one positive USDG amount that each fit
-the signed `int128` magnitude boundary under the admitted base decimals and
-fixed six USDG decimals.
+reversed to positive raw amounts for both currencies within the signed
+`int128` magnitude boundary. Robinhood Stock Token/USDG uses the admitted
+base decimals and six USDG decimals. Ethereum ETH/USDC uses the chain's
+native unit and USDC decimals verified at the request block.
 
 ## Verification
 

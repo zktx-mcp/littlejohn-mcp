@@ -9,7 +9,7 @@ import { createUniswapV4PoolsApplication } from "./application.js";
 import { uniswapV4PoolsCapability } from "./pools.js";
 import {createRobinhoodExchangeDeployment} from "./robinhood-execution.js";
 import { createUniswapV4Evm } from "./evm.js";
-import { ethereumV4Source, v4PriceDeployments, uniswapV4ContractAddresses, uniswapV4DeploymentSource, uniswapV4ProtocolId } from "./deployment.js";
+import { ethereumV4Execution, ethereumV4Source, uniswapV4ContractAddresses, uniswapV4DeploymentSource, uniswapV4ProtocolId } from "./deployment.js";
 
 export const uniswapV4PackageDescriptor = admitProtocolPackageDescriptor({
   protocolId: uniswapV4ProtocolId, familyId: uniswapProtocolFamily.familyId,
@@ -18,10 +18,10 @@ export const uniswapV4PackageDescriptor = admitProtocolPackageDescriptor({
   identityEvidence: [{chainId: ethereumMainnetId, evidence: {
     sourceOwner: ethereumV4Source.owner, sourceClass: "official_document",
     reference: {kind: "public", sourceId: fixedIdentifierSchema.parse("ethereum-uniswap-v4-deployment"), uri: ethereumV4Source.uri},
-    sourceRevision: ethereumV4Source.revision, coverage: "ethereum_mainnet_uniswap_v4_price_read_deployments",
+    sourceRevision: ethereumV4Source.revision, coverage: "ethereum_mainnet_uniswap_v4_contract_addresses_at_source_revision",
     supportedConclusions: ["contract_addresses_at_source_revision"],
     unsupportedConclusions: ["current_liquidity", "execution", "safety"],
-    exclusions: ["other_pools", "swap_execution"],
+    exclusions: ["current_runtime_code_and_state", "other_pools", "swap_execution"],
   }}, {chainId: productChainId, evidence: {
     sourceOwner: uniswapV4DeploymentSource.owner, sourceClass: "official_document",
     reference: { kind: "public", sourceId: fixedIdentifierSchema.parse("uniswap-v4-deployment"), uri: uniswapV4DeploymentSource.uri },
@@ -31,14 +31,13 @@ export const uniswapV4PackageDescriptor = admitProtocolPackageDescriptor({
     unsupportedConclusions: ["current_runtime_code", "current_liquidity", "execution", "safety"],
     exclusions: ["current_runtime_code_and_state", "liquidity", "execution", "safety"],
   }}],
-  deployments: [...v4PriceDeployments.filter(entry => entry.chainId === ethereumMainnetId).flatMap(({chainId, addresses}) => ([
-    ["pool_manager", addresses.poolManager], ["position_manager", addresses.positionManager], ["state_view", addresses.stateView],
-  ] as const).map(([role, address]) => ({chainId, protocolId: uniswapV4ProtocolId, contractRole: snakeCaseCodeSchema.parse(role), address}))), ...([
-    ["permit2", uniswapV4ContractAddresses.permit2], ["pool_manager", uniswapV4ContractAddresses.poolManager],
-    ["position_manager", uniswapV4ContractAddresses.positionManager],
-    ["quoter", uniswapV4ContractAddresses.quoter], ["router", uniswapV4ContractAddresses.router],
-    ["state_view", uniswapV4ContractAddresses.stateView],
-  ] as const).map(([contractRole, address]) => ({ protocolId: uniswapV4ProtocolId, chainId: productChainId, contractRole: snakeCaseCodeSchema.parse(contractRole), address }))],
+  deployments: [
+    {chainId: ethereumV4Execution.chainId, addresses: ethereumV4Execution},
+    {chainId: productChainId, addresses: uniswapV4ContractAddresses},
+  ].flatMap(({chainId, addresses}) => ([
+    ["permit2", addresses.permit2], ["pool_manager", addresses.poolManager], ["position_manager", addresses.positionManager],
+    ["quoter", addresses.quoter], ["router", addresses.router], ["state_view", addresses.stateView],
+  ] as const).map(([role, address]) => ({chainId, protocolId: uniswapV4ProtocolId, contractRole: snakeCaseCodeSchema.parse(role), address}))),
   capabilities: [{ capabilityId: capabilityIdSchema.parse("uniswap_v4.list_pools") }],
 });
 
@@ -56,5 +55,5 @@ export const uniswapV4PackageRegistration = Object.freeze({
 
 export const uniswapV4ActionSupport = Object.freeze(uniswapV4ActionProfiles.map((entry) => Object.freeze({
   actionId: entry.contract.actionId, contractVersion: entry.contract.contractVersion,
-  chainId: productChainId, protocolId: uniswapV4ProtocolId, supportLevel: "L2_reviewed" as const,
-})).sort((a, b) => compareCodePointSequences(a.actionId, b.actionId)));
+  chainId: entry.chainId, protocolId: uniswapV4ProtocolId, supportLevel: "L2_reviewed" as const,
+})).sort((a, b) => compareCodePointSequences(a.actionId, b.actionId) || compareCodePointSequences(a.chainId, b.chainId)));

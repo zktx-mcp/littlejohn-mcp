@@ -1,8 +1,7 @@
 import {presentationSnapshotLimits} from "../runtime/presentation-snapshot.js";
 import {RuntimeOperationError} from "../runtime/errors.js";
 
-// The former empty-history admission envelope now bounds only unsettled work.
-// These are reserved result bytes, not a measured process-memory guarantee.
+// Only unsettled work holds slots. Each read reserves its input bytes and the maximum result size.
 export const presentationWorkLimits = Object.freeze({slots: 16_384, reservedBytes: 536_870_912});
 export interface PresentationWorkPermit { release(): void }
 

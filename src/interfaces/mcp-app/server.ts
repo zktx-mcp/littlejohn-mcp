@@ -195,19 +195,19 @@ export class McpAppPresentationService {
   }
 
   async getResultChunk(snapshotUri: string, index: number): Promise<CanonicalJson> {
-    if (reviewOperationFromSnapshotUri(snapshotUri) === undefined) {
-      try {
-        const chunk = await this.#store.readResultChunk({ snapshotId: snapshotIdFromUri(snapshotUri), index });
-        return chunk.status === "unavailable" ? captureCanonicalJson(createPresentationUnavailable(chunk.reason)) :
-          captureCanonicalJson({ kind: "presentation_snapshot_chunk", snapshotId: chunk.value.snapshotId, index: chunk.value.index,
-            canonicalBase64: canonicalBase64FromBytes(chunk.value.bytes) });
-      } catch { return captureCanonicalJson(createPresentationUnavailable("runtime_unavailable")); }
-    }
     const admitted = await this.#readAdmittedSnapshot(snapshotUri);
     if ("kind" in admitted) return captureCanonicalJson(admitted);
     const descriptor = admitted.resource.descriptor;
     if (!Number.isSafeInteger(index) || index < 0 || index >= descriptor.resultChunkCount) {
       return captureCanonicalJson(createPresentationUnavailable("snapshot_inconsistent"));
+    }
+    if (reviewOperationFromSnapshotUri(snapshotUri) === undefined) {
+      try {
+        const chunk = await this.#store.readResultChunk({ snapshotId: descriptor.snapshotId, index });
+        return chunk.status === "unavailable" ? captureCanonicalJson(createPresentationUnavailable(chunk.reason)) :
+          captureCanonicalJson({ kind: "presentation_snapshot_chunk", snapshotId: chunk.value.snapshotId, index: chunk.value.index,
+            canonicalBase64: canonicalBase64FromBytes(chunk.value.bytes) });
+      } catch { return captureCanonicalJson(createPresentationUnavailable("runtime_unavailable")); }
     }
     if (!("admittedResult" in admitted)) return captureCanonicalJson(createPresentationUnavailable("snapshot_inconsistent"));
     const bytes = exactUtf8(admitted.admittedResult);
