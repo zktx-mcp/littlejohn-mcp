@@ -233,7 +233,7 @@ describe("Stock Token trade-history application", () => {
     } finally {await fixture.close();}
   });
 
-  it.each([511, 512, 513] as const)("applies the monthly limit before combining %i August fragments with one September fragment", async count => {
+  it.each([511, 512, 513] as const)("combines %i August fragments with one September fragment without changing the partial position", async count => {
     const end = parseUtcTimestamp("2027-09-01T00:01:00.000Z");
     const fixture = createFixture({
       canonicalBlock: chainAnchorSchema.parse({...block, blockTimestamp: end, blockNumber: "10000000"}),
@@ -241,17 +241,12 @@ describe("Stock Token trade-history application", () => {
     });
     try {
       const result = await fixture.invoke({symbol: "AAPL", period: {count: 1, unit: "year"}});
-      if (count === 513) {
-        expect(result).toMatchObject({ok: true, data: {status: "unavailable",
-          archive: {reason: "trade_history_too_large", scope: "selected_period"}}});
-      } else {
-        if (!result.ok || result.data.status !== "available" || !("officialAsset" in result.data)) {
-          throw new Error("Expected ready Robinhood chart for both admitted month files.");
-        }
-        expect(result.data.archive.resolutionMembers.map(member => member.ownerMonth)).toEqual(["2026-08"]);
-        expect(result.data.positions[0]).toMatchObject({naturalStart: "2026-08-31T00:00:00.000Z",
-          representedStart: "2026-09-01T00:01:00.000Z", coverage: "partial", poolId: null, candle: null});
+      if (!result.ok || result.data.status !== "available" || !("officialAsset" in result.data)) {
+        throw new Error("Expected ready Robinhood chart for both admitted month files.");
       }
+      expect(result.data.archive.resolutionMembers.map(member => member.ownerMonth)).toEqual(["2026-08"]);
+      expect(result.data.positions[0]).toMatchObject({naturalStart: "2026-08-31T00:00:00.000Z",
+        representedStart: "2026-09-01T00:01:00.000Z", coverage: "partial", poolId: null, candle: null});
     } finally { await fixture.close(); }
   });
 

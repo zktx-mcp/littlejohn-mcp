@@ -1,3 +1,5 @@
+import {ethereumArchivePublication} from "../stock-token-trade-history/ethereum-archive-fixture.js";
+import {runHistoryChartConsumers} from "./ethereum-chart-harness.js";
 import {createWalletOwnerApplicationFactory} from "../../src/wallet/application.js";
 import {createChainOwnerApplicationFactory} from "../../src/chain/application.js";
 import {createErc20CallEncoder} from "../../src/chain/evm-standard.js";
@@ -109,6 +111,39 @@ describe("Runtime management result handoff", () => {
     await expect(runRuntimeManagement({kind: "status", json: true}, undefined,
       {...environment, LITTLEJOHN_MCP_ETHEREUM_RPC_URL: "https://different.example/"}))
       .rejects.toMatchObject({failure: {error: {code: "port_conflict"}}});
+  });
+
+  it("reads the selected Ethereum archive through CLI, MCP and an offline-reopened card", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "littlejohn-eth-chart-"));
+    cleanup.push(() => rm(directory, {recursive:true,force:true}));
+    const fixture = ethereumArchivePublication();
+    const {anchor} = fixture.block;
+    const output = await runHistoryChartConsumers({directory, now:fixture.clock.now, ethereumFetch:fixture.fetch,
+      ethereumRpc:{async request(method,params) {
+        if (method === "eth_chainId") return "0x1";
+        if (method === "eth_getBlockByNumber") return {number:"0x"+BigInt(anchor.blockNumber).toString(16),
+          hash:anchor.blockHash, timestamp:"0x"+(Date.parse(anchor.blockTimestamp)/1000).toString(16)};
+        if (method === "eth_call") {
+          expect(params).toMatchObject([{to:"0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",data:"0x313ce567"},
+            {blockHash:anchor.blockHash, requireCanonical:true}]);
+          return "0x"+"6".padStart(64,"0");
+        }
+        throw new Error("Unexpected chart RPC method "+method);
+      }}});
+    for (const {data} of [output.cli,output.mcp,output.cardResult,output.reopened.result]) {
+      expect(data).toMatchObject({status:"available",chainId:"eip155:1",archive:{root:{jsonSha256:fixture.rootJsonSha256}}});
+      if (!("positions" in data)) throw new Error("Expected an available ETH chart");
+      expect(data.positions.flatMap(p => p.candle ? [p.candle] : [])).toEqual([fixture.expectedCandle]);
+    }
+    expect(output.human).toContain("Latest chart close: 2000 / 1 USDC");
+    for (const text of [output.human, output.mcpText]) expect(text).toContain("Latest candle volume: 1 ETH, 2000 USDC");
+    expect(output.human).toContain("Published through: 2026-09-01T01:00:00.000Z");
+    expect(output.human).toContain("2026-09-01T00:02:00.000Z to 2026-09-01T00:03:00.000Z");
+    expect(output.cli.data).toEqual(output.mcp.data);
+    expect(output.mcp.data).toEqual(output.cardResult.data);
+    expect(output.reopened.result).toEqual(output.cardResult);
+    expect(output.reopened.card.display).toEqual(output.card.display);
+    expect(output.counters).toMatchObject({robinhoodArchive:0,robinhoodRpc:0,officialAssets:0});
   });
 
   it("rejects an absent management profile without stopping the existing owner or creating state", async () => {

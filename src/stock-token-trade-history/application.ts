@@ -35,6 +35,7 @@ import {
   type StockTokenTradeHistoryData,
 } from "./result.js";
 import {
+  EthereumHistoryReadError,
   isStockTokenTradeHistorySourceRateLimitError,
 } from "./source-contract.js";
 
@@ -123,8 +124,14 @@ const executeRead = async (
         if (unit.status !== "observed") return failure("source_unavailable");
         if (BigInt(unit.value) !== BigInt(ethereumUsdcDecimals)) return failure("source_inconsistent");
         const bounds = stockTokenTradeHistoryRequestAtBlock(request, block.anchor);
-        const publication = await reader.read({block, requestedStart: bounds.requestedStart,
-          requestedEnd: bounds.requestedEnd, resolution: bounds.resolution.label}, chainContext.signal);
+        let publication: Awaited<ReturnType<MarketHistoryArchive["read"]>>;
+        try {
+          publication = await reader.read({block, requestedStart: bounds.requestedStart,
+            requestedEnd: bounds.requestedEnd, resolution: bounds.resolution.label}, chainContext.signal);
+        } catch (error) {
+          if (error instanceof EthereumHistoryReadError) return failure(error.code);
+          throw error;
+        }
         const observedAt = context.clock.now();
         let result: EthereumHistoryRead;
         try {

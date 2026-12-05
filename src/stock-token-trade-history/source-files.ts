@@ -1,10 +1,13 @@
-import { uniswapV4PoolIdSchema, uniswapV4PoolKeySchema, type UniswapV4PoolKey } from "../protocols/uniswap-v4/client.js";
+import { ethereumEthUsdcPool, uniswapV4PoolIdSchema, uniswapV4PoolKeySchema } from "../protocols/uniswap-v4/client.js";
 import { gunzipSync } from "node:zlib";
 
 import { z } from "zod";
 
 import {evmAddressSchema} from "../evm/identities.js";
-import {isStrictlyOrderedUnique, jsonObject, sha256Bytes} from "../core/index.js";
+import {chainAnchorSchema, type ChainAnchor} from "../evm/primitives.js";
+import {uint256DecimalSchema} from "../evm/amounts.js";
+import {hash32Schema, isStrictlyOrderedUnique, jsonObject, sha256Bytes} from "../core/index.js";
+import {ethereumMainnetId, ethereumUsdc, ethereumUsdcDecimals, productChainId} from "../registry/client.js";
 import {
   stockTokenTradeHistoryProducerAdmission,
   type StockTokenTradeHistorySourceLimits,
@@ -12,11 +15,13 @@ import {
 import {
   assertStockTokenTradeHistoryPoolIdentity,
   assertStockTokenTradeHistoryStoredCandleSequence,
+  archiveBlockObservationSchema,
+  historyCoverageSegmentsAdjacent,
+  historyCutoffAgreesWithHeader,
   parseStockTokenTradeHistoryMemberLogicalId,
   stockTokenTradeHistoryBaseDecimalsSchema,
   stockTokenTradeHistoryCollectionBoundarySchema,
   stockTokenTradeHistoryCoverageSegmentSchema,
-  stockTokenTradeHistoryInitializeBoundarySchema,
   stockTokenTradeHistoryLogicalId,
   stockTokenTradeHistorySourceIdentity,
   stockTokenTradeHistorySourceResolution,
@@ -25,10 +30,6 @@ import {
   stockTokenTradeHistoryStoredCandleSchema,
   stockTokenTradeHistoryStoredMemberIdentityShape,
   type StockTokenTradeHistoryCoverageSegment,
-  type StockTokenTradeHistoryCollectionBoundary,
-  type StockTokenTradeHistoryInitializeBoundary,
-  type StockTokenTradeHistorySelectedRoot,
-  type StockTokenTradeHistorySourceResolution,
   type StockTokenTradeHistorySourceResolutionLabel,
   type StockTokenTradeHistoryStoredCandle,
 } from "./source-semantics.js";
@@ -168,32 +169,6 @@ export interface SelectedAssetEntry {
   readonly sha256: string;
 }
 
-export interface SelectedRootFile {
-  readonly assets: readonly SelectedAssetEntry[];
-  readonly baseCurrencies: Readonly<Record<string, StoredMemberReference>>;
-  readonly currentUntil: StockTokenTradeHistorySelectedRoot["currentUntil"];
-  readonly poolManager: StockTokenTradeHistorySelectedRoot["poolManager"];
-  readonly publicationSequence: number;
-  readonly resolutions: readonly StockTokenTradeHistorySourceResolution[];
-  readonly usdgAddress: StockTokenTradeHistorySelectedRoot["usdgAddress"];
-  readonly usdgDecimals: StockTokenTradeHistorySelectedRoot["usdgDecimals"];
-}
-
-export interface BaseStateFile {
-  readonly baseCurrencyAddress: string;
-  readonly decimals: number;
-  readonly months: readonly StoredMemberReference[];
-  readonly poolPeriods: readonly StockTokenTradeHistoryCoverageSegment[];
-  readonly pools: Readonly<Record<string, SourcePoolFacts>>;
-}
-
-export interface SourcePoolFacts {
-  readonly historyFrom: StockTokenTradeHistoryCollectionBoundary;
-  readonly sourceFrom: StockTokenTradeHistoryCollectionBoundary;
-  readonly initialize: StockTokenTradeHistoryInitializeBoundary;
-  readonly poolKey: UniswapV4PoolKey;
-}
-
 export interface BaseMonthFile {
   readonly baseCurrencyAddress: string;
   readonly coverage: readonly StockTokenTradeHistoryCoverageSegment[];
@@ -262,32 +237,67 @@ const sourceResolutionEntrySchema = jsonObject({
   partition: z.enum(["day", "month"]),
 }).strict();
 
-const selectedRootFileSchema = jsonObject({
+const rootDirectory = {
   assets: z.array(selectedAssetEntrySchema).min(1),
   baseCurrencies: z.record(evmAddressSchema, storedMemberReferenceSchema),
   currentUntil: stockTokenTradeHistoryCollectionBoundarySchema,
-  poolManager: z.literal(stockTokenTradeHistorySourceIdentity.poolManager),
   publicationSequence: positiveSafeInteger,
   resolutions: z.array(sourceResolutionEntrySchema)
     .length(stockTokenTradeHistorySourceIdentity.resolutions.length),
+};
+const selectedRootFileSchema = jsonObject({
+  ...rootDirectory,
+  poolManager: z.literal(stockTokenTradeHistorySourceIdentity.poolManager),
   usdgAddress: z.literal(stockTokenTradeHistorySourceIdentity.usdgAddress),
   usdgDecimals: z.literal(stockTokenTradeHistorySourceIdentity.usdgDecimals),
 }).strict();
 
-const sourcePoolFactsSchema = jsonObject({
+export type SelectedRootFile = z.infer<typeof selectedRootFileSchema>;
+
+const ethereumRootFileSchema = jsonObject({
+  ...rootDirectory,
+  chainId: z.literal(ethereumMainnetId),
+  formatRevision: z.literal(1),
+  poolManager: z.literal(ethereumEthUsdcPool.poolManager),
+  quoteAddress: z.literal(ethereumUsdc.address),
+  quoteDecimals: z.literal(ethereumUsdcDecimals),
+  finalizedBlock: jsonObject({
+    blockNumber: uint256DecimalSchema, blockHash: hash32Schema,
+    timestamp: stockTokenTradeHistorySourceSemanticSchemas.wholeSecondTimestamp,
+  }).strict().transform(header => chainAnchorSchema.parse({
+    chainId: ethereumMainnetId, blockNumber: header.blockNumber,
+    blockHash: header.blockHash, blockTimestamp: header.timestamp,
+  })),
+}).strict();
+export type EthereumRootFile = z.infer<typeof ethereumRootFileSchema>;
+
+const poolFacts = {
   historyFrom: stockTokenTradeHistoryCollectionBoundarySchema,
   sourceFrom: stockTokenTradeHistoryCollectionBoundarySchema,
-  initialize: stockTokenTradeHistoryInitializeBoundarySchema,
   poolKey: uniswapV4PoolKeySchema,
-}).strict();
+};
 
-const baseStateFileSchema = jsonObject({
+const baseStateFields = {
   baseCurrencyAddress: evmAddressSchema,
   decimals: stockTokenTradeHistoryBaseDecimalsSchema,
   months: z.array(storedMemberReferenceSchema).min(1),
   poolPeriods: z.array(stockTokenTradeHistoryCoverageSegmentSchema).min(1),
-  pools: z.record(uniswapV4PoolIdSchema, sourcePoolFactsSchema),
+};
+const baseStateFileSchema = jsonObject({
+  ...baseStateFields,
+  pools: z.record(uniswapV4PoolIdSchema, jsonObject({
+    ...poolFacts, initialize: archiveBlockObservationSchema,
+  }).strict()),
 }).strict();
+export type BaseStateFile = z.infer<typeof baseStateFileSchema>;
+
+const ethereumStateFileSchema = jsonObject({
+  ...baseStateFields,
+  pools: z.record(uniswapV4PoolIdSchema, jsonObject({
+    ...poolFacts, startAnchor: archiveBlockObservationSchema,
+  }).strict()),
+}).strict();
+export type EthereumBaseStateFile = z.infer<typeof ethereumStateFileSchema>;
 
 const monthResolutionsSchema = jsonObject(Object.fromEntries(
   stockTokenTradeHistorySourceResolutionLabels.map((label) => [label, storedMemberReferenceSchema]),
@@ -311,14 +321,11 @@ const baseResolutionFileSchema = jsonObject({
 
 export const validateCoverageSequence = (
   coverage: readonly StockTokenTradeHistoryCoverageSegment[],
+  chainId: ChainAnchor["chainId"] = productChainId,
 ): void => {
-  let previous: StockTokenTradeHistoryCoverageSegment | undefined;
-  for (const segment of coverage) {
-    if (previous !== undefined && (
-      previous.untilBlock !== segment.fromBlock ||
-      previous.untilTimestamp !== segment.fromTimestamp
-    )) return sourceIntegrity();
-    previous = segment;
+  for (let i = 1; i < coverage.length; i++) {
+    const previous = coverage[i - 1]!, next = coverage[i]!;
+    assertSourceSemantics(() => historyCoverageSegmentsAdjacent(previous, next, chainId));
   }
 };
 
@@ -352,10 +359,11 @@ const validateAssetEntry = (entry: SelectedAssetEntry): void => {
   if (entry.assetName.startsWith("index-") && kinds.size !== 1) return sourceIntegrity();
 };
 
-export const parseSelectedRootFile = (
+const parseRootFile = <Root extends SelectedRootFile | EthereumRootFile>(
   value: unknown,
   limits: StockTokenTradeHistorySourceLimits,
-): SelectedRootFile => {
+  schema: z.ZodType<Root>,
+): Root => {
   const assets = sourceValueCount(value, "assets");
   const baseCurrencies = sourceValueCount(value, "baseCurrencies");
   const logicalIds = sourceNestedArrayCount(value, "assets", "logicalIds");
@@ -364,12 +372,9 @@ export const parseSelectedRootFile = (
       logicalIds !== undefined && logicalIds > limits.rootLogicalIds) {
     throw new StockTokenTradeHistorySourceCapacityError();
   }
-  let root: SelectedRootFile;
-  try {
-    root = selectedRootFileSchema.parse(value) as SelectedRootFile;
-  } catch {
-    return sourceIntegrity();
-  }
+  const parsed = schema.safeParse(value);
+  if (!parsed.success) return sourceIntegrity();
+  const root = parsed.data;
   if (canonicalJson(root.resolutions) !== canonicalJson(stockTokenTradeHistorySourceIdentity.resolutions)) {
     return sourceIntegrity();
   }
@@ -396,12 +401,20 @@ export const parseSelectedRootFile = (
   return root;
 };
 
-export const parseBaseStateFile = (
+export const parseSelectedRootFile = (value: unknown, limits: StockTokenTradeHistorySourceLimits): SelectedRootFile =>
+  parseRootFile(value, limits, selectedRootFileSchema);
+
+export const parseEthereumRootFile = (value: unknown, limits: StockTokenTradeHistorySourceLimits): EthereumRootFile =>
+  parseRootFile(value, limits, ethereumRootFileSchema);
+
+const parseStateFile = <State extends BaseStateFile | EthereumBaseStateFile>(
   value: unknown,
   address: string,
   decimals: number,
   limits: StockTokenTradeHistorySourceLimits,
-): BaseStateFile => {
+  chainId: ChainAnchor["chainId"],
+  schema: z.ZodType<State>,
+): State => {
   const periods = sourceValueCount(value, "poolPeriods");
   const pools = sourceValueCount(value, "pools");
   const months = sourceValueCount(value, "months");
@@ -410,25 +423,45 @@ export const parseBaseStateFile = (
       months !== undefined && months > limits.stateMonths) {
     throw new StockTokenTradeHistorySourceCapacityError();
   }
-  let state: BaseStateFile;
-  try {
-    state = baseStateFileSchema.parse(value) as BaseStateFile;
-  } catch {
-    return sourceIntegrity();
-  }
+  const parsed = schema.safeParse(value);
+  if (!parsed.success) return sourceIntegrity();
+  const state = parsed.data;
   if (state.baseCurrencyAddress !== address || state.decimals !== decimals) return sourceIntegrity();
   if (Object.keys(state.pools).length === 0) return sourceIntegrity();
-  validateCoverageSequence(state.poolPeriods);
+  validateCoverageSequence(state.poolPeriods, chainId);
   for (const [poolId, facts] of Object.entries(state.pools)) {
     assertSourceSemantics(() => assertStockTokenTradeHistoryPoolIdentity({
       poolId,
       baseCurrencyAddress: address,
+      ...(chainId === ethereumMainnetId && {quoteCurrencyAddress: ethereumUsdc.address}),
       poolKey: facts.poolKey,
     }));
     const owned = state.poolPeriods.filter((period) => period.poolId === poolId);
     if (owned.length === 0 ||
         owned[0]!.fromBlock !== facts.historyFrom.blockNumber ||
         owned[0]!.fromTimestamp !== facts.historyFrom.timestamp) return sourceIntegrity();
+    if ("startAnchor" in facts) {
+      if (poolId !== ethereumEthUsdcPool.poolId ||
+          address !== ethereumEthUsdcPool.poolKey.currency0 ||
+          facts.historyFrom.timestamp < facts.sourceFrom.timestamp ||
+          BigInt(facts.historyFrom.blockNumber) < BigInt(facts.sourceFrom.blockNumber) ||
+          (facts.historyFrom.timestamp === facts.sourceFrom.timestamp &&
+            facts.historyFrom.blockNumber !== facts.sourceFrom.blockNumber) ||
+          Date.parse(facts.sourceFrom.timestamp) < Math.floor(Date.parse(facts.startAnchor.timestamp) / 60_000) * 60_000) {
+        return sourceIntegrity();
+      }
+      const anchor = {chainId: ethereumMainnetId, blockNumber: facts.startAnchor.blockNumber,
+        blockTimestamp: facts.startAnchor.timestamp};
+      if (!historyCutoffAgreesWithHeader(facts.sourceFrom.timestamp, BigInt(facts.sourceFrom.blockNumber), anchor)) {
+        return sourceIntegrity();
+      }
+      for (const period of owned) {
+        if (!historyCutoffAgreesWithHeader(period.fromTimestamp, BigInt(period.fromBlock), anchor) ||
+            !historyCutoffAgreesWithHeader(period.untilTimestamp, BigInt(period.untilBlock), anchor)) {
+          return sourceIntegrity();
+        }
+      }
+    }
   }
   if (state.poolPeriods.some((period) => state.pools[period.poolId] === undefined)) {
     return sourceIntegrity();
@@ -445,15 +478,29 @@ export const parseBaseStateFile = (
   return state;
 };
 
+export const parseBaseStateFile = (
+  value: unknown, address: string, decimals: number, limits: StockTokenTradeHistorySourceLimits,
+): BaseStateFile => parseStateFile(value, address, decimals, limits, productChainId, baseStateFileSchema);
+
+export const parseEthereumStateFile = (
+  value: unknown, address: string, decimals: number, limits: StockTokenTradeHistorySourceLimits,
+): EthereumBaseStateFile => parseStateFile(value, address, decimals, limits, ethereumMainnetId, ethereumStateFileSchema);
+
 export const parseBaseMonthFile = (
   value: unknown,
   address: string,
   ownerMonth: string,
   limits: StockTokenTradeHistorySourceLimits,
+  chainId: ChainAnchor["chainId"] = productChainId,
 ): BaseMonthFile => {
+  const monthStart = `${ownerMonth}-01T00:00:00.000Z`;
+  const monthEnd = new Date(monthStart);
+  monthEnd.setUTCMonth(monthEnd.getUTCMonth() + 1);
+  const monthMinutes = (monthEnd.getTime() - Date.parse(monthStart)) / 60_000;
   const coverage = sourceValueCount(value, "coverage");
   const days = sourceValueCount(value, "days");
-  if (coverage !== undefined && coverage > limits.monthCoverageSegments ||
+  // Each admitted raw range occupies at least one distinct minute of the owner month.
+  if (coverage !== undefined && coverage > monthMinutes ||
       days !== undefined && days > limits.monthDayReferences) {
     throw new StockTokenTradeHistorySourceCapacityError();
   }
@@ -464,12 +511,10 @@ export const parseBaseMonthFile = (
     return sourceIntegrity();
   }
   if (month.baseCurrencyAddress !== address || month.month !== ownerMonth) return sourceIntegrity();
-  validateCoverageSequence(month.coverage);
-  const monthStart = `${ownerMonth}-01T00:00:00.000Z`;
-  const monthEnd = new Date(monthStart);
-  monthEnd.setUTCMonth(monthEnd.getUTCMonth() + 1);
+  validateCoverageSequence(month.coverage, chainId);
+  const monthUntil = monthEnd.toISOString();
   if (month.coverage.some((segment) =>
-    segment.fromTimestamp < monthStart || segment.untilTimestamp > monthEnd.toISOString())) {
+    segment.fromTimestamp < monthStart || segment.untilTimestamp > monthUntil)) {
     return sourceIntegrity();
   }
   const dayIds = month.days.map((reference) => reference.logicalId);
@@ -493,6 +538,7 @@ export const parseBaseResolutionFile = (
   ownerMonth: string,
   label: StockTokenTradeHistorySourceResolutionLabel,
   limits: StockTokenTradeHistorySourceLimits,
+  chainId: ChainAnchor["chainId"] = productChainId,
 ): BaseResolutionFile => {
   const coverage = sourceValueCount(value, "coverage");
   const candles = sourceValueCount(value, "candles");
@@ -511,7 +557,7 @@ export const parseBaseResolutionFile = (
       !stockTokenTradeHistoryBaseDecimalsSchema.safeParse(baseDecimals).success ||
       resolution.ownerMonth !== ownerMonth ||
       resolution.intervalSeconds !== definition.intervalSeconds) return sourceIntegrity();
-  validateCoverageSequence(resolution.coverage);
+  validateCoverageSequence(resolution.coverage, chainId);
   const monthStart = `${ownerMonth}-01T00:00:00.000Z`;
   const monthEnd = new Date(monthStart);
   monthEnd.setUTCMonth(monthEnd.getUTCMonth() + 1);
@@ -525,7 +571,7 @@ export const parseBaseResolutionFile = (
     return sourceIntegrity();
   }
   assertSourceSemantics(() => assertStockTokenTradeHistoryStoredCandleSequence({
-    quoteDecimals: stockTokenTradeHistorySourceIdentity.usdgDecimals,
+    quoteDecimals: chainId === ethereumMainnetId ? ethereumUsdcDecimals : stockTokenTradeHistorySourceIdentity.usdgDecimals,
     candles: resolution.candles,
     baseDecimals,
     resolution: label,

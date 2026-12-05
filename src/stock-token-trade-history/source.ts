@@ -1,4 +1,8 @@
-import { type UniswapV4PoolKey } from "../protocols/uniswap-v4/client.js";
+import type {ChainAnchor} from "../evm/primitives.js";
+import {ethereumMainnetId, ethereumUsdcDecimals, nativeAssetUnitFor} from "../registry/client.js";
+import type {MarketHistoryArchive} from "./ports.js";
+import type {EthereumHistorySource} from "./result.js";
+import { ethereumEthUsdcPool, type UniswapV4PoolKey } from "../protocols/uniswap-v4/client.js";
 import { performance } from "node:perf_hooks";
 
 import { subtractUtcCalendarMonths } from "./calendar.js";
@@ -8,6 +12,7 @@ import {
   type UtcTimestamp,
 } from "../core/index.js";
 import {
+  EthereumHistoryReadError,
   parseStockTokenTradeHistorySourceInput,
   parseStockTokenTradeHistorySourceObservedAt,
   stockTokenTradeHistoryProducerAdmission,
@@ -29,6 +34,9 @@ import {
   parseBaseResolutionFile,
   parseBaseStateFile,
   parseSelectedRootFile,
+  parseEthereumRootFile,
+  parseEthereumStateFile,
+  type EthereumBaseStateFile,
   sourceSha256,
   StockTokenTradeHistorySourceCapacityError,
   StockTokenTradeHistorySourceIntegrityError,
@@ -68,7 +76,7 @@ const rootNamePattern = /^root-s([1-9][0-9]*)-([0-9a-f]{64})\.json\.gz$/u;
 
 class SourceTerminal extends Error {
   constructor(
-    readonly result: StockTokenTradeHistoryUnavailableSource,
+    readonly result: StockTokenTradeHistoryUnavailableSource | EthereumHistoryReadError,
     readonly origin: "source" | "deadline" = "source",
   ) {
     super("Stock Token trade-history source reached a terminal result.");
@@ -90,8 +98,12 @@ class SourceDeadlineAbort extends Error {
   }
 }
 
+type SelectedArchiveRoot = StockTokenTradeHistorySelectedRoot | EthereumHistorySource["archive"]["root"];
+type ArchiveReadResult = StockTokenTradeHistorySourceResult | EthereumHistorySource;
+
 interface SourceState {
-  root?: StockTokenTradeHistorySelectedRoot;
+  readonly chainId: ChainAnchor["chainId"];
+  root?: SelectedArchiveRoot;
   base?: StockTokenTradeHistorySelectedBase;
 }
 
@@ -108,7 +120,7 @@ interface RootCandidate {
 }
 
 interface SelectedRootAdmission {
-  readonly root: StockTokenTradeHistorySelectedRoot;
+  readonly root: SelectedArchiveRoot;
   readonly stateReference?: StoredMemberReference;
   readonly selectedAssetByLogicalId: ReadonlyMap<string, SelectedMemberAsset>;
   readonly decodedBytes: number;
@@ -202,6 +214,11 @@ const sourceTerminal = (
   now: () => Date,
   origin: "source" | "deadline" = "source",
 ): SourceTerminal => {
+  if (state.chainId === ethereumMainnetId) {
+    const code = reason === "trade_history_too_large" ? "result_too_large"
+      : reason === "trade_history_inconsistent" ? "source_inconsistent" : "source_unavailable";
+    return new SourceTerminal(new EthereumHistoryReadError(code), origin);
+  }
   const sourceObservedAt = observedAt(now);
   if (scope === "catalog_root") {
     return new SourceTerminal(deepFreezeValue(
@@ -379,16 +396,18 @@ const memberIdentity = (
 });
 
 const validateStateAgainstRoot = (
-  state: BaseStateFile,
-  currentUntil: StockTokenTradeHistorySelectedRoot["currentUntil"],
+  state: BaseStateFile | EthereumBaseStateFile,
+  root: SelectedArchiveRoot,
+  requestBlock: ChainAnchor,
+  lowerBound: string,
 ): void => {
+  const {currentUntil} = root;
   const last = state.poolPeriods.at(-1);
   if (last === undefined ||
       last.untilBlock !== currentUntil.blockNumber ||
       last.untilTimestamp !== currentUntil.timestamp) {
     throw new StockTokenTradeHistorySourceIntegrityError();
   }
-  const lowerBound = subtractUtcCalendarMonths(currentUntil.timestamp, 12);
   const earliestDay = `${lowerBound.slice(0, 10)}T00:00:00.000Z`;
   const first = state.poolPeriods[0]!;
   if (first.fromTimestamp < earliestDay) throw new StockTokenTradeHistorySourceIntegrityError();
@@ -398,16 +417,26 @@ const validateStateAgainstRoot = (
       throw new StockTokenTradeHistorySourceIntegrityError();
     }
   }
-  const expectedMonths = stockTokenTradeHistoryOwnerMonths(
-    first.fromTimestamp,
-    currentUntil.timestamp,
-  );
+  const expectedMonths = [...new Set(state.poolPeriods.flatMap(period =>
+    stockTokenTradeHistoryOwnerMonths(period.fromTimestamp, period.untilTimestamp)))];
   const recordedMonths = state.months.map((reference) => reference.logicalId.slice(-7));
   if (expectedMonths.length !== recordedMonths.length ||
       expectedMonths.some((month, index) => month !== recordedMonths[index])) {
     throw new StockTokenTradeHistorySourceIntegrityError();
   }
   for (const facts of Object.values(state.pools)) {
+    if ("startAnchor" in facts) {
+      if (!("finalizedBlock" in root)) throw new TypeError("Unexpected archive pool origin.");
+      const start = facts.startAnchor;
+      for (const header of [root.finalizedBlock, requestBlock]) {
+        const heights = BigInt(start.blockNumber) - BigInt(header.blockNumber);
+        if (heights < 0n ? start.timestamp >= header.blockTimestamp :
+            heights > 0n ? start.timestamp <= header.blockTimestamp : start.timestamp !== header.blockTimestamp) {
+          throw new StockTokenTradeHistorySourceIntegrityError();
+        }
+      }
+      continue;
+    }
     if (
       Date.parse(facts.sourceFrom.timestamp) <
         Math.floor(Date.parse(facts.initialize.timestamp) / 60_000) * 60_000 ||
@@ -421,19 +450,18 @@ const validateStateAgainstRoot = (
 
 const coverageSubset = (
   recorded: readonly BaseMonthFile["coverage"][number][],
-  state: readonly BaseStateFile["poolPeriods"][number][],
+  periods: readonly BaseStateFile["poolPeriods"][number][],
+  chainId: ChainAnchor["chainId"],
+  retainedStart: StockTokenTradeHistoryCoverageSegment,
 ): void => {
-  validateCoverageSequence(recorded);
-  validateCoverageSequence(state);
-  const selectedFrom = state[0]!;
+  validateCoverageSequence(recorded, chainId);
+  validateCoverageSequence(periods, chainId);
+  const retainedBlock = BigInt(retainedStart.fromBlock);
   for (const segment of recorded) {
-    const beforeTime = segment.untilTimestamp <= selectedFrom.fromTimestamp;
-    const beforeBlock = BigInt(segment.untilBlock) <= BigInt(selectedFrom.fromBlock);
-    if (beforeTime || beforeBlock) {
-      if (beforeTime !== beforeBlock) throw new StockTokenTradeHistorySourceIntegrityError();
-      continue;
+    if ((segment.untilTimestamp <= retainedStart.fromTimestamp) !== (BigInt(segment.untilBlock) <= retainedBlock)) {
+      throw new StockTokenTradeHistorySourceIntegrityError();
     }
-    const matches = state.filter((period) =>
+    const matches = periods.filter((period) =>
       period.poolId === segment.poolId &&
       period.fromTimestamp <= segment.fromTimestamp &&
       period.untilTimestamp >= segment.untilTimestamp &&
@@ -449,11 +477,36 @@ const nextOwnerMonth = (ownerMonth: string): string => {
   return next.toISOString().slice(0, 7);
 };
 
+// Packed members can cover different calendar windows. Inside their shared
+// window they describe the same collected ranges, including any internal gaps.
+const assertEthereumCoverageWindow = (
+  expected: readonly StockTokenTradeHistoryCoverageSegment[],
+  actual: readonly StockTokenTradeHistoryCoverageSegment[],
+  start: string,
+  end: string,
+): void => {
+  const withinWindow = (segments: readonly StockTokenTradeHistoryCoverageSegment[]) =>
+    coalesceHistoryCoverage(segments.filter(segment =>
+      segment.fromTimestamp < end && segment.untilTimestamp > start), ethereumMainnetId);
+  const left = withinWindow(expected);
+  const right = withinWindow(actual);
+  if (left.length !== right.length || left.some((a, index) => {
+    const b = right[index]!;
+    return a.poolId !== b.poolId ||
+      (a.fromTimestamp > start || b.fromTimestamp > start) && a.fromTimestamp !== b.fromTimestamp ||
+      (a.untilTimestamp < end || b.untilTimestamp < end) && a.untilTimestamp !== b.untilTimestamp ||
+      a.fromTimestamp === b.fromTimestamp && a.fromBlock !== b.fromBlock ||
+      a.untilTimestamp === b.untilTimestamp && a.untilBlock !== b.untilBlock;
+  })) throw new StockTokenTradeHistorySourceIntegrityError();
+};
+
 const selectedMonthCoverage = (
   stateCoverage: readonly StockTokenTradeHistoryCoverageSegment[],
   selectedMonths: readonly string[],
   months: readonly BaseMonthFile[],
-): readonly StockTokenTradeHistoryCoverageSegment[] => {
+  chainId: ChainAnchor["chainId"],
+  lowerBound: string,
+) => {
   if (selectedMonths.length === 0 || selectedMonths.length !== months.length) {
     throw new StockTokenTradeHistorySourceIntegrityError();
   }
@@ -466,37 +519,47 @@ const selectedMonthCoverage = (
     if (month.month !== selectedMonths[index]) {
       throw new StockTokenTradeHistorySourceIntegrityError();
     }
-    coverageSubset(month.coverage, stateCoverage);
+    if (chainId === ethereumMainnetId) {
+      const start = `${month.month}-01T00:00:00.000Z`;
+      assertEthereumCoverageWindow(stateCoverage, month.coverage,
+        start < stateStart.fromTimestamp ? stateStart.fromTimestamp : start,
+        `${nextOwnerMonth(month.month)}-01T00:00:00.000Z`);
+    }
     return month.coverage;
   });
-  const retained = flattened.filter((segment) => {
-    const beforeTime = segment.untilTimestamp <= stateStart.fromTimestamp;
-    const beforeBlock = BigInt(segment.untilBlock) <= BigInt(stateStart.fromBlock);
-    if (beforeTime || beforeBlock) {
-      if (beforeTime !== beforeBlock) throw new StockTokenTradeHistorySourceIntegrityError();
-      return false;
-    }
-    return true;
-  });
-  if (retained.length === 0) throw new StockTokenTradeHistorySourceIntegrityError();
-  validateCoverageSequence(retained);
+  const firstRetained = flattened.findIndex(segment => segment.untilTimestamp > stateStart.fromTimestamp);
+  if (firstRetained < 0) throw new StockTokenTradeHistorySourceIntegrityError();
+  const retained = firstRetained === 0 ? flattened : flattened.slice(firstRetained);
+  coverageSubset(retained, stateCoverage, chainId, stateStart);
   const first = retained[0]!;
+  let recordedPeriods = stateCoverage;
+  if (firstRetained > 0) {
+    // The month file keeps the first retained day's raw ranges. The recorded
+    // state start can be later than the calendar cutoff on that day.
+    const retentionDay = lowerBound.slice(0, 10);
+    if (flattened[0]!.fromTimestamp.slice(0, 10) !== retentionDay ||
+        stateStart.fromTimestamp.slice(0, 10) !== retentionDay ||
+        first.fromTimestamp !== stateStart.fromTimestamp || first.fromBlock !== stateStart.fromBlock ||
+        first.untilTimestamp <= lowerBound) {
+      throw new StockTokenTradeHistorySourceIntegrityError();
+    }
+    recordedPeriods = coalesceHistoryCoverage([...flattened.slice(0, firstRetained), ...stateCoverage], chainId);
+  }
   const last = retained.at(-1)!;
   const firstMonth = selectedMonths[0]!;
   const lastMonth = selectedMonths.at(-1)!;
-  const expectedStart = firstMonth === stateStart.fromTimestamp.slice(0, 7)
-    ? stateStart.fromTimestamp
-    : `${firstMonth}-01T00:00:00.000Z`;
-  const expectedEnd = lastMonth === new Date(Date.parse(stateEnd.untilTimestamp) - 1)
-    .toISOString().slice(0, 7)
-    ? stateEnd.untilTimestamp
-    : `${nextOwnerMonth(lastMonth)}-01T00:00:00.000Z`;
+  const monthStart = `${firstMonth}-01T00:00:00.000Z`;
+  const monthEnd = `${nextOwnerMonth(lastMonth)}-01T00:00:00.000Z`;
+  const firstPeriod = stateCoverage.find(period => period.untilTimestamp > monthStart)!;
+  const lastPeriod = stateCoverage.findLast(period => period.fromTimestamp < monthEnd)!;
+  const expectedStart = firstPeriod.fromTimestamp > monthStart ? firstPeriod.fromTimestamp : monthStart;
+  const expectedEnd = lastPeriod.untilTimestamp < monthEnd ? lastPeriod.untilTimestamp : monthEnd;
   if (
     first.fromTimestamp !== expectedStart || last.untilTimestamp !== expectedEnd ||
     expectedStart === stateStart.fromTimestamp && first.fromBlock !== stateStart.fromBlock ||
     expectedEnd === stateEnd.untilTimestamp && last.untilBlock !== stateEnd.untilBlock
   ) throw new StockTokenTradeHistorySourceIntegrityError();
-  return Object.freeze(retained.map((segment) => Object.freeze({ ...segment })));
+  return {retained, recordedPeriods};
 };
 
 const sameStrings = (left: readonly string[], right: readonly string[]): boolean =>
@@ -547,9 +610,11 @@ const sourceRequirements = (
   coverage: readonly StockTokenTradeHistoryCoverageSegment[],
 ): MarketHistoryCoverageSelection => {
   try {
-    return selectMarketHistoryCoverage(input, coverage);
-  } catch {
-    throw new StockTokenTradeHistorySourceIntegrityError();
+    const {baseCurrencyAddress: _address, ...window} = input;
+    return selectMarketHistoryCoverage(window, coverage);
+  } catch (error) {
+    if (error instanceof HistorySourceDataError) throw new StockTokenTradeHistorySourceIntegrityError();
+    throw error;
   }
 };
 
@@ -563,7 +628,9 @@ interface SelectedMonthRead extends ReadMemberResult<BaseMonthFile> {
 
 const selectResolutionCandles = (input: Readonly<{
   sourceInput: StockTokenTradeHistorySourceInput;
-  stateCoverage: readonly StockTokenTradeHistoryCoverageSegment[];
+  recordedPeriods: readonly StockTokenTradeHistoryCoverageSegment[];
+  retainedStart: StockTokenTradeHistoryCoverageSegment;
+  boundaries: HistoryCollectionBoundaries;
   requirements: MarketHistoryCoverageSelection;
   months: readonly SelectedMonthRead[];
   resolutions: readonly SelectedResolutionRead[];
@@ -574,11 +641,10 @@ const selectResolutionCandles = (input: Readonly<{
   )) throw new StockTokenTradeHistorySourceIntegrityError();
   const eligibleByStart = new Map(input.requirements.eligiblePositions.map((position) =>
     [position.naturalStart, position] as const));
-  const requestByStart = new Map(input.requirements.request.positions.map((position) =>
-    [position.naturalStart, position] as const));
+  const requestedStarts = new Set(input.requirements.request.positions.map(position => position.naturalStart));
   const selected: StockTokenTradeHistoryStoredCandle[] = [];
   for (const resolution of input.resolutions) {
-    coverageSubset(resolution.value.coverage, input.stateCoverage);
+    coverageSubset(resolution.value.coverage, input.recordedPeriods, input.sourceInput.canonicalBlock.chainId, input.retainedStart);
     const month = input.months.find((candidate) =>
       candidate.ownerMonth === resolution.ownerMonth);
     if (month === undefined) throw new StockTokenTradeHistorySourceIntegrityError();
@@ -589,6 +655,10 @@ const selectResolutionCandles = (input: Readonly<{
       resolutionCoverage = coalesceHistoryCoverage(resolution.value.coverage, input.sourceInput.canonicalBlock.chainId);
     } catch {
       throw new StockTokenTradeHistorySourceIntegrityError();
+    }
+    if (input.sourceInput.canonicalBlock.chainId === ethereumMainnetId) {
+      assertEthereumCoverageWindow(monthCoverage, resolutionCoverage,
+        `${resolution.ownerMonth}-01T00:00:00.000Z`, `${nextOwnerMonth(resolution.ownerMonth)}-01T00:00:00.000Z`);
     }
     const firstMonthCoverage = monthCoverage[0];
     const firstResolutionCoverage = resolutionCoverage.find((segment) =>
@@ -615,9 +685,10 @@ const selectResolutionCandles = (input: Readonly<{
         segment.untilTimestamp >= position.naturalEnd);
       if (matches.length !== 1) throw new StockTokenTradeHistorySourceIntegrityError();
     }
-    for (const candle of resolution.value.candles) {
-      const requestPosition = requestByStart.get(candle.intervalStart);
-      if (requestPosition === undefined) continue;
+    const requestedCandles = resolution.value.candles.filter(candle => requestedStarts.has(candle.intervalStart));
+    input.boundaries.admitCandles(requestedCandles);
+    for (const candle of requestedCandles) {
+      if (candle.intervalStart < input.retainedStart.fromTimestamp) continue;
       const eligiblePosition = eligibleByStart.get(candle.intervalStart);
       if (eligiblePosition?.ownerMonth !== resolution.ownerMonth) throw new StockTokenTradeHistorySourceIntegrityError();
       try {
@@ -630,7 +701,8 @@ const selectResolutionCandles = (input: Readonly<{
   }
   selected.sort((left, right) => left.intervalStart.localeCompare(right.intervalStart));
   assertStockTokenTradeHistoryStoredCandleSequence({
-    quoteDecimals: stockTokenTradeHistorySourceIdentity.usdgDecimals,
+    quoteDecimals: input.sourceInput.canonicalBlock.chainId === ethereumMainnetId
+      ? ethereumUsdcDecimals : stockTokenTradeHistorySourceIdentity.usdgDecimals,
     candles: selected,
     baseDecimals: input.sourceInput.baseCurrencyDecimals,
     resolution: input.sourceInput.resolution,
@@ -660,7 +732,8 @@ const admitSelectedRoot = (
   input: StockTokenTradeHistorySourceInput,
   limits: StockTokenTradeHistorySourceLimits,
 ): SelectedRootAdmission => {
-  const root = parseSelectedRootFile(value, limits);
+  const root = input.canonicalBlock.chainId === ethereumMainnetId
+    ? parseEthereumRootFile(value, limits) : parseSelectedRootFile(value, limits);
   if (root.publicationSequence !== candidate.publicationSequence) {
     throw new StockTokenTradeHistorySourceIntegrityError();
   }
@@ -678,7 +751,10 @@ const admitSelectedRoot = (
     }
   }
   return Object.freeze({
-    root: createSelectedRoot(root, candidate, jsonSha256),
+    root: "finalizedBlock" in root
+      ? deepFreezeValue({jsonSha256, poolManager: ethereumEthUsdcPool.poolManager,
+        currentUntil: root.currentUntil, finalizedBlock: root.finalizedBlock})
+      : createSelectedRoot(root, candidate, jsonSha256),
     ...(root.baseCurrencies[input.baseCurrencyAddress] === undefined
       ? {}
       : { stateReference: root.baseCurrencies[input.baseCurrencyAddress] }),
@@ -706,7 +782,7 @@ const deadlineOrSignal = (
   ? AbortSignal.any([owner, deadline])
   : AbortSignal.any([caller, owner, deadline]);
 
-class StockTokenTradeHistorySource implements StockTokenTradeHistorySourcePort {
+class PackedHistoryArchive {
   readonly #dependencies: Readonly<{
     transport: StockTokenTradeHistorySourceDependencies["transport"];
     limits: StockTokenTradeHistorySourceLimits;
@@ -725,14 +801,34 @@ class StockTokenTradeHistorySource implements StockTokenTradeHistorySourcePort {
     });
   }
 
-  read(
-    input: StockTokenTradeHistorySourceInput,
-    signal?: AbortSignal,
-  ): Promise<StockTokenTradeHistorySourceResult> {
+  readRobinhood(input: StockTokenTradeHistorySourceInput, signal?: AbortSignal): Promise<StockTokenTradeHistorySourceResult> {
+    return this.#track(async () => {
+      const result = await this.#read(parseStockTokenTradeHistorySourceInput(input), signal);
+      if (!("status" in result)) throw new TypeError("Unexpected archive chain.");
+      return result;
+    });
+  }
+
+  readEthereum(request: Parameters<MarketHistoryArchive["read"]>[0], signal: AbortSignal): Promise<EthereumHistorySource> {
+    return this.#track(async () => {
+      const canonicalBlock = request.block.anchor;
+      if (canonicalBlock.chainId !== ethereumMainnetId) throw new TypeError("Unexpected archive chain.");
+      const result = await this.#read({
+        baseCurrencyAddress: ethereumEthUsdcPool.poolKey.currency0,
+        baseCurrencyDecimals: Number(nativeAssetUnitFor(ethereumMainnetId)!.decimals),
+        requestedStart: request.requestedStart, requestedEnd: request.requestedEnd,
+        resolution: request.resolution, canonicalBlock,
+      }, signal);
+      if ("status" in result) throw new TypeError("Unexpected archive chain.");
+      return result;
+    });
+  }
+
+  #track<Result>(operation: () => Promise<Result>): Promise<Result> {
     if (this.#closed) return Promise.reject(new StockTokenTradeHistorySourceClosedError());
-    let resolveResult!: (result: StockTokenTradeHistorySourceResult) => void;
+    let resolveResult!: (result: Result) => void;
     let rejectResult!: (reason: unknown) => void;
-    const result = new Promise<StockTokenTradeHistorySourceResult>((resolve, reject) => {
+    const result = new Promise<Result>((resolve, reject) => {
       resolveResult = resolve;
       rejectResult = reject;
     });
@@ -747,17 +843,16 @@ class StockTokenTradeHistorySource implements StockTokenTradeHistorySourcePort {
       return cleanupFailure;
     });
     this.#active.add(settlement);
-    void this.#read(input, signal).then(resolveResult, rejectResult);
+    void operation().then(resolveResult, rejectResult);
     return result;
   }
 
   async #read(
-    inputValue: StockTokenTradeHistorySourceInput,
+    input: StockTokenTradeHistorySourceInput,
     callerSignal: AbortSignal | undefined,
-  ): Promise<StockTokenTradeHistorySourceResult> {
-    const input = parseStockTokenTradeHistorySourceInput(inputValue);
+  ): Promise<ArchiveReadResult> {
     const limits = this.#dependencies.limits;
-    const state: SourceState = {};
+    const state: SourceState = {chainId: input.canonicalBlock.chainId};
     const counters: SourceCounters = { transport: 0, decoded: 0 };
     const deadline = new AbortController();
     const deadlineReason = new SourceDeadlineAbort();
@@ -894,8 +989,12 @@ class StockTokenTradeHistorySource implements StockTokenTradeHistorySourcePort {
       if (!facts.identityEncoding || facts.range === null ||
           facts.range.from !== reference.from || facts.range.until !== reference.until ||
           facts.range.assetBytes !== asset.bytes ||
-          facts.bytes.byteLength !== compressedBytes ||
-          sourceSha256(facts.bytes) !== reference.gzipSha256) {
+          facts.bytes.byteLength !== compressedBytes) {
+        return terminalResult("trade_history_inconsistent", scope, state, this.#dependencies.now);
+      }
+      const digest = sourceSha256(facts.bytes);
+      const wholeFile = reference.from === 0 && reference.until === asset.bytes;
+      if (digest !== reference.gzipSha256 || (wholeFile && digest !== asset.sha256)) {
         return terminalResult("trade_history_inconsistent", scope, state, this.#dependencies.now);
       }
       const decoded = admit(scope, () => {
@@ -1028,7 +1127,8 @@ class StockTokenTradeHistorySource implements StockTokenTradeHistorySourcePort {
         this.#dependencies.now,
       );
       const boundaries = admit("catalog_root", () =>
-        new HistoryCollectionBoundaries(input.canonicalBlock, rootAdmission.root.currentUntil));
+        new HistoryCollectionBoundaries(input.canonicalBlock, rootAdmission.root.currentUntil,
+          "finalizedBlock" in rootAdmission.root ? rootAdmission.root.finalizedBlock : undefined));
       state.root = rootAdmission.root;
 
       const stateReference = rootAdmission.stateReference;
@@ -1045,16 +1145,19 @@ class StockTokenTradeHistorySource implements StockTokenTradeHistorySourcePort {
         stateReference,
         stockTokenTradeHistoryLogicalId.state(input.baseCurrencyAddress),
         "selected_base",
-        (value) => parseBaseStateFile(
+        (value) => (state.chainId === ethereumMainnetId ? parseEthereumStateFile : parseBaseStateFile)(
           value,
           input.baseCurrencyAddress,
           input.baseCurrencyDecimals,
           limits,
         ),
       );
+      const lowerBound = subtractUtcCalendarMonths(rootAdmission.root.currentUntil.timestamp, 12);
       admit("selected_base", () => validateStateAgainstRoot(
         stateRead.value,
-        rootAdmission.root.currentUntil,
+        rootAdmission.root,
+        input.canonicalBlock,
+        lowerBound,
       ));
       for (const reference of stateRead.value.months) {
         admit("selected_base", () => {
@@ -1074,6 +1177,9 @@ class StockTokenTradeHistorySource implements StockTokenTradeHistorySourcePort {
         stateRequirements.coverage.length === 0 ||
         !stateRequirements.requestedCoverageAvailable
       ) {
+        if ("finalizedBlock" in rootAdmission.root) {
+          return ethereumPublication(rootAdmission.root, stateRequirements.coverage, [], [], input.resolution);
+        }
         return terminalResult(
           "outside_published_coverage",
           "selected_period",
@@ -1119,6 +1225,7 @@ class StockTokenTradeHistorySource implements StockTokenTradeHistorySourcePort {
             input.baseCurrencyAddress,
             ownerMonth,
             limits,
+            state.chainId,
           ),
           AbortSignal.any([signal, memberSignal]),
         ),
@@ -1134,12 +1241,17 @@ class StockTokenTradeHistorySource implements StockTokenTradeHistorySourcePort {
         stateRead.value.poolPeriods,
         stateRequirements.coverageOwnerMonths,
         monthReads.map((read) => read.value),
+        state.chainId,
+        lowerBound,
       ));
       const monthRequirements = admit("selected_period", () =>
-        sourceRequirements(input, admittedMonthCoverage));
+        sourceRequirements(input, admittedMonthCoverage.retained));
       admit("selected_period", () => assertSameRequirements(stateRequirements, monthRequirements));
       const requirements = monthRequirements;
       if (requirements.coverage.length === 0 || !requirements.requestedCoverageAvailable) {
+        if ("finalizedBlock" in rootAdmission.root) {
+          return ethereumPublication(rootAdmission.root, requirements.coverage, [], [], input.resolution);
+        }
         return terminalResult(
           "outside_published_coverage",
           "selected_period",
@@ -1173,7 +1285,7 @@ class StockTokenTradeHistorySource implements StockTokenTradeHistorySourcePort {
         }
       }
       const resolutionReferences = requirements.resolutionOwnerMonths.map((ownerMonth) => {
-        const monthIndex = requirements.coverageOwnerMonths.indexOf(ownerMonth);
+        const monthIndex = stateRequirements.coverageOwnerMonths.indexOf(ownerMonth);
         const monthRead = monthReads[monthIndex];
         if (monthIndex < 0 || monthRead === undefined) {
           return terminalResult(
@@ -1211,6 +1323,7 @@ class StockTokenTradeHistorySource implements StockTokenTradeHistorySourcePort {
               ownerMonth,
               input.resolution,
               limits,
+              state.chainId,
             ),
             AbortSignal.any([signal, memberSignal]),
           );
@@ -1220,17 +1333,23 @@ class StockTokenTradeHistorySource implements StockTokenTradeHistorySourcePort {
       admit("selected_period", () => boundaries.admitSegments(resolutionReads.flatMap(read => read.value.coverage)));
       const selectedCandles = admit("selected_period", () => selectResolutionCandles({
         sourceInput: input,
-        stateCoverage: stateRead.value.poolPeriods,
+        recordedPeriods: admittedMonthCoverage.recordedPeriods,
+        retainedStart: stateRead.value.poolPeriods[0]!,
+        boundaries,
         requirements,
         months: selectedMonthReads,
         resolutions: resolutionReads,
       }));
-      admit("selected_period", () => boundaries.admitCandles(selectedCandles));
       const resolutionMembers: StockTokenTradeHistorySelectedMember[] =
         resolutionReads.map((read) => deepFreezeValue({
           ownerMonth: read.ownerMonth,
           member: read.identity,
         }));
+      if ("finalizedBlock" in rootAdmission.root) {
+        interrupt("selected_period");
+        return ethereumPublication(rootAdmission.root, requirements.coverage, resolutionMembers,
+          selectedCandles, input.resolution);
+      }
       const selectedBase = state.base;
       if (selectedBase === undefined) {
         throw new TypeError("Available trade-history source has no selected base.");
@@ -1316,12 +1435,11 @@ class StockTokenTradeHistorySource implements StockTokenTradeHistorySourcePort {
         );
         const higherPriority = higherPriorityFailure();
         if (higherPriority !== undefined) throw higherPriority;
-        return admitStockTokenTradeHistorySourceResult(
-          input,
-          deadlineTerminal.result,
-        );
+        if (deadlineTerminal.result instanceof EthereumHistoryReadError) throw deadlineTerminal.result;
+        return admitStockTokenTradeHistorySourceResult(input, deadlineTerminal.result);
       }
       if (error instanceof SourceTerminal) {
+        if (error.result instanceof EthereumHistoryReadError) throw error.result;
         return admitStockTokenTradeHistorySourceResult(input, error.result);
       }
       throw error;
@@ -1361,6 +1479,27 @@ class StockTokenTradeHistorySource implements StockTokenTradeHistorySourcePort {
   }
 }
 
+const ethereumPublication = (
+  root: EthereumHistorySource["archive"]["root"],
+  coverage: readonly StockTokenTradeHistoryCoverageSegment[],
+  members: readonly StockTokenTradeHistorySelectedMember[],
+  candles: readonly StockTokenTradeHistoryStoredCandle[],
+  resolution: StockTokenTradeHistorySourceInput["resolution"],
+): EthereumHistorySource => deepFreezeValue({
+  archive: {root, resolutionMembers: members.map(member => ({...member, role: "resolution" as const, resolution}))},
+  coverage, candles,
+});
+
 export const createStockTokenTradeHistorySource = (
   dependencies: StockTokenTradeHistorySourceDependencies,
-): StockTokenTradeHistorySourcePort => new StockTokenTradeHistorySource(dependencies);
+): StockTokenTradeHistorySourcePort => {
+  const archive = new PackedHistoryArchive(dependencies);
+  return Object.freeze({read: archive.readRobinhood.bind(archive), close: () => archive.close()});
+};
+
+export const createEthereumHistorySource = (
+  dependencies: StockTokenTradeHistorySourceDependencies,
+): Pick<MarketHistoryArchive, "read"> & {close(): Promise<void>} => {
+  const archive = new PackedHistoryArchive(dependencies);
+  return Object.freeze({read: archive.readEthereum.bind(archive), close: () => archive.close()});
+};

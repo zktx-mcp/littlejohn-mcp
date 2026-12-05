@@ -178,7 +178,7 @@ type _RuntimeHandleKeys = Assert<Equal<
 type _RuntimeOptionKeys = Assert<Equal<
   keyof LocalRuntimeOptions<TestActiveWallet, TestWalletOperations>,
   "environment" | "now" | "onShutdownRequested" | "robinhoodOfficialAssetSourceClient" |
-    "contractSourceVerificationFactory" | "walletApplicationFactory" |
+    "contractSourceVerificationFactory" | "ethereumHistoryArchiveFactory" | "walletApplicationFactory" |
     "chainApplicationFactory" | "interfaceApplicationFactory"
 >>;
 type _NoFactoryPrefix = Assert<{} extends LocalRuntimeOptions<TestActiveWallet, TestWalletOperations> ? true : false>;

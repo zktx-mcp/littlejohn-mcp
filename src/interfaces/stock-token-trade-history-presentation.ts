@@ -1,4 +1,5 @@
 import {ethereumMarketAssets, productChainId} from "../registry/client.js";
+import {formatAmount} from "../evm/amounts.js";
 import { presentationCopy as copy, robinhoodStatusText, readReasonCopy, freshnessText, coverageText, networkText } from "./presentation-copy.js";
 import type {StockTokenTradeHistoryPeriod} from "../stock-token-trade-history/period-contract.js";
 import type {StockTokenTradeHistoryData} from "../stock-token-trade-history/result.js";
@@ -152,8 +153,10 @@ export const stockTokenTradeHistoryHumanSummary = (
     if (noTrade === undefined) throw new TypeError("Trade-history result has no latest-candle meaning.");
     lines.push(noTrade);
   } else {
+    const units = historyCurrencyUnits(result);
     lines.push(
-      `Latest chart close: ${latest.close.numerator} / ${latest.close.denominator} ${historyCurrencyUnits(result).quote}`,
+      `Latest chart close: ${latest.close.numerator} / ${latest.close.denominator} ${units.quote}`,
+      `Latest candle volume: ${formatAmount(latest.baseVolumeRaw, String(units.baseDecimals))} ${units.base}, ${formatAmount(latest.quoteVolumeRaw, String(units.quoteDecimals))} ${units.quote}`,
       `Trades observed: ${latest.observedStart} to ${latest.observedEnd}`,
     );
   }

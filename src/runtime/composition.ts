@@ -24,6 +24,7 @@ import {
 import {
   createStockTokenTradeHistoryApplicationFactory,
   createStockTokenTradeHistoryObservationAuthorities,
+  type EthereumHistoryArchiveFactory,
   type StockTokenTradeHistoryOwnerApplication,
   type StockTokenTradeHistoryReadCapabilityPort,
 } from "../stock-token-trade-history/index.js";
@@ -202,6 +203,7 @@ export interface MarketPriceOwnerHandoff {
 }
 
 interface LocalRuntimeBaseOptions {
+  readonly ethereumHistoryArchiveFactory?: EthereumHistoryArchiveFactory;
   readonly onShutdownRequested?: () => void;
   readonly environment?: Readonly<Record<string, string | undefined>>;
   readonly now?: () => UtcTimestamp;
@@ -1042,9 +1044,17 @@ export class LocalRuntime {
             return createStockTokenTradeHistoryApplicationFactory({
               routes,
               supportManifest: initialSupportManifest,
-              ethereumNetwork: {...ethereumMarketScope, ...(network && additional[0] && {
-                reads: {currentBlockReads: network.currentBlockReads, protocolReads: network.protocolReads, nativeUnitAuthority: additional[0].nativeUnitAuthority},
-              })},
+              ethereumHistory: {
+                clock,
+                invocationAuthority: ethereumMarketScope.invocationAuthority,
+                authorities: additional[0]?.chainAuthorities ?? [],
+                ...(options.ethereumHistoryArchiveFactory && {createArchive: options.ethereumHistoryArchiveFactory}),
+                ...(network && additional[0] && {reads: {
+                  currentBlockReads: network.currentBlockReads,
+                  protocolReads: network.protocolReads,
+                  nativeUnitAuthority: additional[0].nativeUnitAuthority,
+                }}),
+              },
               chainInvocations: chain.invocations,
               currentBlockReads: chain.currentBlockReads,
               officialAssetReads: chain.officialAssetReads,

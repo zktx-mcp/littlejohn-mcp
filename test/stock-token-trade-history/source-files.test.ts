@@ -1,8 +1,16 @@
-import { deriveUniswapV4PoolId, uniswapV4PoolKeySchema } from "../../src/protocols/uniswap-v4/client.js";
+import { deriveUniswapV4PoolId, ethereumEthUsdcPool, uniswapV4PoolKeySchema } from "../../src/protocols/uniswap-v4/client.js";
 import { describe, expect, it } from "vitest";
+import {ethereumArchivePublication} from "./ethereum-archive-fixture.js";
 
 import {stockTokenTradeHistorySourceLimits} from "../../src/stock-token-trade-history/source-contract.js";
-import {parseBaseResolutionFile} from "../../src/stock-token-trade-history/source-files.js";
+import {
+  parseBaseMonthFile,
+  parseBaseResolutionFile,
+  parseEthereumRootFile,
+  parseEthereumStateFile,
+  StockTokenTradeHistorySourceCapacityError,
+  StockTokenTradeHistorySourceIntegrityError,
+} from "../../src/stock-token-trade-history/source-files.js";
 import {
   assertStockTokenTradeHistoryPoolIdentity,
   stockTokenTradeHistorySourceIdentity,
@@ -17,6 +25,76 @@ const tradeCountMaximum = maximumResolutionMinutes * BigInt(Number.MAX_SAFE_INTE
 const volumeMaximum = tradeCountMaximum * int128MagnitudeMaximum;
 const priceNumerator = int128MagnitudeMaximum * 10n ** 249n;
 const priceDenominator = int128MagnitudeMaximum - 1n;
+
+describe("Ethereum archive market identity", () => {
+  it("binds the root to the registered chain, manager and quote unit and preserves the finalized header", () => {
+    const {rootFile, block} = ethereumArchivePublication();
+    const read = (root: unknown) => parseEthereumRootFile(root, stockTokenTradeHistorySourceLimits);
+    expect(read(rootFile).finalizedBlock).toEqual(block.anchor);
+    for (const replacement of [
+      {formatRevision: 2}, {chainId: "eip155:4663"}, {poolManager: baseAddress},
+      {quoteAddress: baseAddress}, {quoteDecimals: 18},
+      {finalizedBlock: {...rootFile.finalizedBlock, timestamp: "2026-09-01T01:00:11.001Z"}},
+    ]) {
+      expect(() => read({...rootFile, ...replacement})).toThrow(StockTokenTradeHistorySourceIntegrityError);
+    }
+  });
+
+  it("distinguishes a different registered-pair pool from an inconsistent PoolKey", () => {
+    const {stateFile} = ethereumArchivePublication();
+    const native = ethereumEthUsdcPool.poolKey.currency0;
+    const read = (state: unknown) => parseEthereumStateFile(state, native, 18, stockTokenTradeHistorySourceLimits);
+    const original = read(stateFile);
+    const id = original.poolPeriods[0]!.poolId;
+    const facts = original.pools[id]!;
+    const otherKey = {...facts.poolKey, tickSpacing: facts.poolKey.tickSpacing + 1};
+    const otherId = deriveUniswapV4PoolId(otherKey);
+    for (const pool of [id, otherId]) {
+      const altered = {...original, pools: {[pool]: {...facts, poolKey: otherKey}},
+        poolPeriods: original.poolPeriods.map(period => ({...period, poolId: pool}))};
+      expect(() => read(altered)).toThrow(StockTokenTradeHistorySourceIntegrityError);
+    }
+  });
+
+  it("bounds the first block of the anchor minute by the observed start block", () => {
+    const {stateFile} = ethereumArchivePublication();
+    const native = ethereumEthUsdcPool.poolKey.currency0;
+    const read = (state: unknown) => parseEthereumStateFile(state, native, 18, stockTokenTradeHistorySourceLimits);
+    const original = read(stateFile);
+    const id = original.poolPeriods[0]!.poolId;
+    const facts = original.pools[id]!;
+    const first = BigInt(facts.sourceFrom.blockNumber);
+    const withAnchor = (number: bigint) => ({...original, pools: {[id]: {...facts,
+      startAnchor: {...facts.startAnchor, blockNumber: String(number)}}}});
+    expect(() => read(withAnchor(first + 1n))).not.toThrow();
+    expect(() => read(withAnchor(first - 1n))).toThrow(StockTokenTradeHistorySourceIntegrityError);
+  });
+});
+
+describe("Robinhood archive month coverage limits", () => {
+  it.each([
+    ["2026-09", 43_200],
+    ["2026-08", 44_640],
+    ["2028-02", 41_760],
+  ] as const)("applies the %s UTC minute ceiling before validating coverage entries", (month, maximum) => {
+    const coverage = new Array<unknown>(maximum + 1);
+    let inspected = false;
+    Object.defineProperty(coverage, 0, {
+      get() {
+        inspected = true;
+        throw new Error("Invalid coverage entry");
+      },
+    });
+    const file = { baseCurrencyAddress: baseAddress, coverage, days: [], month, resolutions: {} };
+    const parseMonth = () => parseBaseMonthFile(file, baseAddress, month, stockTokenTradeHistorySourceLimits);
+
+    expect(parseMonth).toThrow(StockTokenTradeHistorySourceCapacityError);
+    expect(inspected).toBe(false);
+    coverage.length = maximum;
+    expect(parseMonth).toThrow(StockTokenTradeHistorySourceIntegrityError);
+    expect(inspected).toBe(true);
+  });
+});
 
 const position = (blockNumber: string, fill: string, logIndex: number) => ({
   blockHash: `0x${fill.repeat(64)}`,

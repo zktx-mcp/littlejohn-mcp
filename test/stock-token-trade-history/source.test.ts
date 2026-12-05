@@ -65,7 +65,6 @@ describe("StockTokenTradeHistorySource", () => {
       statePoolPeriods: 512,
       statePools: 512,
       stateMonths: 13,
-      monthCoverageSegments: 512,
       monthDayReferences: 31,
       resolutionCoverageSegments: 512,
       resolutionCandles: 2_976,

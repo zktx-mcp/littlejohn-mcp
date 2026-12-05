@@ -1483,9 +1483,11 @@ an explicit inspection requires the configured reader.
 The history application owns the chain-scoped `market.trade_history` result.
 Runtime supplies an invocation scope for each supported chain. The application
 looks up the registered market’s archive before starting a block or catalog read.
-The active Robinhood source is confined to its repository. Ethereum has a
-registered ETH/USDC market and no installed history reader. A connected history
-source supplies admitted publication facts; all markets use the same natural
+The active Robinhood source is confined to its repository. The default runtime
+registers the Ethereum ETH/USDC market with its archive disconnected. When
+Runtime supplies an Ethereum archive factory, the history application registers
+the returned reader and its observation authority for that market. A connected
+source supplies admitted publication facts. All markets use the same natural
 positions, coverage meanings, result admission and presentation paths. Its period owner fixes one half-open request interval and
 the finest stored resolution with at most `185` positions from the canonical
 result block. No provider, chart, or interface recalculates them.
@@ -1507,6 +1509,9 @@ invocation drains. Runtime acquisition registers the archive source first and
 the application execution owner second. Reverse cleanup therefore drains the
 application before closing the source, with neither owner closing the other.
 
+The packed archive reader selects the chain's file format and repository, pins
+one root and reads the selected market's members by byte range. Ethereum and
+Robinhood share this transport and the lifecycle of each read.
 The market-specific Ethereum archive port returns normalized publication facts.
 The History application attaches the local receipt time and validates returned
 fields before using them in arithmetic. A rejected source value or relationship

@@ -9,13 +9,14 @@ import type {
   StockTokenTradeHistoryRangeFacts,
 } from "./source-contract.js";
 import {
+  ethereumHistoryRepository,
+  stockTokenTradeHistoryProducerAdmission,
   StockTokenTradeHistoryProviderCleanupError,
 } from "./source-contract.js";
 
 const githubSourceSettings = Object.freeze({
   apiOrigin: "https://api.github.com",
   downloadOrigin: "https://github.com",
-  repository: "zktx-mcp/robinhood-stock-token-index",
   catalogTag: "market-data-catalog",
   apiVersion: "2022-11-28",
   userAgent: "littlejohn-mcp",
@@ -27,6 +28,7 @@ type Fetch = typeof fetch;
 
 interface GitHubStockTokenTradeHistoryTransportDependencies {
   readonly fetch?: Fetch;
+  readonly repository?: typeof stockTokenTradeHistoryProducerAdmission.repository | typeof ethereumHistoryRepository;
 }
 
 const abortReason = (signal: AbortSignal): unknown =>
@@ -291,10 +293,6 @@ const fetchDownload = async (
   }
 };
 
-const downloadUrl = (releaseTag: string, assetName: string): string =>
-  `${githubSourceSettings.downloadOrigin}/${githubSourceSettings.repository}/releases/download/` +
-  `${encodeURIComponent(releaseTag)}/${encodeURIComponent(assetName)}`;
-
 const contentRange = (
   value: string | null,
 ): StockTokenTradeHistoryRangeFacts["range"] => {
@@ -316,6 +314,10 @@ const contentRange = (
 export const createGitHubStockTokenTradeHistoryTransport = (
   dependencies: GitHubStockTokenTradeHistoryTransportDependencies,
 ): StockTokenTradeHistoryProviderTransport => {
+  const repository = dependencies.repository ?? stockTokenTradeHistoryProducerAdmission.repository;
+  const downloadUrl = (releaseTag: string, assetName: string): string =>
+    `${githubSourceSettings.downloadOrigin}/${repository}/releases/download/` +
+    `${encodeURIComponent(releaseTag)}/${encodeURIComponent(assetName)}`;
   const fetchImplementation = dependencies.fetch ?? globalThis.fetch;
   if (typeof fetchImplementation !== "function") {
     throw new TypeError("GitHub Stock Token trade-history fetch is unavailable.");
@@ -327,7 +329,7 @@ export const createGitHubStockTokenTradeHistoryTransport = (
     maximumAssets: number,
     signal: AbortSignal,
   ): Promise<StockTokenTradeHistoryProviderOutcome<StockTokenTradeHistoryCatalogFacts>> => {
-    const releaseUrl = `${githubSourceSettings.apiOrigin}/repos/${githubSourceSettings.repository}/releases/tags/` +
+    const releaseUrl = `${githubSourceSettings.apiOrigin}/repos/${repository}/releases/tags/` +
       encodeURIComponent(githubSourceSettings.catalogTag);
     const releaseResponse = await fetchResponse(
       fetchImplementation,
@@ -351,7 +353,7 @@ export const createGitHubStockTokenTradeHistoryTransport = (
     const assets: StockTokenTradeHistoryCatalogAssetFact[] = [];
     let assetCount = 0;
     for (let page = 1; ; page += 1) {
-      const pageUrl = `${githubSourceSettings.apiOrigin}/repos/${githubSourceSettings.repository}/releases/` +
+      const pageUrl = `${githubSourceSettings.apiOrigin}/repos/${repository}/releases/` +
         `${releaseId}/assets?per_page=${githubSourceSettings.assetsPerPage}&page=${page}`;
       const response = await fetchResponse(
         fetchImplementation,

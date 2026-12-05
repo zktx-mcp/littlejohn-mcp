@@ -38,7 +38,6 @@ export const stockTokenTradeHistorySourceShapeLimits = deepFreezeValue({
   statePoolPeriods: 512,
   statePools: 512,
   stateMonths: 13,
-  monthCoverageSegments: 512,
   monthDayReferences: 31,
   resolutionCoverageSegments: 512,
   resolutionCandles: 2_976,
@@ -333,13 +332,10 @@ export const stockTokenTradeHistoryCollectionBoundarySchema = jsonObject({
 export type StockTokenTradeHistoryCollectionBoundary = z.infer<
   typeof stockTokenTradeHistoryCollectionBoundarySchema
 >;
-export const stockTokenTradeHistoryInitializeBoundarySchema = jsonObject({
+export const archiveBlockObservationSchema = jsonObject({
   blockNumber: uint256DecimalSchema,
   timestamp: wholeSecondTimestamp,
 }).strict();
-export type StockTokenTradeHistoryInitializeBoundary = z.infer<
-  typeof stockTokenTradeHistoryInitializeBoundarySchema
->;
 export const stockTokenTradeHistoryCoverageSegmentSchema = jsonObject({
   fromBlock: uint256DecimalSchema,
   fromTimestamp: minuteTimestamp,
@@ -358,6 +354,16 @@ export type StockTokenTradeHistoryCoverageSegment = z.infer<
 >;
 
 export class HistorySourceDataError extends TypeError {}
+
+/** A collection cutoff is the first block at or after its UTC boundary. */
+export const historyCutoffAgreesWithHeader = (
+  time: string, number: bigint, header: Pick<ChainAnchor, "chainId" | "blockNumber" | "blockTimestamp">,
+): boolean => {
+  const height = BigInt(header.blockNumber);
+  if (height < number) return header.blockTimestamp < time;
+  if (height > number && header.chainId === ethereumMainnetId) return header.blockTimestamp > time;
+  return header.blockTimestamp >= time;
+};
 
 // Each UTC cutoff identifies the first block at or after that time. Keep
 // original cutoffs until all source roles have been checked, before coalescing.
@@ -391,9 +397,7 @@ export class HistoryCollectionBoundaries {
     if ((known !== undefined && known !== number) || time > this.#until.timestamp ||
         number > BigInt(this.#until.blockNumber)) throw new HistorySourceDataError("Conflicting collection cutoff.");
     for (const header of this.#headers) {
-      const height = BigInt(header.blockNumber);
-      if (height < number ? header.blockTimestamp >= time :
-          header.blockTimestamp < time || (height > number && header.chainId === ethereumMainnetId && header.blockTimestamp === time)) {
+      if (!historyCutoffAgreesWithHeader(time, number, header)) {
         throw new HistorySourceDataError("Collection cutoff contradicts the chain header.");
       }
     }
@@ -743,17 +747,18 @@ export const assertStockTokenTradeHistoryStoredCandleSequence = (input: Readonly
 export const assertStockTokenTradeHistoryPoolIdentity = (input: Readonly<{
   poolId: string;
   baseCurrencyAddress: string;
+  quoteCurrencyAddress?: string;
   poolKey: UniswapV4PoolKey;
 }>): void => {
   const poolId = uniswapV4PoolIdSchema.parse(input.poolId);
   const baseCurrencyAddress = evmAddressSchema.parse(input.baseCurrencyAddress);
   const key = uniswapV4PoolKeySchema.parse(input.poolKey);
   const baseIsCurrency0 = key.currency0 === baseCurrencyAddress;
+  const quote = input.quoteCurrencyAddress ?? stockTokenTradeHistorySourceIdentity.usdgAddress;
   if (
     BigInt(key.currency0) >= BigInt(key.currency1) ||
-    !(baseIsCurrency0 && key.currency1 === stockTokenTradeHistorySourceIdentity.usdgAddress ||
-      key.currency1 === baseCurrencyAddress &&
-      key.currency0 === stockTokenTradeHistorySourceIdentity.usdgAddress) ||
+    !(baseIsCurrency0 && key.currency1 === quote ||
+      key.currency1 === baseCurrencyAddress && key.currency0 === quote) ||
     deriveUniswapV4PoolId(key) !== poolId
   ) throw new TypeError("Pool identity is invalid.");
 };
@@ -857,6 +862,21 @@ const sameCoverage = (
     segment.untilTimestamp === candidate.untilTimestamp;
 });
 
+export const historyCoverageSegmentsAdjacent = (
+  previous: StockTokenTradeHistoryCoverageSegment,
+  next: StockTokenTradeHistoryCoverageSegment,
+  chainId: ChainAnchor["chainId"],
+): boolean => {
+  const adjacent = previous.untilTimestamp === next.fromTimestamp;
+  if (previous.untilTimestamp > next.fromTimestamp ||
+      BigInt(previous.untilBlock) > BigInt(next.fromBlock) ||
+      (adjacent && previous.untilBlock !== next.fromBlock) ||
+      (!adjacent && chainId !== ethereumMainnetId)) {
+    throw new HistorySourceDataError("Trade-history coverage violates its ordering or continuity.");
+  }
+  return adjacent;
+};
+
 export const coalesceHistoryCoverage = (
   coverageInput: readonly StockTokenTradeHistoryCoverageSegment[],
   chainId: ChainAnchor["chainId"],
@@ -869,14 +889,7 @@ export const coalesceHistoryCoverage = (
   const output: StockTokenTradeHistoryCoverageSegment[] = [];
   for (const segment of coverageInput) {
     const previous = output.at(-1);
-    const adjacent = previous?.untilTimestamp === segment.fromTimestamp;
-    if (previous && (previous.untilTimestamp > segment.fromTimestamp ||
-        BigInt(previous.untilBlock) > BigInt(segment.fromBlock) ||
-        (adjacent && previous.untilBlock !== segment.fromBlock) ||
-        (!adjacent && chainId !== ethereumMainnetId))) {
-      throw new HistorySourceDataError("Trade-history coverage violates its ordering or continuity.");
-    }
-    if (adjacent && previous.poolId === segment.poolId) {
+    if (previous && historyCoverageSegmentsAdjacent(previous, segment, chainId) && previous.poolId === segment.poolId) {
       output[output.length - 1] = deepFreezeValue({
         ...previous,
         untilBlock: segment.untilBlock,

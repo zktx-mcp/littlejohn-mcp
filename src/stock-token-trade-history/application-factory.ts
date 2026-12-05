@@ -1,8 +1,10 @@
 import {
   createObservationAuthority,
+  ObservationAuthorityRegistry,
   sourceReferenceSchema,
   type CanonicalClock,
   type ObservationAuthority,
+  type ObservationAuthorityRegistration,
 } from "../core/index.js";
 import { officialAssetSourceDefinition } from "../registry/index.js";
 import type { RuntimeRouteRegistry } from "../runtime/http-routing.js";
@@ -12,6 +14,8 @@ import type { RuntimeSupportManifest } from "../runtime/support-manifest.js";
 import { createStockTokenTradeHistoryApplication } from "./application.js";
 import { createGitHubStockTokenTradeHistoryTransport } from "./github-source.js";
 import type {
+  EthereumHistoryScope,
+  MarketHistoryArchive,
   StockTokenTradeHistoryApplicationDependencies,
   StockTokenTradeHistoryApplicationPort,
 } from "./ports.js";
@@ -56,8 +60,15 @@ export interface StockTokenTradeHistoryOwnerApplication
   close(): Promise<void>;
 }
 
+export type EthereumHistoryArchiveFactory = (clock: CanonicalClock) => MarketHistoryArchive & {close(): Promise<void>};
+
 export interface StockTokenTradeHistoryApplicationFactoryInput
-  extends Omit<StockTokenTradeHistoryApplicationDependencies, "source" | "admission"> {
+  extends Omit<StockTokenTradeHistoryApplicationDependencies, "source" | "admission" | "ethereumNetwork"> {
+  readonly ethereumHistory?: Pick<EthereumHistoryScope, "reads" | "invocationAuthority"> & {
+    readonly clock: CanonicalClock;
+    readonly authorities: readonly (ObservationAuthority | ObservationAuthorityRegistration)[];
+    readonly createArchive?: EthereumHistoryArchiveFactory;
+  };
   readonly routes: RuntimeRouteRegistry;
   readonly supportManifest: RuntimeSupportManifest;
   readonly startupResources: OwnedResourceRegistry;
@@ -75,6 +86,9 @@ export const createStockTokenTradeHistoryApplicationFactory = async (
       ...(input.now === undefined ? {} : { now: input.now }),
     });
     lifecycle.resources.register(source);
+    const network = input.ethereumHistory;
+    const archive = network?.createArchive?.(network.clock);
+    if (archive) lifecycle.resources.register(archive);
     const application = createStockTokenTradeHistoryApplication({
       admission: lifecycle.admission,
       chainInvocations: input.chainInvocations,
@@ -83,7 +97,14 @@ export const createStockTokenTradeHistoryApplicationFactory = async (
       officialAssetReads: input.officialAssetReads,
       protocolReads: input.protocolReads,
       source,
-      ...(input.ethereumNetwork && {ethereumNetwork: input.ethereumNetwork}),
+      ...(network && {ethereumNetwork: {
+        invocationAuthority: network.invocationAuthority,
+        invocationPorts: {observations: new ObservationAuthorityRegistry(network.clock, [
+          ...network.authorities, ...(archive ? [archive.observationAuthority] : []),
+        ])},
+        ...(archive && {archives: [archive]}),
+        ...(network.reads && {reads: network.reads}),
+      }}),
       invocationAuthority: input.invocationAuthority,
       invocationPorts: input.invocationPorts,
       officialAssetObservationAuthority: input.officialAssetObservationAuthority,

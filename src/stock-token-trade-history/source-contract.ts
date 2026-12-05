@@ -16,12 +16,15 @@ import {
 
 export type { StockTokenTradeHistorySourceInput } from "./source-semantics.js";
 
+const archiveRepository = "zktx-mcp/robinhood-stock-token-index";
+export const ethereumHistoryRepository = "zktx-mcp/ethereum-token-index";
+const archiveRevisionUrl = `https://github.com/${archiveRepository}/blob/${stockTokenTradeHistorySourceIdentity.revision}`;
+
 export const stockTokenTradeHistoryProducerAdmission = deepFreezeValue({
+  repository: archiveRepository,
   revision: stockTokenTradeHistorySourceIdentity.revision,
-  publicContractReference:
-    "https://github.com/zktx-mcp/robinhood-stock-token-index/blob/db2a56433a39701307353375217998373b50e02d/README.md",
-  storageImplementationReference:
-    "https://github.com/zktx-mcp/robinhood-stock-token-index/blob/db2a56433a39701307353375217998373b50e02d/collector/market-data-assets.mjs",
+  publicContractReference: `${archiveRevisionUrl}/README.md`,
+  storageImplementationReference: `${archiveRevisionUrl}/collector/market-data-assets.mjs`,
   maximumReleaseAssets: 1_000,
   maximumPhysicalAssetBytes: 430_563_600,
 } as const);
@@ -43,7 +46,6 @@ const stockTokenTradeHistorySourceLimitSchema = jsonObject({
   statePoolPeriods: positiveSafeInteger,
   statePools: positiveSafeInteger,
   stateMonths: positiveSafeInteger,
-  monthCoverageSegments: positiveSafeInteger,
   monthDayReferences: positiveSafeInteger,
   resolutionCoverageSegments: positiveSafeInteger,
   resolutionCandles: positiveSafeInteger,
@@ -201,3 +203,9 @@ export const parseStockTokenTradeHistorySourceInput = (
 export const parseStockTokenTradeHistorySourceObservedAt = (
   value: unknown,
 ): UtcTimestamp => wholeSecondTimestamp.parse(value) as UtcTimestamp;
+
+export class EthereumHistoryReadError extends Error {
+  constructor(readonly code: "source_unavailable" | "source_inconsistent" | "result_too_large") {
+    super(code);
+  }
+}

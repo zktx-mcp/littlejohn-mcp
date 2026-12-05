@@ -3,6 +3,7 @@ import {describe, expect, it, vi} from "vitest";
 import {canonicalJsonStringify, captureCanonicalJson, parseUtcTimestamp, parseHash32} from "../../src/core/index.js";
 import {nativeAssetUnitFor} from "../../src/registry/client.js";
 import {chainAnchorSchema} from "../../src/evm/primitives.js";
+import {EthereumHistoryReadError} from "../../src/stock-token-trade-history/source-contract.js";
 import {uint256DecimalSchema} from "../../src/evm/amounts.js";
 import {assertStockTokenTradeHistoryData, assertStockTokenTradeHistoryDataAt, assertStockTokenTradeHistoryIntrinsicData} from "../../src/stock-token-trade-history/result.js";
 import {
@@ -21,6 +22,14 @@ const run = async (options: EthereumHistoryTestOptions) => {
 };
 
 describe("Ethereum history publication admission", () => {
+  it.each(["source_unavailable", "source_inconsistent", "result_too_large"] as const)(
+    "delivers the archive reader's %s failure before publication", async code => {
+      const result = await run({publication: () => { throw new EthereumHistoryReadError(code); }});
+      expect(result).toMatchObject({ok: false, error: {code}});
+      expect(result).not.toHaveProperty("evidence");
+    },
+  );
+
   it.each(["price numerator", "trade block", "coverage block"] as const)(
     "returns source_inconsistent for invalid %s syntax without leaking an arithmetic exception", async field => {
       const fixture = ethereumHistoryFixture(true, {publication: source => {
