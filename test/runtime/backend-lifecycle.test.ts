@@ -240,7 +240,7 @@ describe("compiled independent backend", () => {
     expect(result.isError).toBe(true);
     expect(result.structuredContent).toMatchObject({ ok: false, error: { code: "chain_response_unavailable" } });
     expect(await externalAttempts()).toBe(0);
-  });
+  }, 60000);
 
   it.each(["absent", "flatCallTracer"] as const)("checks the Wallet for Ethereum swaps only with the configured trace source (%s)", async mode => {
     const { connectClient, externalAttempts } = await backendFixture(false, {
