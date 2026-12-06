@@ -135,7 +135,7 @@ const decisionRecordSchema = z.discriminatedUnion("kind", [
     context: z.object({connectionId: walletConnectionIdSchema, chainId: evmChainIdSchema, originalConnectionRevision: walletLocalRevisionSchema}).strict()}).strict(),
   z.object({ ...decisionRecordShape, kind: z.literal("token_selection") }).strict(),
   z.object({ ...decisionRecordShape, kind: z.literal("signing"), context: z.object({ account: evmAccountIdentitySchema, method: signingMethodSchema }).strict() }).strict(),
-  z.object({ ...decisionRecordShape, kind: z.literal("transaction"), context: z.object({account: evmAccountIdentitySchema.nullable(), requestedChainId: evmChainIdSchema, requestedAction: z.enum(["swap", "replace_fees"])}).strict() }).strict(),
+  z.object({ ...decisionRecordShape, kind: z.literal("transaction"), contractVersion: z.union([decisionRecordShape.contractVersion, z.literal(presentationContracts.transactionReview.contractVersion)]), context: z.object({account: evmAccountIdentitySchema.nullable(), requestedChainId: evmChainIdSchema, requestedAction: z.enum(["swap", "replace_fees"])}).strict() }).strict(),
 ]).superRefine((value, context) => {
   const durable = value.kind === "wallet" || value.kind === "token_selection" || value.kind === "wallet_selection";
   if ((value.inputState === "input_closed") !== (value.closeReason !== null) ||
@@ -248,7 +248,7 @@ export const matchesReadCardSnapshot = (card: ReadCardRecord,
 export const assertCardPresentationSource = (record: DecisionCardRecord, descriptor: PresentationSnapshotDescriptor): void => {
   const entry = presentationContractRegistry.requireCardKind(record.kind);
   const source = descriptor.source;
-  if (entry.contractId !== descriptor.contractId || record.contractVersion !== descriptor.contractVersion ||
+  if (entry.contractId !== descriptor.contractId || entry.contractVersion !== descriptor.contractVersion || record.contractVersion !== descriptor.contractVersion ||
       record.resultDigest !== descriptor.resultSha256 ||
       (record.snapshotId !== null ? source.kind !== "sqlite" || record.snapshotId !== descriptor.snapshotId
         : record.expiresAt === null ? true
@@ -259,6 +259,7 @@ export const assertCardPresentationSource = (record: DecisionCardRecord, descrip
 
 export const admitCardSourceResult = (record: DecisionCardRecord, normalizedInput: unknown, value: unknown): import("../../core/client.js").CanonicalJson => {
   const entry = presentationContractRegistry.requireCardKind(record.kind);
+  if (record.contractVersion !== entry.contractVersion) throw new TypeError("Decision card has another source version.");
   const result = entry.parseResult(normalizedInput, value);
   const identity = describeCardSource(record.kind, result);
   const context = "context" in record ? captureCanonicalJson(record.context) : null;

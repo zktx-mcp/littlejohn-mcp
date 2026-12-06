@@ -8,6 +8,12 @@ import { signingCommandSchema, signingReviewSchema } from "./signing-contracts.j
 import { signingApplicationContracts } from "./signing-application-contracts.js";
 import { presentationSnapshotUnavailableReasons } from "../runtime/presentation-snapshot.js";
 
+export const liveReviewSourceContract = (contractId: string) => {
+  if (contractId === exchangeApplicationContracts.start.capabilityId) return exchangeApplicationContracts.start;
+  if (contractId === signingApplicationContracts.start.capabilityId) return signingApplicationContracts.start;
+  throw new TypeError("Unknown live Review contract.");
+};
+
 export const liveReviewPresentationInputSchema = jsonObject({ operationId: operationIdSchema }).strict();
 export const requestReviewPresentationIdentity = (input: unknown): Readonly<{ operationId: string; expiresAt: string }> | null => {
   const review = z.union([exchangeReviewSchema, signingReviewSchema]).parse(input);
@@ -39,7 +45,7 @@ export const liveReviewPresentationSchema = z.union([
   jsonObject({ status: z.literal("unavailable"), reason: z.enum(presentationSnapshotUnavailableReasons) }).strict(),
 ]);
 export type LiveReviewPresentation = z.infer<typeof liveReviewPresentationSchema>;
-export const liveReviewPresentationContract = defineApplicationContract({ contractVersion: "1",
+export const liveReviewPresentationContract = defineApplicationContract({ contractVersion: "2",
   inputSchema: liveReviewPresentationInputSchema, successSchema: liveReviewPresentationSchema,
   internalContextSchema: jsonObject({}).strict(), errorRegistry: requestReviewErrorRegistry,
   failureCodes: requestReviewErrorRegistry.values().map((entry) => entry.code),

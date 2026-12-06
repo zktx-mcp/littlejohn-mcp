@@ -1,5 +1,5 @@
 import {createReviewedRequestReference} from "./request-reference.js";
-import type {PreparedRequestMaterial} from "./material-port.js";
+import type {PreparedRequestMaterial, RequestReviewReservation} from "./material-port.js";
 import type {PreparedReviewDispatch} from "./prepared-dispatch.js";
 import type {WalletBoundAccountReference} from "../wallet/bound-account-contract.js";
 import type { EvmChainId } from "../evm/identities.js";
@@ -85,9 +85,9 @@ export class ExchangeCoordinator {
       const target = await this.#account(requestedChainId, request, currentSignal);
       const expiresAt = parseUtcTimestamp([...( "kind" in request ? [] : [request.deadline]), target.expiresAt, addUtcMilliseconds(createdAt, requestReviewLimits.reviewLifetimeMilliseconds)]
         .sort()[0]!);
-      const reservation = materials.reserve(operationId, createdAt, expiresAt);
-      let published = false;
+      let reservation: RequestReviewReservation | undefined;
       try {
+        reservation = materials.reserve(operationId, createdAt, expiresAt);
         const replacing = replacementTarget(request) !== undefined;
         const headers = new BlockIdentities(requestedChainId);
         const dependencies = await this.#reconcile(scope.receipts, target.account, currentSignal, replacing, headers);
@@ -97,19 +97,19 @@ export class ExchangeCoordinator {
         this.#assertDependencies(dependencies, result.review.data.state.confirmedNonce, replacing);
         this.#assertRevision(scope.receipts, dependencies);
         activeWallet.assertBoundAccountCurrent(target.permission);
-        if (clock.now() >= expiresAt) throw new ExchangeError("review_expired");
+        if (clock.now() >= result.review.data.actionExpiresAt) throw new ExchangeError("review_expired");
         const review = createReadyExchangeReview(result.review, result.expectedEffect);
         materials.publish(reservation, { kind: "transaction", review, request: result.privateRequest, command: request });
-        published = true;
+        reservation = undefined;
         return review;
       } catch (error) {
         const code = exchangeFailureCode(error) ?? normalizePinnedEvmReadFailure(error, currentSignal);
-        if (code === undefined) throw error;
+        if (code === undefined || (reservation === undefined && code !== "review_expired")) throw error;
         return deepFreezeValue(exchangeReviewSchema.parse({
           state: "blocked", operationId, createdAt, request, failure: createExchangeFailure(code),
         }));
       } finally {
-        if (!published) materials.release(reservation);
+        if (reservation !== undefined) materials.release(reservation);
       }
     });
   }
@@ -238,7 +238,7 @@ export class ExchangeCoordinator {
       const {receipts} = scope;
       const replacing = replacementTarget(material.command) !== undefined;
       const headers = new BlockIdentities(scope.chainId);
-      headers.observe(material.review.observation.data.block);
+      headers.observeConfirmedNonce(data.block, data.intent.account.address, data.state.confirmedNonce);
       const dependencies = await this.#reconcile(receipts, data.intent.account, signal, replacing, headers);
       const refusal = await revalidateExchange(this.#dependencies, scope, material, signal, headers);
       this.#assertOpen(signal);
@@ -361,7 +361,7 @@ export class ExchangeCoordinator {
         if (complete) throw new ExchangeError("state_conflict");
         if (event.kind === "begin") {
           if (began || !sameEvmAccountIdentity(event.account, account) || event.block.chainId !== account.chainId) throw new ExchangeError("state_conflict");
-          headers.observe(event.block);
+          headers.observeConfirmedNonce(event.block, account.address, event.confirmedNonce);
           began = true;
           initialRevision = event.revision;
         } else {

@@ -567,7 +567,8 @@ const readCapabilityConstructionViolations = (program: ts.Program): readonly str
       versionProperty.initializer.text === (capabilityName === "observedReceiptInspectionCapability" ? "6" :
         capabilityName === "ethereumOrdinaryReceiptInspectionCapability" ? "5" :
         capabilityName === "qualifiedReceiptInspectionCapability" ? "4" :
-        capabilityName === "uniswapV4PoolsCapability" || capabilityName === "receiptInspectionCapability" || capabilityName === "ethereumExchangeObservationCapability" ? "2" : "1");
+        capabilityName === "ethereumExchangeObservationCapability" ? "3" :
+        capabilityName === "uniswapV4PoolsCapability" || capabilityName === "receiptInspectionCapability" ? "2" : "1");
   };
   const inspectCall = (file: ts.SourceFile, call: ts.CallExpression): void => {
     const owner = resolve(file.fileName);

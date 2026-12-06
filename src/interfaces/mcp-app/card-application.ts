@@ -100,9 +100,9 @@ export class PresentationCardApplication {
         if (snapshot.status !== "available") throw new CardError(snapshot.reason === "capacity_exceeded" ? "presentation_capacity_exceeded" : "runtime_state_unavailable");
         if (description !== null && description.expiresAt !== null && this.dependencies.clock.now() >= description.expiresAt) throw new CardError("review_expired");
         const record = admitCardRecord(description === null
-          ? {cardId: reservation.cardId, kind: "read", contractVersion: "1", contractId: source.entry.contractId,
+          ? {cardId: reservation.cardId, kind: "read", contractVersion: source.entry.contractVersion, contractId: source.entry.contractId,
             inputDigest: snapshot.value.inputDigest, snapshotId: snapshot.value.snapshotId, preparationState: "completed", outcome: {kind: "snapshot"}}
-          : {cardId: reservation.cardId, kind: command.kind, contractVersion: "1", operationId: description.operationId,
+          : {cardId: reservation.cardId, kind: command.kind, contractVersion: source.entry.contractVersion, operationId: description.operationId,
             resultDigest: snapshot.value.resultDigest, snapshotId: source.entry.retention === "sqlite" ? snapshot.value.snapshotId : null,
             expiresAt: description.expiresAt, inputState: description.outcome === null ? "input_pending" : "input_closed",
             closeReason: description.outcome === null ? null : "invalidated", dispatchId: null, outcome: description.outcome,
@@ -324,6 +324,7 @@ export class PresentationCardApplication {
       this.#assertOpen(deliverySignal);
       if (initial.inputState !== "input_pending") throw new CardError("state_conflict");
       const source = this.#sources[initial.kind];
+      if (source.entry.contractVersion !== initial.contractVersion) throw new CardError("presentation_inconsistent");
       const control = this.#decisionControl(resolved);
       if (control.kind === "unavailable") {
         if (this.#expired(initial)) throw new CardError("state_conflict");

@@ -1,4 +1,7 @@
-import {canonicalJsonStringify, captureCanonicalJson, parseHash32, parseUnsignedDecimal, parseUtcTimestamp, utf8ByteLength} from "../../core/index.js";
+import type {BlockIdentities} from "../../chain/block-identities.js";
+import {readAccountNonce} from "../../chain/transaction-reads.js";
+import {checkReviewedBalance, checkReviewedQuote} from "../../review/revalidation.js";
+import {canonicalJsonStringify, captureCanonicalJson, parseHash32, parseUnsignedDecimal, utf8ByteLength} from "../../core/index.js";
 import type {CanonicalClock, ObservationAuthority, ObservationWriter} from "../../core/index.js";
 import {createErc20CallEncoder, decodeAbiBooleanResult, decodeAbiUint256Result, type EvmAbiCodec, type PinnedEvmReadPort} from "../../chain/index.js";
 import type {TransactionChainReadPort} from "../../chain/transaction-reads.js";
@@ -7,15 +10,15 @@ import {admitDynamicFeeTransactionRequest, dynamicFeeRequestCommitment, dynamicF
 import {ethereumMainnetId, ethereumUsdc, ethereumUsdcDecimals, nativeAssetUnitDefinition} from "../../registry/client.js";
 import {estimateExchangeGasLimit} from "../../review/contract-reads.js";
 import {recordEthereumExchangeEvidence} from "../../review/evidence-recording.js";
-import {ethereumExchangeObservationSchema, ethereumExchangeSemanticCommitment, ethereumRequiredTransactionKind, ethereumExchangeStateSchema, ethereumExecutionFactsSchema, type EthereumTransactionObservation} from "../../review/ethereum-observation.js";
+import {canFundEthereumSwap, ethereumExchangeObservationSchema, ethereumExchangeSemanticCommitment, ethereumRequiredTransactionKind, ethereumExchangeStateSchema, ethereumExecutionFactsSchema, type EthereumTransactionObservation} from "../../review/ethereum-observation.js";
 import {ExchangeError} from "../../review/errors.js";
-import {ethereumExchangeRequestSchema, feeReplacementRequestSchema, resolveEthereumExchangeIntent} from "../../review/exchange.js";
+import {assertHigherReplacementFees, ethereumExchangeRequestSchema, feeReplacementRequestSchema, resolveEthereumExchangeIntent} from "../../review/exchange.js";
 import {exchangeLimits} from "../../review/limits.js";
 import {exchangeQuoteSatisfiesConditions} from "../../review/observation.js";
-import {readPendingReplacement} from "../../review/pending-transaction.js";
+import {assertReplacementNonce, readPendingReplacement, replacementReviewExpiry} from "../../review/pending-transaction.js";
 import type {TransactionObservation} from "../../review/observation-contract.js";
 import type {ExchangeAction, ExchangeDeployment} from "../../review/preparation.js";
-import {assertHigherReplacementFees} from "../../review/replacement-contract.js";
+import {TokenAmountInputError} from "../../evm/amounts.js";
 import {ethereumEthUsdcPool, ethereumV4Execution} from "./deployment.js";
 import {createEthereumV4Evm} from "./ethereum-evm.js";
 import {nativeV4Currency} from "./identity.js";
@@ -53,7 +56,8 @@ export function createEthereumExchangeDeployment(deps: EthereumExchangeDependenc
   const pendingDependencies={clock:deps.clock,transactions,evm};
   async function observeAtBlock(
     context: Parameters<PinnedEvmReadPort["call"]>[0], block: Parameters<PinnedEvmReadPort["call"]>[1],
-    account: EvmAddress, tokens: {input:EvmAddress;output?:EvmAddress}, swap: boolean,
+    account: EvmAddress, tokens: {input:EvmAddress;output?:EvmAddress}, swap: boolean, headers: BlockIdentities, reviewedAtBlock: TransactionObservation | undefined,
+    originalNonce?: string,
   ) {
     const call = async (to:EvmAddress,data:ReturnType<EvmAbiCodec["encodeParameters"]>) => {
       const result=await reads.call(context,block,{to,data});
@@ -84,16 +88,19 @@ export function createEthereumExchangeDeployment(deps: EthereumExchangeDependenc
     }
     const encoder=await createErc20CallEncoder();
     const nativeBalance=await transactions.balance(context,block,account);
-    const nonce=await transactions.nonce(context,block,account);
+    checkReviewedBalance(reviewedAtBlock, nativeV4Currency, nativeBalance);
+    const nonce=await readAccountNonce(transactions, context, block, account, headers);
+    if (originalNonce !== undefined) assertReplacementNonce(nonce.confirmed, originalNonce);
     const balance=(token:EvmAddress) => token===nativeV4Currency ? nativeBalance
       : call(token,encoder.balanceOf(account)).then(decodeAbiUint256Result);
     const inputBalance=await balance(tokens.input);
-    const outputBalance=tokens.output===undefined ? inputBalance : await balance(tokens.output);
+    if (tokens.input !== nativeV4Currency) checkReviewedBalance(reviewedAtBlock, tokens.input, inputBalance);
+    const outputBalance=tokens.output===undefined ? undefined : await balance(tokens.output);
     return {
       call,
       deploymentFacts:ethereumExecutionFactsSchema.parse({...Object.fromEntries(runtimeIdentities),implementation,administrator,decimals:decimals.value,
         paused:false,accountBlacklisted:false}),
-      state:ethereumExchangeStateSchema.parse({inputBalance,outputBalance,nativeBalance,confirmedNonce:nonce.confirmed,pendingNonce:nonce.pending,
+      state:ethereumExchangeStateSchema.parse({inputBalance,...(outputBalance !== undefined && {outputBalance}),nativeBalance,confirmedNonce:nonce.confirmed,pendingNonce:nonce.pending,
         ...(tokens.input===nativeV4Currency ? {} : {
           erc20Allowance:decodeAbiUint256Result(await call(usdc,evm.erc20Allowance(account))),
           permit2:evm.decodePermitAllowance(await call(deployment.permit2,evm.permitAllowance(account,usdc))),
@@ -138,7 +145,7 @@ export function createEthereumExchangeDeployment(deps: EthereumExchangeDependenc
     chainId:ethereumMainnetId,poolManager:deployment.poolManager,permit2:deployment.permit2,router:deployment.router,
     nativePoolId:parseHash32(pool.poolId),decode:evm.decode,allowances:evm,
     actions:{
-      swap({input, headers, initial, connection, session, reviewedGasLimit}) {
+      swap({input, headers, reviewedExpiresAt, initial, connection, session, reviewedGasLimit}) {
         const request=ethereumExchangeRequestSchema.parse(input.request);
         if (request.poolId!==pool.poolId) throw new ExchangeError("exchange_pool_unsupported");
         const account=initial.account;
@@ -147,21 +154,28 @@ export function createEthereumExchangeDeployment(deps: EthereumExchangeDependenc
             const parsed=resolveEthereumExchangeIntent(request,account);
             evm.quote(parsed);
             return parsed;
-          } catch { throw new ExchangeError("exchange_conditions_unmet"); }
-        })();
-        return async (context,block) => {
-          const observed=await observeAtBlock(context,block,account.address,{input:intent.input.token,output:intent.output.token},true);
-          const {state}=observed;
-          if (!state.slot0 || state.slot0.sqrtPriceX96==="0") throw new ExchangeError("exchange_conditions_unmet");
-          const predecessor=request.replaces===undefined ? undefined : await readPendingReplacement(pendingDependencies,context,request.replaces,account,headers);
-          if (predecessor===undefined ? state.confirmedNonce!==state.pendingNonce : predecessor.request.nonce!==state.confirmedNonce) {
+          } catch (error) {
+            if (error instanceof TokenAmountInputError) throw new ExchangeError("invalid_input");
             throw new ExchangeError("exchange_conditions_unmet");
           }
-          if (predecessor) higherFees(predecessor.reference.fees,intent.fees);
+        })();
+        return async (context,block,reviewedAtBlock) => {
+          const observed=await observeAtBlock(context,block,account.address,{input:intent.input.token,output:intent.output.token},true,headers,reviewedAtBlock);
+          const {state}=observed;
+          if (!state.slot0 || state.slot0.sqrtPriceX96==="0") throw new ExchangeError("exchange_conditions_unmet");
+          const predecessor=request.replaces===undefined ? undefined : await readPendingReplacement(pendingDependencies,context,request.replaces,account,headers,reviewedExpiresAt);
+          if (predecessor===undefined && state.confirmedNonce!==state.pendingNonce) {
+            throw new ExchangeError("exchange_conditions_unmet");
+          }
+          if (predecessor) {
+            assertReplacementNonce(state.confirmedNonce, predecessor.request.nonce);
+            higherFees(predecessor.reference.fees,intent.fees);
+          }
           const quoted=evm.decodeQuote(await observed.call(deployment.quoter,evm.quote(intent)));
           const quote={amount:parseUnsignedDecimal(quoted.amount),quoteGasEstimate:parseUnsignedDecimal(quoted.quoteGasEstimate)};
+          checkReviewedQuote(reviewedAtBlock, intent, quote.amount);
           if (!exchangeQuoteSatisfiesConditions(intent,quote) ||
-              BigInt(state.inputBalance)<BigInt(intent.input.raw)) throw new ExchangeError("exchange_conditions_unmet");
+              !canFundEthereumSwap(intent,state.inputBalance)) throw new ExchangeError("exchange_conditions_unmet");
           const kind=ethereumRequiredTransactionKind(intent,state);
           const native=evm.createCall(intent,kind);
           const proposed=dynamicFeeTransactionCallSchema.parse({type:"2",accessList:[],chainId:account.chainId,from:account.address,
@@ -180,23 +194,22 @@ export function createEthereumExchangeDeployment(deps: EthereumExchangeDependenc
           },unsigned,session);
         };
       },
-      replace_fees({input,headers,initial,connection,session}) {
+      replace_fees({input,headers,reviewedExpiresAt,initial,connection,session}) {
         const request=feeReplacementRequestSchema.parse(input.request);
         const account=initial.account;
-        return async (context,block) => {
-          const pending=await readPendingReplacement(pendingDependencies,context,request.transactionHash,account,headers);
+        return async (context,block,reviewedAtBlock) => {
+          const pending=await readPendingReplacement(pendingDependencies,context,request.transactionHash,account,headers,reviewedExpiresAt);
+          const actionExpiresAt = replacementReviewExpiry(input.actionExpiresAt, pending.deadline);
           const {conditions}=pending;
           higherFees(pending.reference.fees,request.fees);
           const tokens=conditions.kind==="swap" ? {input:conditions.tokenIn,output:conditions.tokenOut} : {input:conditions.token};
-          const observed=await observeAtBlock(context,block,account.address,tokens,conditions.kind==="swap");
-          if (observed.state.confirmedNonce!==pending.request.nonce ||
-              (conditions.kind==="swap" && observed.state.slot0?.sqrtPriceX96==="0")) throw new ExchangeError("exchange_replacement_unavailable");
+          const observed=await observeAtBlock(context,block,account.address,tokens,conditions.kind==="swap",headers,reviewedAtBlock,pending.request.nonce);
+          if (conditions.kind==="swap" && observed.state.slot0?.sqrtPriceX96==="0") throw new ExchangeError("exchange_replacement_unavailable");
           const unsigned=admitDynamicFeeTransactionRequest({...pending.request,...request.fees});
           const {gasLimit,...call}=unsigned;
           await estimateExchangeGasLimit(transactions,context,block,call,observed.state.nativeBalance,gasLimit);
           await validateSimulation(context,block,unsigned,conditions.kind);
-          const actionExpiresAt=pending.deadline===null ? input.actionExpiresAt : parseUtcTimestamp([pending.deadline,input.actionExpiresAt].sort()[0]!);
-          if (deps.clock.now()>=actionExpiresAt) throw new ExchangeError("exchange_replacement_unavailable");
+          if (deps.clock.now()>=actionExpiresAt) throw new ExchangeError("review_expired");
           return finish({
             operationId:input.operationId,createdAt:input.createdAt,actionExpiresAt,
             intent:{kind:"replace_fees",account,transactionHash:request.transactionHash,fees:request.fees},

@@ -6,7 +6,7 @@ import {
 import { describeUniswapV4ExpectedEffect, uniswapV4ExpectedEffectSchema, type UniswapV4ExpectedEffect } from "../protocols/uniswap-v4/effects.js";
 import { exchangeCommandSchema } from "./exchange.js";
 import { ethereumObservationExpectedEffect } from "./ethereum-observation.js";
-import { exchangeErrorRegistry, exchangeFailureCodes } from "./errors.js";
+import { ExchangeError, exchangeErrorRegistry, exchangeFailureCodes } from "./errors.js";
 import { requestReviewLimits } from "./request-limits.js";
 import { requestInitiatedBySchema } from "./direct-decision.js";
 import { exchangeObservationResultSchema, type ExchangeObservationResult } from "./observation-contract.js";
@@ -26,6 +26,9 @@ export const readyExchangeReviewSchema = jsonObject({
 });
 export type ReadyExchangeReview = z.infer<typeof readyExchangeReviewSchema>;
 
+export const exceedsExchangeReviewLimit = (value: unknown) =>
+  utf8ByteLength(canonicalJsonStringify(captureCanonicalJson(value))) > requestReviewLimits.reviewUtf8Bytes;
+
 export const exchangeReviewSchema = z.discriminatedUnion("state", [
   readyExchangeReviewSchema,
   jsonObject({
@@ -36,19 +39,20 @@ export const exchangeReviewSchema = z.discriminatedUnion("state", [
     state: z.literal("refresh_required"), operationId: operationIdSchema, failure,
   }).strict(),
 ]).superRefine((value, context) => {
-  if (utf8ByteLength(canonicalJsonStringify(captureCanonicalJson(value))) > requestReviewLimits.reviewUtf8Bytes) {
+  if (exceedsExchangeReviewLimit(value)) {
     context.addIssue({ code: "custom", message: "The complete exchange Review exceeds its byte limit." });
   }
 });
 export type ExchangeReview = z.infer<typeof exchangeReviewSchema>;
 
 export const createReadyExchangeReview = (observation: ExchangeObservationResult, expectedEffect: UniswapV4ExpectedEffect): ReadyExchangeReview => {
-  const review = exchangeReviewSchema.parse({
+  const review = readyExchangeReviewSchema.parse({
     state: "ready_for_wallet_review", observation,
     expectedEffect,
   });
-  if (review.state !== "ready_for_wallet_review") throw new TypeError("Ready Review construction failed.");
-  exchangeDirectDecisionSchema.parse({ review, initiatedBy: "mcp_app" });
+  // The largest direct-decision envelope also bounds the nested Review.
+  const decision = {review, initiatedBy: "mcp_app"} satisfies ExchangeDirectDecision;
+  if (exceedsExchangeReviewLimit(decision)) throw new ExchangeError("exchange_capacity_exceeded");
   return deepFreezeValue(review);
 };
 
@@ -56,7 +60,7 @@ export const exchangeDirectDecisionSchema = jsonObject({
   review: readyExchangeReviewSchema,
   initiatedBy: requestInitiatedBySchema,
 }).strict().superRefine((value, context) => {
-  if (utf8ByteLength(canonicalJsonStringify(captureCanonicalJson(value))) > requestReviewLimits.reviewUtf8Bytes) {
+  if (exceedsExchangeReviewLimit(value)) {
     context.addIssue({ code: "custom", message: "The complete exchange direct decision exceeds its byte limit." });
   }
 });

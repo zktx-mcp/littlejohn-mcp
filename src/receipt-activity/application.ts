@@ -1,6 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import {canonicalJsonStringify, captureCanonicalJson, parseUnsignedDecimal, parseHash32, type Hash32, type ApplicationFailure} from "../core/index.js";
 import {evmAccountIdentitySchema, type EvmAccountIdentity} from "../evm/identities.js";
+import {readAccountNonce} from "../chain/transaction-reads.js";
 import {BlockIdentities} from "../chain/block-identities.js";
 import { ReceiptActivityError } from "./errors.js";
 import {getRuntimeOperationFailure} from "../runtime/errors.js";
@@ -213,7 +214,7 @@ export class ReceiptActivity implements TransactionReceiptAdmissionPort {
         const headers = commandHeaders ?? new BlockIdentities(account.chainId);
         const block = await this.#dependencies.chain.reads.resolveBlock(context, {kind: "latest"});
         headers.observe(block.anchor);
-        const nonce = await this.#dependencies.chain.transactions.nonce(context, block, account.address);
+        const nonce = await readAccountNonce(this.#dependencies.chain.transactions, context, block, account.address, headers);
         assertRevision();
         emit({kind: "begin", account, revision: expectedRevision, block: block.anchor,
           source: this.#dependencies.chain.transactions.observationAuthority, confirmedNonce: parseUnsignedDecimal(nonce.confirmed)});

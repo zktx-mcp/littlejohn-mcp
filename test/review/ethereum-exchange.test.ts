@@ -1,3 +1,4 @@
+import {createHash} from "node:crypto";
 import {describe,expect,it,vi} from "vitest";
 import {createChainInvocationLifecycle,createErc20CallEncoder,type EvmAbiCodec} from "../../src/chain/index.js";
 import {ChainOperationError} from "../../src/chain/errors.js";
@@ -28,7 +29,7 @@ import {admitSnapshotRecord} from "../../src/interfaces/mcp-app/snapshot-record.
 import {PresentationWorkBudget} from "../../src/interfaces/presentation-work.js";
 import {ethereumMainnetId,ethereumUsdc,nativeAssetUnitFor} from "../../src/registry/client.js";
 import {exchangeApplicationContracts} from "../../src/review/application-contracts.js";
-import {ethereumExchangeSemanticCommitment} from "../../src/review/ethereum-observation.js";
+import {ethereumExchangeObservationSchema,ethereumExchangeSemanticCommitment} from "../../src/review/ethereum-observation.js";
 import {createReviewApplication} from "../../src/review/application.js";
 import {ethereumExchangeRequestSchema} from "../../src/review/exchange.js";
 import {createPresentationSnapshot} from "../../src/runtime/presentation-snapshot-server.js";
@@ -112,7 +113,7 @@ async function setup(otherToken = parseEvmAddress("0x"+"ce".repeat(20)), traceFe
     [usdc]:deployment.codes.usdc,[deployment.usdcImplementation]:deployment.codes.usdcImplementation,
   }));
   const word=(n:bigint)=>codec.encodeParameters([{type:"uint256"}],[n]);
-  const state={balance:100n,erc20:100n,permit:100n,paused:false,blacklisted:false,admin:parseEvmAddress("0x"+"ef".repeat(20)),
+  const state={balance:100n,erc20:100n,permit:100n,exactOutputInputQuote:8n,paused:false,blacklisted:false,admin:parseEvmAddress("0x"+"ef".repeat(20)),
     value:"10000000", walletResponse:{status:"wallet_rejected"} as WalletTransactionResponse,
     receiptFinality:"finalized" as "safe"|"finalized", receiptDecimals:"6" as string|null, receiptAllowanceUnavailable:false, otherUnitFails:false, otherUnitMalformed:false,
     onReceiptDecimals:undefined as (()=>void|Promise<void>)|undefined,
@@ -158,7 +159,7 @@ async function setup(otherToken = parseEvmAddress("0x"+"ce".repeat(20)), traceFe
       } else if (method===selector("getSlot0(bytes32)") && request.to===deployment.stateView) {
         value=codec.encodeParameters([{type:"uint160"},{type:"int24"},{type:"uint24"},{type:"uint24"}],[1n<<96n,0,0,500]);
       } else if (request.to===deployment.quoter && ["0xaa9d21cb","0x58733073"].includes(method)) {
-        value=codec.encodeParameters([{type:"uint256"},{type:"uint256"}],[method==="0xaa9d21cb"?20n:8n,19000n]);
+        value=codec.encodeParameters([{type:"uint256"},{type:"uint256"}],[method==="0xaa9d21cb"?20n:state.exactOutputInputQuote,19000n]);
       } else throw Error("Unexpected call "+method+" "+request.to);
       return {status:"observed" as const,value};
     },
@@ -229,6 +230,146 @@ function cardDomains(app: ReturnType<typeof createReviewApplication>) {
 }
 
 describe("qualified Ethereum V4 exchange",()=>{
+  // The fixture object keys are ASCII. This oracle encodes them independently of the product serializer.
+  const digest = (input: unknown) => {
+    const bytes = JSON.stringify(input, (_,value: unknown) => value && typeof value === "object" && !Array.isArray(value)
+      ? Object.fromEntries(Object.entries(value).sort(([a],[b])=>a < b ? -1 : a > b ? 1 : 0)) : value);
+    return "0x"+createHash("sha256").update(bytes,"utf8").digest("hex");
+  };
+  const semantic = (observation: unknown) => digest({digestKind:"ethereum_exchange_semantic",digestVersion:"1",observation});
+
+  it.each([
+    ["sent", "input", "0.0000001", false], ["sent", "output", "0.0000001", false],
+    ["sent", "input", "0.000000", false], ["received", "output", "0", false],
+    ["sent", "output", (1n << 256n).toString(), false], ["sent", "output", "0", true],
+  ] as const)("admits Ethereum %s %s=%s: %s", async (basis,side,amount,allowed)=>{
+    const f=await setup();
+    try {
+      const cmd=f.request(side === "input" ? "buy" : "sell",basis);
+      const field=side === "input" ? "inputAmount" : "outputAmount";
+      const request={...cmd,conditions:{...cmd.conditions,[field]:amount}};
+      const result = await f.app.exchange.start(request,signal);
+      if (allowed) {
+        if (result.state !== "ready_for_wallet_review") throw Error("Expected a ready Review.");
+        expect(result.expectedEffect).toMatchObject({output:{relation:"at_least",amount:"0"}});
+        expect(await f.app.exchange.confirm({review:result,initiatedBy:"cli"},signal))
+          .toMatchObject({outcome:{status:"wallet_rejected"}});
+        expect(f.wallet).toHaveBeenCalledOnce();
+      } else {
+        expect(result).toMatchObject({state:"blocked",failure:{error:{code:"invalid_input"}}});
+        expect(f.tx.simulate).not.toHaveBeenCalled();
+        expect(f.wallet).not.toHaveBeenCalled();
+      }
+    } finally {await f.close();}
+  });
+
+  it("requires a positive exact-output input quote even with sufficient USDC for the cap", async () => {
+    const f = await setup();
+    try {
+      f.state.erc20 = 0n;
+      f.state.balance = 10n;
+      f.state.exactOutputInputQuote = 0n;
+      const request = f.request("buy","received");
+      expect(await f.app.exchange.start(request,signal)).toMatchObject({
+        state:"blocked",failure:{error:{code:"exchange_conditions_unmet"}},
+      });
+      expect(f.tx.simulate).not.toHaveBeenCalled();
+      expect(f.wallet).not.toHaveBeenCalled();
+
+      f.state.exactOutputInputQuote = 8n;
+      const review = await f.app.exchange.start(request,signal);
+      if (review.state !== "ready_for_wallet_review" || !("deployment" in review.observation.data) ||
+          "replacement" in review.observation.data) throw Error("Expected an Ethereum swap observation.");
+      expect(review.expectedEffect).toMatchObject({kind:"erc20_approval",allowance:"10"});
+      const {semanticCommitment:_,...fields} = review.observation.data;
+      const zeroQuote = {...fields,quote:{...fields.quote,amount:"0"}};
+      expect(ethereumExchangeObservationSchema.safeParse({...zeroQuote,semanticCommitment:semantic(zeroQuote)}).success).toBe(false);
+      expect(await f.app.exchange.confirm({review,initiatedBy:"cli"},signal))
+        .toMatchObject({outcome:{status:"wallet_rejected"}});
+      expect(f.wallet).toHaveBeenCalledOnce();
+    } finally {await f.close();}
+  });
+
+  it("preserves a live token swap when the native gas balance contradicts the same block", async () => {
+    const f = await setup();
+    try {
+      f.state.value = "1000000";
+      const review = await f.app.exchange.start(f.request("buy","sent"),signal);
+      if (review.state !== "ready_for_wallet_review") throw Error("Expected a ready Review.");
+      f.state.value = "999999";
+      const readNonce = f.tx.nonce;
+      const nonce = vi.spyOn(f.tx, "nonce").mockImplementationOnce(readNonce)
+        .mockRejectedValueOnce(new ChainOperationError("chain_response_unavailable"));
+      await expect(f.app.exchange.confirm({review,initiatedBy:"cli"},signal)).rejects.toSatisfy(
+        (error: unknown) => exchangeFailureCode(error) === "source_inconsistent");
+      expect(f.app.exchange.get(review.observation.data.operationId)).toEqual(review);
+      expect(f.wallet).not.toHaveBeenCalled();
+      expect(nonce).toHaveBeenCalledOnce();
+      nonce.mockRestore();
+      f.advanceHead("0x65",1);
+      expect(await f.app.exchange.confirm({review,initiatedBy:"cli"},signal)).toMatchObject({outcome:{status:"wallet_rejected"}});
+      expect(f.wallet).toHaveBeenCalledOnce();
+    } finally {await f.close();}
+  });
+
+  it.each([0n,8n,9n,10n])("keeps the capped USDC funding rule for balance %s in preparation and replay",async balance=>{
+    const f=await setup();
+    try {
+      f.state.erc20=0n;
+      const request=f.request("buy","received");
+      const reference=await f.app.exchange.start(request,signal);
+      if (reference.state !== "ready_for_wallet_review" || !("deployment" in reference.observation.data)) throw Error("Expected an Ethereum Review");
+      const {semanticCommitment,...fields}=reference.observation.data;
+      expect(fields).toMatchObject({kind:"erc20_approval",intent:{input:{raw:"10"}},quote:{amount:"8"}});
+      expect(fields.state.outputBalance).toBe(f.state.value);
+      expect(semanticCommitment).toBe(semantic(fields));
+      expect(semanticCommitment).toBe(semantic(Object.fromEntries(Object.entries(fields).reverse())));
+      expect(ethereumExchangeObservationSchema.safeParse({...fields,semanticCommitment:digest({digestKind:"ethereum_exchange_semantic",digestVersion:"2",observation:fields})}).success).toBe(false);
+      expect(ethereumExchangeObservationSchema.safeParse({...fields,semanticCommitment:digest({kind:"ethereum_exchange_semantic",observation:fields})}).success).toBe(false);
+      const oldVersion={...reference,observation:{...reference.observation,meta:{...reference.observation.meta,contractVersion:"2"}}};
+      expect(()=>exchangeApplicationContracts.get.parsePublicSuccess({operationId:fields.operationId},oldVersion)).toThrow();
+      const {outputBalance:_,...withoutOutput}=fields.state;
+      const incomplete={...fields,state:withoutOutput};
+      expect(ethereumExchangeObservationSchema.safeParse({...incomplete,semanticCommitment:semantic(incomplete)}).success).toBe(false);
+      const candidate={...fields,state:{...fields.state,inputBalance:String(balance)}};
+      expect(ethereumExchangeObservationSchema.safeParse({...candidate,semanticCommitment:semantic(candidate)}).success).toBe(balance===10n);
+      f.state.balance=balance;
+      const live=await f.app.exchange.start(request,signal);
+      if (balance===10n) expect(live).toMatchObject({state:"ready_for_wallet_review",expectedEffect:{kind:"erc20_approval",allowance:"10"}});
+      else expect(live).toMatchObject({state:"blocked",failure:{error:{code:"exchange_conditions_unmet"}}});
+      expect(f.wallet).not.toHaveBeenCalled();
+    } finally {await f.close();}
+  });
+
+  it.each(["erc20_approval","permit2_approval"] as const)("omits output balance only in fee replacements of %s", async kind=>{
+    const f=await setup();
+    try {
+      if (kind==="erc20_approval") f.state.erc20=0n;
+      else f.state.permit=0n;
+      const request=f.request("buy","sent");
+      const first=await f.app.exchange.start(request,signal);
+      if (first.state!=="ready_for_wallet_review") throw Error(JSON.stringify(first));
+      expect(first.observation.data).toMatchObject({kind,state:{outputBalance:f.state.value}});
+      f.app.exchange.cancel(first.observation.data.operationId);
+      const original=f.tx.simulate.mock.calls[0]![2], wire=serializeDynamicFeeRequest(original);
+      f.state.predecessor={status:"pending",transaction:normalizeRpcTransaction({...wire,input:wire.data,hash:f.hash,
+        blockHash:null,blockNumber:null,transactionIndex:null},ethereumMainnetId)};
+      const expectedRequest={...original,maxFeePerGas:parseUnsignedDecimal("11")};
+      const review=await f.app.exchange.start({kind:"replace_fees",account:request.account,chainId:ethereumMainnetId,transactionHash:f.hash,
+        fees:{maxFeePerGas:expectedRequest.maxFeePerGas,maxPriorityFeePerGas:expectedRequest.maxPriorityFeePerGas}},signal);
+      if (review.state!=="ready_for_wallet_review" || !("deployment" in review.observation.data)) throw Error(JSON.stringify(review));
+      const {semanticCommitment,...fields}=review.observation.data;
+      expect(fields.kind).toBe(kind);
+      expect(fields.state).not.toHaveProperty("outputBalance");
+      expect(semanticCommitment).toBe(semantic(fields));
+      const invented={...fields,state:{...fields.state,outputBalance:fields.state.inputBalance}};
+      expect(ethereumExchangeObservationSchema.safeParse({...invented,semanticCommitment:semantic(invented)}).success).toBe(false);
+      expect(f.app.exchange.get(fields.operationId)).toEqual(review);
+      expect(f.tx.simulate.mock.calls.at(-1)?.[2]).toEqual(expectedRequest);
+      expect(f.wallet).not.toHaveBeenCalled();
+    } finally {await f.close();}
+  });
+
   it.each([["buy","sent"],["buy","received"],["sell","sent"],["sell","received"]] as const)(
     "sends the independently encoded %s by %s request to the mock Wallet",async(direction,basis)=>{
       const f=await setup();
@@ -237,7 +378,7 @@ describe("qualified Ethereum V4 exchange",()=>{
         const review=await f.app.exchange.start(command,signal);
         expect(review.state,JSON.stringify(review)).toBe("ready_for_wallet_review");
         if (review.state!=="ready_for_wallet_review") throw Error("Expected an Ethereum review.");
-        expect(review.observation.meta.contractVersion).toBe("2");
+        expect(review.observation.meta.contractVersion).toBe("3");
         expect(review.observation.data).toMatchObject({kind:"swap",official:null,nativeValue:direction==="sell"?"10":"0",
           block:{chainId:ethereumMainnetId}});
         expect(review.expectedEffect).toMatchObject({kind:"swap",router:deployment.router,recipient:f.account.address,
@@ -467,10 +608,10 @@ describe("qualified Ethereum V4 exchange",()=>{
       expect(f.wallet).toHaveBeenCalledOnce();
     } finally {await f.close();}
   });
-  it("preserves a pending Ethereum call for a fee-only replacement and allows a reviewed new call at its nonce",async()=>{
+  it.each([["40","2"],["30","3"]])("preserves the pending Ethereum call and nonce when increasing fees to %s/%s",async(maxFee,priority)=>{
     const f=await setup();
     try {
-      const initial=ethereumExchangeRequestSchema.parse({...f.request("sell","received"),deadline:"2026-09-08T00:01:00.000Z"});
+      const initial=ethereumExchangeRequestSchema.parse({...f.request("sell","received"),fees:{maxFeePerGas:"30",maxPriorityFeePerGas:"2"},deadline:"2026-09-08T00:01:00.000Z"});
       const review=await f.app.exchange.start(initial,signal);
       if (review.state!=="ready_for_wallet_review") throw Error(JSON.stringify(review));
       const original=f.tx.simulate.mock.calls[0]![2];
@@ -478,13 +619,34 @@ describe("qualified Ethereum V4 exchange",()=>{
       const wire=serializeDynamicFeeRequest(original);
       const prior=normalizeRpcTransaction({...wire,hash:f.hash,input:wire.data,blockHash:null,blockNumber:null,transactionIndex:null},ethereumMainnetId);
       f.state.predecessor={status:"pending",transaction:prior};
-      const fees={maxFeePerGas:"12",maxPriorityFeePerGas:"2"};
-      const replacement=await f.app.exchange.start({kind:"replace_fees",chainId:ethereumMainnetId,account:{kind:"address",address:f.account.address},
-        transactionHash:f.hash,fees:ethereumExchangeRequestSchema.parse({...initial,fees}).fees},signal);
+      const fees={maxFeePerGas:maxFee,maxPriorityFeePerGas:priority};
+      const replacementCommand={kind:"replace_fees" as const,chainId:ethereumMainnetId,account:initial.account,
+        transactionHash:f.hash,fees:ethereumExchangeRequestSchema.parse({...initial,fees}).fees};
+      const wrongNonce = normalizeRpcTransaction({...wire, nonce:"0x2", hash:f.hash, input:wire.data,
+        blockHash:null, blockNumber:null, transactionIndex:null},ethereumMainnetId);
+      f.state.predecessor = {status:"pending", transaction:wrongNonce};
+      for (const command of [replacementCommand, {...initial, replaces:f.hash, fees:replacementCommand.fees}]) {
+        expect(await f.app.exchange.start(command,signal)).toMatchObject({
+          state:"blocked", failure:{error:{code:"exchange_replacement_unavailable"}},
+        });
+      }
+      expect(f.tx.simulate).toHaveBeenCalledOnce();
+      expect(f.wallet).not.toHaveBeenCalled();
+      f.state.predecessor = {status:"pending", transaction:prior};
+      const replacement=await f.app.exchange.start(replacementCommand,signal);
       expect(replacement).toMatchObject({state:"ready_for_wallet_review",expectedEffect:review.expectedEffect});
       expect(f.tx.simulate.mock.calls[1]?.[2]).toEqual({...original,...fees});
       if (replacement.state!=="ready_for_wallet_review") throw Error(JSON.stringify(replacement));
       expect(replacement.observation.data.actionExpiresAt).toBe("2026-09-08T00:01:00.000Z");
+      expect(replacement.observation.data.state).toHaveProperty("outputBalance");
+      for (const [maximum,tip] of [["30","2"],["40","1"],["29","3"]]) {
+        const invalidFees={maxFeePerGas:parseUnsignedDecimal(maximum),maxPriorityFeePerGas:parseUnsignedDecimal(tip)};
+        expect(await f.app.exchange.start({kind:"replace_fees",chainId:ethereumMainnetId,account:initial.account,transactionHash:f.hash,fees:invalidFees},signal))
+          .toMatchObject({state:"blocked",failure:{error:{code:"exchange_replacement_unavailable"}}});
+        const invalid={...replacement.observation.data,intent:{...replacement.observation.data.intent,fees:invalidFees}};
+        const {semanticCommitment:_,...withoutHash}=invalid;
+        expect(ethereumExchangeObservationSchema.safeParse({...invalid,semanticCommitment:semantic(withoutHash)}).success).toBe(false);
+      }
       expect(await f.app.exchange.confirm({review:replacement,initiatedBy:"cli"},signal)).toMatchObject({
         kind:"wallet_result",outcome:{status:"wallet_rejected"},
       });
@@ -498,6 +660,15 @@ describe("qualified Ethereum V4 exchange",()=>{
       expect(f.wallet.mock.calls[1]?.[0]).toMatchObject({request:{nonce:original.nonce,value:"0",
         data:walletSwapBytes(f.codec,false,true)}});
       expect(newCall.observation.data.walletRequestCommitment).not.toBe(replacement.observation.data.walletRequestCommitment);
+      const simulate=f.tx.simulate.getMockImplementation()!;
+      f.tx.simulate.mockImplementationOnce(async (...args)=>{
+        const result=await simulate(...args);
+        f.setTime(initial.deadline);
+        return result;
+      });
+      expect(await f.app.exchange.start(replacementCommand,signal)).toMatchObject({state:"blocked",failure:{error:{code:"review_expired"}}});
+      expect(await f.app.exchange.start(replacementCommand,signal)).toMatchObject({state:"blocked",failure:{error:{code:"exchange_replacement_unavailable"}}});
+      expect(f.wallet).toHaveBeenCalledTimes(2);
     } finally {await f.close();}
   });
 

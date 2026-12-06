@@ -43,10 +43,8 @@ export const createRequestReviewMaterialStore = (clock: CanonicalClock): Request
     scheduled = undefined;
   };
   const encoded = (value: unknown) => canonicalJsonStringify(captureCanonicalJson(value));
-  const expire = (): string => {
-    const now = clock.now();
+  const expire = (now: string): void => {
     for (const [id, slot] of slots) if (slot.expiresAt <= now) { clearSlot(slot); slots.delete(id); }
-    return now;
   };
   const arm = (): void => {
     const next = [...slots.values()].map(({ expiresAt }) => expiresAt).sort()[0];
@@ -59,15 +57,32 @@ export const createRequestReviewMaterialStore = (clock: CanonicalClock): Request
     timer = setTimeout(() => {
       timer = undefined;
       scheduled = undefined;
-      try { expire(); arm(); }
+      try { expire(clock.now()); arm(); }
       catch { close(); }
     }, Math.max(0, delay));
     timer.unref();
   };
-  const admitOpen = (): string => {
+  const assertOpen = (): void => {
     if (closed) throw new RequestReviewError("runtime_state_unavailable");
-    const now = expire();
-    arm();
+  };
+  const admitOpen = (): string => {
+    assertOpen();
+    let now = clock.now();
+    // The scheduled deadline is the earliest live one, or an earlier one left by a discard.
+    // Rearming can reach the next deadline before this operation is admitted.
+    while (scheduled !== undefined && scheduled <= now) {
+      expire(now);
+      arm();
+      now = clock.now();
+    }
+    return now;
+  };
+  const admitUnpreparedSlot = (id: string, slot: Slot, expectedMaterial: RequestReviewMaterial | undefined): string => {
+    // Expiration clears the material, so identify the caller's slot before sweeping.
+    const matches = slots.get(id) === slot && slot.material === expectedMaterial && slot.prepared === undefined;
+    const now = admitOpen();
+    if (!matches) throw new RequestReviewError("review_unavailable");
+    if (slot.expiresAt <= now) throw new RequestReviewError("review_expired");
     return now;
   };
   const captureReview = (input: ReadyExchangeReview): ReadyExchangeReview => {
@@ -112,12 +127,13 @@ export const createRequestReviewMaterialStore = (clock: CanonicalClock): Request
       return reservation;
     },
     publish(reservation: RequestReviewReservation, input: RequestReviewMaterial): void {
-      admitOpen();
+      assertOpen();
       const entry = reservations.get(reservation);
       const slot = entry === undefined ? undefined : slots.get(entry.id);
-      if (entry === undefined || slot === undefined || slot.token !== entry.token || slot.material !== undefined) {
+      if (entry === undefined || slot === undefined || slot.token !== entry.token) {
         throw new RequestReviewError("review_unavailable");
       }
+      admitUnpreparedSlot(entry.id, slot, undefined);
       let material: RequestReviewMaterial;
       if (input.kind === "transaction") {
         const review = captureReview(input.review);
@@ -140,14 +156,12 @@ export const createRequestReviewMaterialStore = (clock: CanonicalClock): Request
       if (data.operationId !== entry.id || data.createdAt !== slot.createdAt || data.actionExpiresAt > slot.expiresAt) {
         throw new TypeError("Private material does not match its exact Review reservation.");
       }
-      // Parsing may run before the final admission; expiry never publishes a
-      // request after a long producer or caller-controlled capture.
-      admitOpen();
-      if (slots.get(entry.id) !== slot) throw new RequestReviewError("review_expired");
-      if (data.actionExpiresAt <= admitOpen()) throw new RequestReviewError("review_expired");
+      const presentationInput = captureCanonicalJson(material.command);
+      const now = admitUnpreparedSlot(entry.id, slot, undefined);
+      if (data.actionExpiresAt <= now) throw new RequestReviewError("review_expired");
       slot.expiresAt = data.actionExpiresAt;
       slot.material = material;
-      slot.presentationInput = captureCanonicalJson(material.command);
+      slot.presentationInput = presentationInput;
       arm();
       reservations.delete(reservation);
     },
@@ -163,28 +177,30 @@ export const createRequestReviewMaterialStore = (clock: CanonicalClock): Request
       if (slot?.prepared !== undefined) return Object.freeze({status: "unavailable" as const, reason: "runtime_unavailable" as const});
       if (slot?.material === undefined || slot.presentationInput === undefined) return Object.freeze({ status: "unavailable" as const, reason: "snapshot_missing" as const });
       const contract = slot.material.kind === "transaction" ? exchangeApplicationContracts.start : signingApplicationContracts.start;
-      const snapshot = createPresentationSnapshot({ contractId: contract.capabilityId, contractVersion: "1",
+      const snapshot = createPresentationSnapshot({ contractId: contract.capabilityId, contractVersion: contract.contractVersion,
         normalizedInput: slot.presentationInput, admittedResult: captureCanonicalJson(slot.material.review) });
       if (snapshot.status === "unavailable") return snapshot;
       return Object.freeze({ status: "available" as const, value: Object.freeze({ operationId: id, expiresAt: slot.expiresAt, snapshot: snapshot.value }) });
     },
     prepareConsumption(reviewInput: ReadyExchangeReview | SigningReview, expiresAtInput: string): PreparedRequestMaterial {
-      admitOpen();
+      assertOpen();
       const review = "observation" in reviewInput ? captureReview(reviewInput) : signingReviewSchema.parse(captureCanonicalJson(reviewInput));
       const id = "observation" in review ? review.observation.data.operationId : review.operationId;
-      const material = slots.get(id)?.material;
-      if (material === undefined || encoded(review) !== encoded(material.review)) throw new RequestReviewError("review_unavailable");
+      const slot = slots.get(id);
+      const material = slot?.material;
+      if (slot === undefined || material === undefined || encoded(review) !== encoded(material.review)) {
+        throw new RequestReviewError("review_unavailable");
+      }
+      admitUnpreparedSlot(id, slot, material);
       const result: ConsumedRequest = material.kind === "transaction"
         ? { kind: "transaction", request: material.request, reference: createReviewedRequestReference(material.review, material.request) }
         : { kind: "signing", payload: material.review.payload, context: signingResponseContext(material.review) };
-      admitOpen();
-      if (slots.get(id)?.material !== material) throw new RequestReviewError("review_expired");
-      const slot = slots.get(id)!;
-      if (slot.prepared !== undefined) throw new RequestReviewError("review_unavailable");
       const expiresAt = utcTimestampSchema.parse(expiresAtInput);
-      if (expiresAt > slot.expiresAt || expiresAt <= clock.now()) throw new RequestReviewError("review_expired");
       const prepared = Object.freeze({}) as PreparedRequestMaterial;
-      slot.prepared = Object.freeze({token: prepared, request: deepFreezeValue(result)});
+      const handoff = Object.freeze({token: prepared, request: deepFreezeValue(result)});
+      const now = admitUnpreparedSlot(id, slot, material);
+      if (expiresAt > slot.expiresAt || expiresAt <= now) throw new RequestReviewError("review_expired");
+      slot.prepared = handoff;
       slot.expiresAt = expiresAt;
       preparedSlots.set(prepared, Object.freeze({id, slot}));
       arm();

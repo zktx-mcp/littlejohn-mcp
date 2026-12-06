@@ -36,6 +36,8 @@ export const uint256DecimalSchema = guardJsonSchema(
 );
 export type Uint256Decimal = z.infer<typeof uint256DecimalSchema>;
 
+export class TokenAmountInputError extends TypeError {}
+
 export const parseHumanTokenAmount = (
   input: unknown,
   decimalsInput: unknown,
@@ -47,10 +49,12 @@ export const parseHumanTokenAmount = (
   const [integer, fraction = ""] = value.split(".");
   const places = Number(decimals);
   if (fraction.length > places) {
-    throw new TypeError("Amount precision exceeds the verified token decimals.");
+    throw new TokenAmountInputError("Amount precision exceeds the verified token decimals.");
   }
   const raw = `${integer}${fraction.padEnd(places, "0")}`.replace(/^0+/u, "") || "0";
-  return uint256DecimalSchema.parse(raw);
+  const parsed = uint256DecimalSchema.safeParse(raw);
+  if (!parsed.success) throw new TokenAmountInputError("Amount exceeds the uint256 range.");
+  return parsed.data;
 };
 
 const availableScaledUiAmountSchema = jsonObject({

@@ -1,4 +1,7 @@
-import {createFixtureReviewApplication} from "../../review/fixture.js";
+import {contractAnalysisSchema, createContractAnalysisSourceClaim} from "../../../src/intelligence/analysis-contract.js";
+import {requestReviewLimits} from "../../../src/review/request-limits.js";
+import {canonicalJsonStringify,captureCanonicalJson} from "../../../src/core/client.js";
+import {observeFixtureExchange, createFixtureReviewApplication} from "../../review/fixture.js";
 import {transactionAttempt} from "../../wallet/transaction-attempt-fixture.js";
 import {checkPrivateDiscard} from "./private-discard-check.js";
 import {PresentationWorkBudget} from "../../../src/interfaces/presentation-work.js";
@@ -26,8 +29,9 @@ const setup = async (blocked = false) => {
   const started = new Promise<void>((resolve) => { sent = resolve; });
   const request = vi.fn(async () => { sent(); return transactionAttempt(base.deps.clock, response); });
   const readTransaction = vi.fn(base.transactions.readTransaction);
-  const transactions = { ...base.transactions, readTransaction, ...(blocked ? { balance: async () => "0" } : {}) };
-  const application = createFixtureReviewApplication({ preparation: { ...base.deps, transactions },
+  const transactions = { ...base.transactions, readTransaction, nonce: vi.fn(base.transactions.nonce), ...(blocked ? { balance: async () => "0" } : {}) };
+  const resolveAccount = vi.fn(base.deps.activeWallet.resolveAccount);
+  const application = createFixtureReviewApplication({ preparation: { ...base.deps, transactions, activeWallet: {...base.deps.activeWallet, resolveAccount} },
     receiptInvocationPorts: base.invocationPorts, nativeUnitAuthority: base.nativeUnitAuthority,
     codec: base.codec, signingCodec: createSigningCodec(), walletRequests: { hasPendingRequest: () => false, startRequest: request },
     ledger: base.database.transactionLedgerStore() });
@@ -50,10 +54,132 @@ const setup = async (blocked = false) => {
     const review = exchangeReviewSchema.parse(blocked ? await createReview.mock.results[0]!.value : application.exchange.get(state.record.operationId));
     return { review, record: state.record, context: { cardId: state.record.cardId, cardOpenRequestId: Buffer.alloc(32, 91).toString("base64url") } };
   };
-  return { base, cards, dependencies, application, request, started, reply, response, readTransaction, readPresentation, transactions, start };
+  return { base, cards, dependencies, application, request, started, reply, response, readTransaction, readPresentation, transactions, resolveAccount, start };
 };
 
 describe("transaction card handoff", () => {
+  it("classifies complete Review and direct input capacity before publishing the card", async () => {
+    const t = await setup();
+    const inspect = t.base.inspect.getMockImplementation()!;
+    let members = 0;
+    const targets = new Map<string, number>();
+    t.base.inspect.mockImplementation(async (...args) => {
+      const execution = await inspect(...args);
+      const address = args[2];
+      if (!targets.has(address)) targets.set(address, targets.size);
+      const count = Math.max(0, Math.min(32, members - targets.get(address)! * 32));
+      if (!count || execution.analysis.declaredFunctions.status !== "observed") return execution;
+      const signatures = [...new Set([...execution.analysis.declaredFunctions.signatures, "DEFAULT_ADMIN_ROLE()",
+        "hasRole(bytes32,address)", "getRoleAdmin(bytes32)", "grantRole(bytes32,address)", "revokeRole(bytes32,address)",
+        "renounceRole(bytes32,address)", "getRoleMember(bytes32,uint256)", "getRoleMemberCount(bytes32)"])].sort();
+      const analysis = contractAnalysisSchema.parse({...execution.analysis, declaredFunctions:{status:"observed",signatures},
+        controls:{...execution.analysis.controls, defaultAdmins:{status:"observed",
+          members:Array.from({length:count}, (_,i) => "0x" + (i+1).toString(16).padStart(40,"0"))}}});
+      return {...execution, analysis, sourceObservations:execution.sourceObservations.map(source => ({
+        ...source, claim:createContractAnalysisSourceClaim(analysis, source.role)}))};
+    });
+    const signal = new AbortController().signal;
+    const byteCount = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+    const limit = requestReviewLimits.reviewUtf8Bytes;
+    const sizes = new Set<string>();
+    for (members of [100, 104, 105, 106, 108]) {
+      const observed = await observeFixtureExchange(t.base.deps, t.base.input, signal, t.base.permission);
+      if (!observed.ok) throw Error("Expected an admitted observation.");
+      const review = {state:"ready_for_wallet_review", observation:observed.review, expectedEffect:observed.expectedEffect};
+      const tooLarge = byteCount({review,initiatedBy:"mcp_app"}) > limit;
+      sizes.add(byteCount(review) > limit ? "review" : tooLarge ? "decision" : "fits");
+      const {cardId} = await t.cards.startDecision({kind:"transaction",source:{kind:"new",input:t.base.input.request}},signal);
+      const {presentation} = await t.cards.open({cardId,cardOpenRequestId:Buffer.alloc(32,92).toString("base64url")});
+      const record = presentation.state.record;
+      if (record?.kind !== "transaction" || !record.operationId) throw Error("Expected a transaction card.");
+      if (tooLarge) {
+        expect(record.outcome).toEqual({kind:"review",state:"blocked",failureCode:"exchange_capacity_exceeded"});
+        expect(presentation.actions).toEqual([]);
+        expect(t.application.exchange.get(record.operationId)).toBeNull();
+      } else {
+        expect(presentation.display.kind).toBe("decision");
+        t.application.exchange.cancel(record.operationId);
+      }
+      expect(t.request).not.toHaveBeenCalled();
+    }
+    expect(sizes).toEqual(new Set(["fits","decision","review"]));
+  });
+
+  it.each(["consistent", "conflicting"] as const)("retains the reviewed nonce when reconciliation sees a %s old head", async mode => {
+    const t = await setup();
+    const observations: string[] = [];
+    t.transactions.nonce.mockImplementation(async (_context, block) => {
+      const scanning = observations.length === 2;
+      const confirmed = scanning && mode === "conflicting" ? "1" : "3";
+      observations.push(block.anchor.blockNumber + "/" + confirmed);
+      if (scanning) t.base.advanceBlock();
+      return {confirmed, pending:"3"};
+    });
+    const {review,record,context} = await t.start();
+    if (review.state !== "ready_for_wallet_review") throw Error("Expected a ready Review.");
+    t.request.mockImplementation(async () => transactionAttempt(t.base.deps.clock, Promise.resolve({status:"wallet_rejected"})));
+    const action = t.cards.action(context,{review,initiatedBy:"mcp_app"},new AbortController().signal);
+    if (mode === "conflicting") {
+      await expect(action).rejects.toMatchObject({failure:{error:{code:"source_inconsistent"}}});
+      expect(observations).toEqual(["100/3","100/3","100/1"]);
+      expect((await t.cards.open(context)).presentation.state.record).toEqual(record);
+      expect(t.request).not.toHaveBeenCalled();
+    } else {
+      expect(await action).toMatchObject({result:{outcome:{status:"wallet_rejected"}}});
+      expect(observations).toEqual(["100/3","100/3","100/3","101/3"]);
+      expect(t.request).toHaveBeenCalledOnce();
+    }
+  });
+
+  it.each(["before deadline", "during account lookup", "after reservation"] as const)(
+    "reopens the transaction preparation result: %s", async phase => {
+      const t = await setup();
+      const deadline = "2026-09-08T00:00:05.000Z";
+      t.resolveAccount.mockImplementationOnce(async (...args) => {
+        const account = await t.base.deps.activeWallet.resolveAccount(...args);
+        t.base.setTime(phase === "during account lookup" ? deadline : "2026-09-08T00:00:04.999Z");
+        return account;
+      });
+      if (phase === "after reservation") {
+        t.transactions.nonce.mockImplementationOnce(async (...args) => {
+          t.base.setTime(deadline);
+          return t.base.transactions.nonce(...args);
+        });
+      }
+      const created = await t.cards.startDecision({kind: "transaction", source: {kind: "new",
+        input: {...t.base.input.request, deadline}}}, new AbortController().signal);
+      const opened = await t.cards.open({cardId: created.cardId, cardOpenRequestId: Buffer.alloc(32, 92).toString("base64url")});
+      const record = opened.presentation.state.record;
+      if (record?.kind !== "transaction" || record.operationId === null) throw Error("Expected a stored transaction card.");
+      if (phase === "before deadline") {
+        expect(record.inputState).toBe("input_pending");
+        expect(opened.presentation.display.kind).toBe("decision");
+        expect(t.application.exchange.get(record.operationId)?.observation.data.actionExpiresAt).toBe(deadline);
+      } else {
+        expect(record).toMatchObject({inputState: "input_closed", outcome: {kind: "review", state: "blocked", failureCode: "review_expired"}});
+        expect(opened.presentation).toMatchObject({display: {kind: "summary"}, actions: []});
+        expect(t.application.exchange.get(record.operationId)).toBeNull();
+      }
+      expect(t.resolveAccount).toHaveBeenCalledOnce();
+      expect(t.request).not.toHaveBeenCalled();
+    },
+  );
+
+  it("reopens a closed source-v1 transaction card without re-admitting its retired Review",async()=>{
+    const t=await setup(true);
+    const {record,context}=await t.start();
+    expect(record).toMatchObject({contractVersion:"2",inputState:"input_closed",outcome:{kind:"review",state:"blocked"}});
+    const raw=new Database(t.base.path);
+    try {
+      const old={...record,contractVersion:"1"};
+      raw.prepare("UPDATE presentation_card SET record_json=? WHERE card_id=?").run(canonicalJsonStringify(captureCanonicalJson(old)),record.cardId);
+      t.readPresentation.mockClear();
+      expect((await t.cards.open(context)).presentation).toMatchObject({state:{record:old},display:{kind:"summary"}});
+      expect(t.readPresentation).not.toHaveBeenCalled();
+      expect(t.request).not.toHaveBeenCalled();
+    } finally {raw.close();}
+  });
+
   it("preserves a shared transaction Review when COMMIT fails and discards it only on a successful retry", async () => {
     const test = await setup();
     await checkPrivateDiscard(test.dependencies, test.base.path, "transaction", test.base.input.request, "COMMIT");

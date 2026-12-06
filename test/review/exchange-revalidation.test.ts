@@ -40,9 +40,9 @@ async function openReview(action: "swap" | "replace_fees", reviewedHeader?: Fixt
   const readBlock = vi.fn((_hash: string) => {});
   const observe: ExchangeAction = async context => {
     const read = await actionForCommand(context);
-    return async (chainContext, block) => {
+    return async (chainContext, block, reviewedAtBlock) => {
       readBlock(block.anchor.blockHash);
-      const facts = await read(chainContext, block);
+      const facts = await read(chainContext, block, reviewedAtBlock);
       if ("deployment" in facts.data) throw new Error("Expected Robinhood observation.");
       returned(facts.data.state.erc20Allowance, facts.data.walletRequestCommitment);
       return facts;

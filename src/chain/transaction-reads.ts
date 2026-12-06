@@ -62,11 +62,20 @@ export const dynamicFeeRequestFromTransaction = (transaction: NormalizedRpcTrans
 export interface TransactionChainReadPort {
   readonly observationAuthority: ObservationAuthority;
   balance(context: ChainInvocationContext, block: CanonicalBlock, account: EvmAddress): Promise<string>;
-  nonce(context: ChainInvocationContext, block: CanonicalBlock, account: EvmAddress): Promise<Readonly<{ confirmed: string; pending: string }>>;
+  nonce(context: ChainInvocationContext, block: CanonicalBlock, account: EvmAddress, observeConfirmed?: (nonce: string) => void): Promise<Readonly<{ confirmed: string; pending: string }>>;
   estimateGas(context: ChainInvocationContext, block: CanonicalBlock, call: DynamicFeeTransactionCall): Promise<string>;
   simulate(context: ChainInvocationContext, block: CanonicalBlock, request: DynamicFeeTransactionRequest): Promise<Readonly<{ status: "returned"; data: HexBytes }> | Readonly<{ status: "reverted" }>>;
   readTransaction(context: ChainInvocationContext, hash: Hash32, headers: BlockIdentities): Promise<TransactionReadResult>;
   finality(context: ChainInvocationContext, block: ChainAnchor, headers?: BlockIdentities): Promise<Readonly<{ status: "included" | "safe" | "finalized"; head: ChainAnchor }>>;
+}
+
+// A reader can report the pinned fact before its independent pending lookup completes.
+export async function readAccountNonce(transactions: TransactionChainReadPort, context: ChainInvocationContext,
+  block: CanonicalBlock, account: EvmAddress, headers: BlockIdentities) {
+  const observe = (value: string) => headers.observeConfirmedNonce(block.anchor, account, value);
+  const result = await transactions.nonce(context, block, account, observe);
+  observe(result.confirmed);
+  return result;
 }
 
 export const createTransactionChainReadPort = (input: {
@@ -93,12 +102,14 @@ export const createTransactionChainReadPort = (input: {
       const raw = await input.rpc.request("eth_getBalance", [evmAddressSchema.parse(account), state.stateReference], context.signal);
       return normalized(() => rpcQuantityToUnsignedDecimal(raw));
     },
-    async nonce(context: ChainInvocationContext, block: CanonicalBlock, accountInput: EvmAddress) {
+    async nonce(context: ChainInvocationContext, block: CanonicalBlock, accountInput: EvmAddress, observeConfirmed?: (nonce: string) => void) {
       const state = stateFor(context, block);
       const account = evmAddressSchema.parse(accountInput);
       const confirmedRaw = await input.rpc.request("eth_getTransactionCount", [account, state.stateReference], context.signal);
+      const confirmed = normalized(() => rpcQuantityToUnsignedDecimal(confirmedRaw));
+      observeConfirmed?.(confirmed);
       const pendingRaw = await input.rpc.request("eth_getTransactionCount", [account, "pending"], context.signal);
-      const value = normalized(() => ({ confirmed: rpcQuantityToUnsignedDecimal(confirmedRaw), pending: rpcQuantityToUnsignedDecimal(pendingRaw) }));
+      const value = normalized(() => ({ confirmed, pending: rpcQuantityToUnsignedDecimal(pendingRaw) }));
       if (BigInt(value.pending) < BigInt(value.confirmed)) throw new ChainOperationError("source_inconsistent");
       return Object.freeze(value);
     },

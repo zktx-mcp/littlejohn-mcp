@@ -62,11 +62,19 @@ import {createPresentationPublicationKeyOwner} from "../../src/runtime/presentat
 import {tokenCatalogApplicationContracts} from "../../src/token-catalog/contracts.js";
 
 const fixture = async (signing?: ReturnType<typeof createSigningFixture>, readExecution?: CardReadExecutionPort,
-  receiptKind: Parameters<typeof createReceiptFixture>[0] = "swap") => {
+  receiptKind: Parameters<typeof createReceiptFixture>[0] = "swap", allowPersonalSigning = false) => {
   const base = await createReceiptFixture(receiptKind);
   const send = vi.fn(async () => transactionAttempt(base.deps.clock, Promise.resolve({status:"hash_returned",transactionHash:base.hash})));
   const clock = signing?.clock ?? base.deps.clock;
-  const application = createFixtureReviewApplication({ preparation: { ...base.deps, clock, activeWallet: signing?.activeWallet ?? base.deps.activeWallet, transactions: base.transactions },
+  let activeWallet = signing?.activeWallet ?? base.deps.activeWallet;
+  if (allowPersonalSigning) {
+    const session = await activeWallet.capture();
+    if (session.connection.status !== "connected") throw Error("Expected a connected fixture wallet");
+    const connection = walletConnectionDataSchema.parse({...session.connection,namespaces:session.connection.namespaces.map(ns =>
+      ({...ns,methods:[...ns.methods,"personal_sign"]}))});
+    activeWallet = activeWalletFixturePort(() => ({...session,connection}));
+  }
+  const application = createFixtureReviewApplication({ preparation: { ...base.deps, clock, activeWallet, transactions: base.transactions },
     receiptInvocationPorts: base.invocationPorts, nativeUnitAuthority: base.nativeUnitAuthority, codec: base.codec, signingCodec: createSigningCodec(),
     walletRequests: signing?.wallet ?? { hasPendingRequest: () => false, startRequest: send }, ledger: base.database.transactionLedgerStore() });
   const unexpected = async (): Promise<never> => { throw new Error("Unexpected Wallet/Token operation in request fixture"); };
@@ -364,6 +372,41 @@ describe("card native controls", () => {
       expect(execute).toHaveBeenCalledOnce();
       expect(executionSignal?.aborted).toBe(false);
     } finally { release(); await initial.close(); await returned?.close(); await test.closeAll(); }
+  });
+
+  it("reopens transaction v2 and signing v1 through their own live HTTP resources and chunks", async () => {
+    const test=await fixture(undefined,undefined,"swap",true);
+    const mcp=await connectCardMcp(test);
+    try {
+      const host = {getHostCapabilities:()=>({serverTools:{},serverResources:{}}),getHostVersion:()=>({name:"standard",version:"1"}),
+        callServerTool:async(params:CallToolRequest["params"], options?:RequestOptions)=>CallToolResultSchema.parse(await mcp.client.callTool(params,CallToolResultSchema,options)),
+        readServerResource:(params:ReadResourceRequest["params"], options?:RequestOptions)=>mcp.client.readResource(params,options)};
+      const signal=new AbortController().signal;
+      const saved=[];
+      for (const kind of ["transaction","signing"] as const) {
+        const creating=await publishDecision(mcp,kind,kind==="signing"?signingCommand:test.input.request);
+        const ref=cardReferenceSchema.parse(creating._meta?.[presentationCardMetadataKey]);
+        if (ref.kind!=="card") throw Error("Expected a saved decision card");
+        const original=kind==="signing"?signingSource(test,ref.cardId):transactionSource(test,ref.cardId);
+        saved.push({kind,ref,original});
+      }
+      for (const {kind,ref,original} of saved) {
+        const opened=await openMcpCard(mcp,ref.cardId);
+        if(opened.display.kind!=="decision") throw Error("Expected live decision facts");
+        const descriptor=opened.display.resource.descriptor;
+        const version=kind==="signing"?"1":"2";
+        expect(descriptor.contractVersion).toBe(version);
+        expect(test.database.presentationCardStore().read(ref.cardId)).toMatchObject({kind,contractVersion:version});
+        const live=await readPresentationResource(host,opened.display.resource,signal);
+        if(!live.ok) throw Error("Expected complete live Review bytes");
+        expect(live.value.result).toEqual(original);
+        expect(descriptor.resultSha256).toBe(createHash("sha256").update(canonicalJsonStringify(captureCanonicalJson(original))).digest("hex"));
+        const wrongUri=descriptor.snapshotUri.slice(0,-64)+"0".repeat(64);
+        expect((await mcp.client.callTool({name:"presentation_get_snapshot",arguments:{snapshotUri:wrongUri}})).structuredContent)
+          .toMatchObject({kind:"presentation_unavailable",reason:"snapshot_inconsistent"});
+      }
+      expect(test.send).not.toHaveBeenCalled();
+    } finally {await mcp.close();await test.closeAll();}
   });
 
   it.each(["signing", "transaction"] as const)("reads %s snapshot data independently of its exact card without restoring consumed material", async (kind) => {

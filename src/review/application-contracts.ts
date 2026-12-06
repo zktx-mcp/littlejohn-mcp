@@ -1,4 +1,4 @@
-import type { ApplicationContract, CapabilityId } from "../core/client.js";
+import type { ApplicationContract, CapabilityId, ContractVersion } from "../core/client.js";
 import { z, type ZodType } from "zod";
 import {
   capabilityIdSchema, defineApplicationContract, captureCanonicalJson, canonicalJsonStringify,
@@ -15,9 +15,9 @@ type ContractDefinition<Input, Output> = ApplicationContract<Input, Record<strin
   applicationContract: ApplicationContract<Input, Record<string, never>, Output>;
 }>;
 
-const define = <Input, Output>(capabilityId: string, inputSchema: ZodType<Input>, successSchema: ZodType<Output>,
+const define = <Input, Output>(capabilityId: string, contractVersion: ContractVersion, inputSchema: ZodType<Input>, successSchema: ZodType<Output>,
   validatePublicSuccess: (input: Input, output: Output) => void): ContractDefinition<Input, Output> => {
-  const applicationContract = defineApplicationContract({ contractVersion: "1", inputSchema, successSchema,
+  const applicationContract = defineApplicationContract({ contractVersion, inputSchema, successSchema,
     internalContextSchema: jsonObject({}).strict(), errorRegistry: exchangeErrorRegistry,
     failureCodes: exchangeFailureCodes, validatePublicSuccess });
   return Object.freeze({ capabilityId: capabilityIdSchema.parse(capabilityId), ...applicationContract, applicationContract });
@@ -38,7 +38,7 @@ export const admitExchangeConfirmationResult = (operationId: string, value: unkn
 };
 
 export const exchangeApplicationContracts = Object.freeze({
-  start: define("exchange.start_review", exchangeCommandSchema, exchangeReviewSchema, (input, value) => {
+  start: define("exchange.start_review", "2", exchangeCommandSchema, exchangeReviewSchema, (input, value) => {
     if (value.state === "ready_for_wallet_review") {
       const data = value.observation.data;
       validateExchangeObservation({ request: input, operationId: data.operationId,
@@ -47,13 +47,13 @@ export const exchangeApplicationContracts = Object.freeze({
       throw new TypeError("The Review does not belong to its original command.");
     }
   }),
-  get: define("exchange.get_review", operation, readyExchangeReviewSchema.nullable(), (input, value) => {
+  get: define("exchange.get_review", "2", operation, readyExchangeReviewSchema.nullable(), (input, value) => {
     if (value !== null && value.observation.data.operationId !== input.operationId) throw new TypeError("The Review has another identity.");
   }),
-  cancel: define("exchange.cancel_review", operation, exchangeCancellationResultSchema, (input, value) => {
+  cancel: define("exchange.cancel_review", "1", operation, exchangeCancellationResultSchema, (input, value) => {
     if (input.operationId !== value.operationId) throw new TypeError("The discarded Review has another identity.");
   }),
-  request: define("exchange.request", exchangeDirectDecisionSchema, exchangeConfirmationResultSchema, (input, value) => {
+  request: define("exchange.request", "2", exchangeDirectDecisionSchema, exchangeConfirmationResultSchema, (input, value) => {
     admitExchangeConfirmationResult(input.review.observation.data.operationId, value);
   }),
 });

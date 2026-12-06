@@ -1,6 +1,9 @@
+import {nativeV4Currency} from "./identity.js";
+import {readAccountNonce} from "../../chain/transaction-reads.js";
+import {checkReviewedBalance, checkReviewedQuote} from "../../review/revalidation.js";
 import { estimateExchangeGasLimit, readTransactionContractFacts } from "../../review/contract-reads.js";
-import { readPendingReplacement } from "../../review/pending-transaction.js";
-import { assertHigherReplacementFees } from "../../review/replacement-contract.js";
+import { assertReplacementNonce, readPendingReplacement } from "../../review/pending-transaction.js";
+import {TokenAmountInputError} from "../../evm/amounts.js";
 import {canonicalJsonStringify, captureCanonicalJson, parseUnsignedDecimal, utf8ByteLength} from "../../core/index.js";
 import {admitDynamicFeeTransactionRequest, dynamicFeeRequestCommitment, dynamicFeeTransactionCallSchema, type DynamicFeeTransactionRequest} from "../../evm/transaction-request.js";
 import {productUsdgAsset} from "../../registry/client.js";
@@ -9,16 +12,16 @@ import {isActiveOfficialAsset, findOfficialAssetMember, projectOfficialAssetSnap
 import {getUniswapV4PoolCandidate, uniswapV4ContractAddresses} from "./client.js";
 import {uniswapV4ContractRoles} from "./contract-profile.js";
 import {exchangeLimits} from "../../review/limits.js";
-import {parseExchangeRequest, resolveExchangeIntent} from "../../review/exchange.js";
+import {assertHigherReplacementFees, parseExchangeRequest, resolveExchangeIntent} from "../../review/exchange.js";
 import {UniswapV4UnsupportedIntentError} from "./evm.js";
 import {ExchangeError} from "../../review/errors.js";
-import {exchangeObservationStateSchema, exchangeSemanticCommitment, exchangeQuoteSatisfiesConditions, requiredExchangeTransactionKind} from "../../review/observation.js";
+import {canFundRobinhoodSwap, exchangeObservationStateSchema, exchangeSemanticCommitment, exchangeQuoteSatisfiesConditions, requiredExchangeTransactionKind} from "../../review/observation.js";
 import {recordExchangeEvidence} from "../../review/evidence-recording.js";
 import type { ExchangeActionContext, ExchangeBlockReader } from "../../review/preparation.js";
 import type { RobinhoodExchangeDependencies } from "./robinhood-execution.js";
 
 export async function readRobinhoodSwap(dependencies: RobinhoodExchangeDependencies,
-  {input, headers, signal, initial, connection, session, reviewedGasLimit}: ExchangeActionContext): Promise<ExchangeBlockReader> {
+  {input, headers, reviewedExpiresAt, signal, initial, connection, session, reviewedGasLimit}: ExchangeActionContext): Promise<ExchangeBlockReader> {
   const request = parseExchangeRequest(input.request);
   const pool = (() => {
     try { return getUniswapV4PoolCandidate(request.poolId); }
@@ -29,7 +32,7 @@ export async function readRobinhoodSwap(dependencies: RobinhoodExchangeDependenc
   if (official.status === "unavailable") throw new ExchangeError(official.reason);
   const member = findOfficialAssetMember(official.snapshot, request.stockTokenAddress);
   if (!isActiveOfficialAsset(member)) throw new ExchangeError("exchange_asset_not_active");
-  return async (chainContext, block) => {
+  return async (chainContext, block, reviewedAtBlock) => {
     const {reads, transactions, evm} = dependencies;
     try {
       const verified = await dependencies.officialAssetReads.verifyAtBlock(member, block, chainContext);
@@ -52,15 +55,18 @@ export async function readRobinhoodSwap(dependencies: RobinhoodExchangeDependenc
       };
       const encoder = await createErc20CallEncoder();
       const inputBalance = decodeAbiUint256Result(await call(tokenIn, encoder.balanceOf(account.address)));
+      checkReviewedBalance(reviewedAtBlock, tokenIn, inputBalance);
       const outputBalance = decodeAbiUint256Result(await call(tokenOut, encoder.balanceOf(account.address)));
       const nativeBalance = await transactions.balance(chainContext, block, account.address);
-      const nonce = await transactions.nonce(chainContext, block, account.address);
+      checkReviewedBalance(reviewedAtBlock, nativeV4Currency, nativeBalance);
+      const nonce = await readAccountNonce(transactions, chainContext, block, account.address, headers);
       const predecessor = request.replaces === undefined ? undefined :
-        await readPendingReplacement(dependencies, chainContext, request.replaces, account, headers);
-      if (predecessor === undefined ? nonce.confirmed !== nonce.pending : predecessor.request.nonce !== nonce.confirmed) {
+        await readPendingReplacement(dependencies, chainContext, request.replaces, account, headers, reviewedExpiresAt);
+      if (predecessor === undefined && nonce.confirmed !== nonce.pending) {
         throw new ExchangeError("exchange_conditions_unmet");
       }
       if (predecessor !== undefined) {
+        assertReplacementNonce(nonce.confirmed, predecessor.request.nonce);
         try { assertHigherReplacementFees(predecessor.reference.fees, request.fees); }
         catch { throw new ExchangeError("exchange_replacement_unavailable"); }
       }
@@ -68,8 +74,10 @@ export async function readRobinhoodSwap(dependencies: RobinhoodExchangeDependenc
       const permit2 = evm.decodePermitAllowance(await call(uniswapV4ContractAddresses.permit2, evm.permitAllowance(account.address, tokenIn)));
       const slot0 = evm.decodeSlot0(await call(uniswapV4ContractAddresses.stateView, evm.slot0(pool.poolId)));
       if (slot0.sqrtPriceX96 === "0") throw new ExchangeError("exchange_conditions_unmet");
-      const quote = evm.decodeQuote(await call(uniswapV4ContractAddresses.quoter, evm.quote(intent)));
-      if (!exchangeQuoteSatisfiesConditions(intent, { amount: parseUnsignedDecimal(quote.amount), quoteGasEstimate: parseUnsignedDecimal(quote.quoteGasEstimate) })) {
+      const quoted = evm.decodeQuote(await call(uniswapV4ContractAddresses.quoter, evm.quote(intent)));
+      const quote = {amount:parseUnsignedDecimal(quoted.amount), quoteGasEstimate:parseUnsignedDecimal(quoted.quoteGasEstimate)};
+      checkReviewedQuote(reviewedAtBlock, intent, quote.amount);
+      if (!exchangeQuoteSatisfiesConditions(intent, quote) || !canFundRobinhoodSwap(intent, quote, inputBalance)) {
         throw new ExchangeError("exchange_conditions_unmet");
       }
       const addresses = {
@@ -116,6 +124,7 @@ export async function readRobinhoodSwap(dependencies: RobinhoodExchangeDependenc
         recordEvidence: (data, writer) => recordExchangeEvidence(data, writer, dependencies, session, selectedContracts),
       };
     } catch (error) {
+      if (error instanceof TokenAmountInputError) throw new ExchangeError("invalid_input");
       if (error instanceof UniswapV4UnsupportedIntentError) throw new ExchangeError("exchange_conditions_unmet");
       throw error;
     }

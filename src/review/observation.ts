@@ -9,7 +9,7 @@ import {uint256DecimalSchema} from "../evm/amounts.js";
 
 import { transactionContractFactsSchema } from "../intelligence/transaction-contracts.js";
 import { getUniswapV4PoolCandidate, uniswapV4PoolKeySchema, uniswapV4ContractAddresses, uniswapV4PermitAllowanceSchema, uniswapV4Slot0Schema } from "../protocols/uniswap-v4/client.js";
-import { resolvedExchangeIntentSchema } from "./exchange.js";
+import { assertHigherReplacementFees, resolvedExchangeIntentSchema } from "./exchange.js";
 import { requestReviewLimits } from "./request-limits.js";
 import { pendingReplacementSchema } from "./pending-contract.js";
 import { uniswapV4RequiredContractFunctions, uniswapV4ContractRoles } from "../protocols/uniswap-v4/contract-profile.js";
@@ -67,11 +67,19 @@ type QuoteConditions = Pick<ObservationFields["intent"], "basis" | "inputRelatio
   output: Pick<ObservationFields["intent"]["output"], "raw">;
 };
 export const exchangeQuoteSatisfiesConditions = (intent: QuoteConditions, quote: ObservationFields["quote"]): boolean => {
-  const bound = BigInt(intent.basis === "sent" ? intent.output.raw : intent.input.raw);
   const amount = BigInt(quote.amount);
-  const equal = intent.basis === "sent" ? intent.outputRelation === "equal" : intent.inputRelation === "equal";
-  return equal ? amount === bound : intent.basis === "sent" ? amount >= bound : amount <= bound;
+  if (intent.basis === "received") {
+    const input = BigInt(intent.input.raw);
+    return amount > 0n && (intent.inputRelation === "equal" ? amount === input : amount <= input);
+  }
+  const output = BigInt(intent.output.raw);
+  return intent.outputRelation === "equal" ? amount === output : amount >= output;
 };
+export const canFundRobinhoodSwap = (intent: QuoteConditions, quote: ObservationFields["quote"], inputBalance: string): boolean => {
+  const spend = intent.basis === "received" && intent.inputRelation === "at_most" ? quote.amount : intent.input.raw;
+  return BigInt(inputBalance) >= BigInt(spend);
+};
+
 export const requiredExchangeTransactionKind = (
   intent: Pick<ObservationFields["intent"], "input" | "deadline">, state: Pick<ObservationFields["state"], "erc20Allowance" | "permit2">,
 ): ExchangeTransactionKind => {
@@ -144,6 +152,13 @@ export const exchangeObservationSchema = observationWithoutCommitmentSchema.exte
   const stockRole = value.intent.direction === "buy" ? "output_token" : "input_token";
   if (value.contracts.find(({ role }) => role === stockRole)?.facts.targetRuntimeCode.codeHash !== value.official.verification.tokenCodeHash) {
     context.addIssue({ code: "custom", message: "StockFactory and exchange contract code observations differ." });
+  }
+  if (value.predecessor) {
+    try { assertHigherReplacementFees(value.predecessor.fees, value.intent.fees); }
+    catch { context.addIssue({code:"custom", message:"The replacement fee caps did not increase."}); }
+  }
+  if (!canFundRobinhoodSwap(value.intent, value.quote, value.state.inputBalance)) {
+    context.addIssue({code:"custom", message:"The input balance cannot fund this settlement."});
   }
   if (!exchangeQuoteSatisfiesConditions(value.intent, value.quote)) {
     context.addIssue({ code: "custom", message: "The quote does not satisfy the selected quantity conditions." });

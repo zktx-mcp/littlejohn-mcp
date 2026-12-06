@@ -1972,6 +1972,10 @@ checks the numbered response against the stored anchor before deciding whether
 to read the head. It checks the two responses for consistent block identities
 and parent-child times before using the head or invalidating the Review.
 Only the accepted head is handed to the deployment.
+When the head is the reviewed block, the deployment passes each funding balance
+and quote amount to Review as it is read. Review compares balances by account
+and asset, and quote amounts for the same Quoter call. At a newer head the
+deployment evaluates funding and the quote against the original conditions.
 Review admits the fresh action facts and compares the fixed decision facts
 before the next Wallet liveness read and evidence publication.
 Runtime pairs each configured chain’s Receipt owner with
@@ -2059,6 +2063,9 @@ observed on the selected chain across candidate pages, including displaced
 blocks and headers read to determine finality. The ledger checks the starting
 and current rows against these observations before writing. A contradiction
 stops the command and preserves earlier committed rows.
+The same command also correlates confirmed account nonces by block hash and
+account. Direct confirmation seeds this comparison with the stored Review.
+Chain checks the confirmed observation before reading the pending nonce.
 The transition reads the row by chain and transaction hash and compares the newly observed
 sender and nonce with any independently recorded identity before releasing a hold.
 While a returned hash is correlated with a live hold, the owner retains the

@@ -2,9 +2,9 @@ import { z } from "zod";
 
 import {addressTargetSchema} from "../evm/address-target.js";
 import {canonicalJsonStringify, canonicalSha256, captureCanonicalJson, deepFreezeValue, hash32Schema, jsonObject, parseHash32, utcTimestampSchema, utf8ByteLength, type CanonicalJson, type Hash32} from "../core/client.js";
-import {evmAccountIdentitySchema, evmAddressSchema, type EvmAccountIdentity} from "../evm/identities.js";
+import {evmAccountIdentitySchema, evmAddressSchema, type EvmAccountIdentity, type EvmAddress} from "../evm/identities.js";
 import {evmAddressInputSchema} from "../evm/address-input.js";
-import {humanTokenAmountSchema, maximumTokenDecimals, canonicalUnsignedDecimalMaximumPattern, parseHumanTokenAmount, uint256DecimalSchema} from "../evm/amounts.js";
+import {humanTokenAmountSchema, maximumTokenDecimals, canonicalUnsignedDecimalMaximumPattern, parseHumanTokenAmount, TokenAmountInputError, uint256DecimalSchema} from "../evm/amounts.js";
 import { ethereumMainnetId, ethereumUsdc, ethereumUsdcDecimals, nativeAssetUnitDefinition, productChainId, productUsdgAsset } from "../registry/client.js";
 
 import { requestReviewLimits } from "./request-limits.js";
@@ -19,6 +19,16 @@ export const feeCapsSchema = jsonObject({
     context.addIssue({ code: "custom", message: "Priority fee exceeds the maximum gas fee." });
   }
 });
+
+export const assertHigherReplacementFees = (previous: z.infer<typeof feeCapsSchema>, current: z.infer<typeof feeCapsSchema>): void => {
+  const oldFees = feeCapsSchema.parse(previous);
+  const newFees = feeCapsSchema.parse(current);
+  if (BigInt(newFees.maxFeePerGas) < BigInt(oldFees.maxFeePerGas) ||
+      BigInt(newFees.maxPriorityFeePerGas) < BigInt(oldFees.maxPriorityFeePerGas) ||
+      (newFees.maxFeePerGas === oldFees.maxFeePerGas && newFees.maxPriorityFeePerGas === oldFees.maxPriorityFeePerGas)) {
+    throw new TypeError("Replacement fees must increase without reducing either cap.");
+  }
+};
 
 const inputConditions = jsonObject({
   basis: z.literal("sent"),
@@ -45,6 +55,24 @@ export const exchangeRequestSchema = jsonObject({
   ),
 }).strict();
 export type ExchangeRequest = z.infer<typeof exchangeRequestSchema>;
+
+const validExchangeAmounts = (
+  conditions: Pick<ExchangeRequest["conditions"], "basis" | "outputRelation">, inputRaw: string, outputRaw: string,
+): boolean => inputRaw !== "0" && (outputRaw !== "0" || (conditions.basis === "sent" && conditions.outputRelation === "at_least"));
+
+function resolveExchangeAmounts(
+  conditions: ExchangeRequest["conditions"],
+  inputUnit: { token: EvmAddress; decimals: string },
+  outputUnit: { token: EvmAddress; decimals: string },
+) {
+  const inputRaw = parseHumanTokenAmount(conditions.inputAmount, inputUnit.decimals);
+  const outputRaw = parseHumanTokenAmount(conditions.outputAmount, outputUnit.decimals);
+  if (!validExchangeAmounts(conditions, inputRaw, outputRaw)) throw new TokenAmountInputError("Exchange amount must be positive for the selected condition.");
+  return {
+    input: {...inputUnit, human: conditions.inputAmount, raw: inputRaw},
+    output: {...outputUnit, human: conditions.outputAmount, raw: outputRaw},
+  };
+}
 
 export const feeReplacementRequestSchema = jsonObject({
   chainId: z.enum([productChainId, ethereumMainnetId]).optional(),
@@ -111,8 +139,8 @@ export const resolvedExchangeIntentSchema = jsonObject({
   const inputToken = intent.direction === "buy" ? productUsdgAsset.address : intent.stockTokenAddress;
   const outputToken = intent.direction === "buy" ? intent.stockTokenAddress : productUsdgAsset.address;
   if (intent.account.chainId !== productChainId || intent.stockTokenAddress === productUsdgAsset.address ||
-      intent.input.token !== inputToken || intent.output.token !== outputToken || intent.input.raw === "0" ||
-      (intent.output.raw === "0" && (intent.basis === "received" || intent.outputRelation === "equal"))) {
+      intent.input.token !== inputToken || intent.output.token !== outputToken ||
+      !validExchangeAmounts(intent, intent.input.raw, intent.output.raw)) {
     context.addIssue({ code: "custom", message: "Exchange account, direction or token identity is inconsistent." });
   }
 });
@@ -129,7 +157,7 @@ export const ethereumExchangeIntentSchema = jsonObject({
   if (intent.account.chainId !== ethereumMainnetId ||
       intent.inputRelation !== (intent.basis === "sent" ? "equal" : "at_most") ||
       intent.outputRelation !== (intent.basis === "sent" ? "at_least" : "equal") ||
-      intent.input.raw === "0" || (intent.basis === "received" && intent.output.raw === "0") ||
+      !validExchangeAmounts(intent, intent.input.raw, intent.output.raw) ||
       (["input", "output"] as const).some((side) => {
         const expected = ethereumAsset(intent.direction, side);
         return intent[side].token !== expected.token || intent[side].decimals !== expected.decimals;
@@ -142,15 +170,11 @@ export function resolveEthereumExchangeIntent(raw: unknown, account: EvmAccountI
   if (request.account.kind === "address" && request.account.address !== account.address) {
     throw new TypeError("Resolved account differs from the selected account.");
   }
-  const quantity = (side: "input" | "output", human: string) => {
-    const asset = ethereumAsset(request.direction, side);
-    return {...asset, human, raw: parseHumanTokenAmount(human, asset.decimals)};
-  };
   return deepFreezeValue(ethereumExchangeIntentSchema.parse({
     chainId: request.chainId, account, direction: request.direction, protocolId: uniswapV4ProtocolId,
     poolId: request.poolId, basis: request.conditions.basis, inputRelation: request.conditions.inputRelation,
     outputRelation: request.conditions.outputRelation, fees: request.fees, deadline: request.deadline,
-    input: quantity("input", request.conditions.inputAmount), output: quantity("output", request.conditions.outputAmount),
+    ...resolveExchangeAmounts(request.conditions, ethereumAsset(request.direction, "input"), ethereumAsset(request.direction, "output")),
     ...(request.replaces === undefined ? {} : {replaces: request.replaces}),
   }));
 }
@@ -178,14 +202,7 @@ export const resolveExchangeIntent = (input: {
     basis: request.conditions.basis,
     inputRelation: request.conditions.inputRelation,
     outputRelation: request.conditions.outputRelation,
-    input: {
-      token: inputToken, decimals: input.inputDecimals, human: request.conditions.inputAmount,
-      raw: parseHumanTokenAmount(request.conditions.inputAmount, input.inputDecimals),
-    },
-    output: {
-      token: outputToken, decimals: input.outputDecimals, human: request.conditions.outputAmount,
-      raw: parseHumanTokenAmount(request.conditions.outputAmount, input.outputDecimals),
-    },
+    ...resolveExchangeAmounts(request.conditions, {token: inputToken, decimals: input.inputDecimals}, {token: outputToken, decimals: input.outputDecimals}),
     fees: request.fees,
     ...(request.replaces === undefined ? {} : { replaces: request.replaces }),
     deadline: request.deadline,

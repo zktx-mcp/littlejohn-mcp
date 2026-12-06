@@ -11,7 +11,7 @@ import { transactionContractFactsSchema } from "../intelligence/transaction-cont
 import { uniswapV4ExpectedEffectSchema } from "../protocols/uniswap-v4/effects.js";
 import { uniswapV4ContractRoles, uniswapV4ConditionContracts, uniswapV4RequiredContractFunctions } from "../protocols/uniswap-v4/contract-profile.js";
 import { uniswapV4PermitAllowanceSchema } from "../protocols/uniswap-v4/client.js";
-import { feeCapsSchema } from "./exchange.js";
+import { assertHigherReplacementFees, feeCapsSchema } from "./exchange.js";
 import { exchangeConnectionSchema, exchangeTransactionKindSchema } from "./observation.js";
 import { requestReviewLimits } from "./request-limits.js";
 
@@ -94,13 +94,3 @@ export const feeReplacementObservationSchema = unsignedSchema.extend({ semanticC
     }
   });
 export type FeeReplacementObservation = z.infer<typeof feeReplacementObservationSchema>;
-
-export const assertHigherReplacementFees = (previous: z.infer<typeof feeCapsSchema>, current: z.infer<typeof feeCapsSchema>): void => {
-  const oldFees = feeCapsSchema.parse(previous);
-  const newFees = feeCapsSchema.parse(current);
-  if (BigInt(newFees.maxFeePerGas) < BigInt(oldFees.maxFeePerGas) ||
-      BigInt(newFees.maxPriorityFeePerGas) < BigInt(oldFees.maxPriorityFeePerGas) ||
-      (newFees.maxFeePerGas === oldFees.maxFeePerGas && newFees.maxPriorityFeePerGas === oldFees.maxPriorityFeePerGas)) {
-    throw new TypeError("Replacement fees must increase without reducing either cap.");
-  }
-};

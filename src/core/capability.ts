@@ -99,7 +99,8 @@ interface InternalReadCapabilityDefinition<Input, Data> {
     binder: EvidenceReplayBinder,
   ): EvidenceReplayDeclaration;
   validateIntrinsicData(data: Data, context: IntrinsicDataValidationContext): void;
-  validateDataContext(data: Data, context: DataValidationContext): void;
+  // A declared failure describes an otherwise valid result at its evaluation time.
+  validateDataContext(data: Data, context: DataValidationContext): void | string;
   validateSuccess(data: Data, context: SuccessValidationContext): void;
   validateRequest(input: Input, data: Data): void;
   readonly warningCodes: readonly Warning["code"][];
@@ -225,7 +226,8 @@ export const safeParseCapabilityData = <Definition extends AnyReadCapabilityDefi
 
 type CapabilityResultValidation<Data> =
   | Readonly<{ readonly status: "success"; readonly success: CapabilitySuccess<Data> }>
-  | Readonly<{ readonly status: "result_too_large" }>;
+  | Readonly<{ readonly status: "result_too_large" }>
+  | Readonly<{ readonly status: "invalid_at_evaluation"; readonly code: string }>;
 
 const captureCapabilityEvidenceDeclaration = <Input, Data>(
   record: InternalDefinitionRecord<Input, Data>,
@@ -306,7 +308,7 @@ const validateCapabilityResult = <Input, Data>(
     evaluatedAt: success.meta.evaluatedAt,
     chainId: success.meta.chainId,
   });
-  record.validateDataContext(parsedData.data, dataContext);
+  const timeFailure = record.validateDataContext(parsedData.data, dataContext);
   record.validateSuccess(parsedData.data, successContext);
   record.validateRequest(input, parsedData.data);
   assertCapabilitySuccessChainScope(success);
@@ -323,6 +325,10 @@ const validateCapabilityResult = <Input, Data>(
       record.maximumSuccessUtf8Bytes
   ) {
     return Object.freeze({ status: "result_too_large" });
+  }
+  if (timeFailure !== undefined) {
+    if (!record.failureCodes.some(code => code === timeFailure)) throw new TypeError("Undeclared evaluation failure.");
+    return Object.freeze({status:"invalid_at_evaluation", code:timeFailure});
   }
   return Object.freeze({ status: "success", success: validated });
 };
@@ -349,6 +355,7 @@ export const parseCapabilitySuccess = <Definition extends AnyReadCapabilityDefin
   if (result.status === "result_too_large") {
     throw new TypeError("The canonical capability success exceeds the supported size.");
   }
+  if (result.status === "invalid_at_evaluation") throw new TypeError("The observation is invalid at its evaluation time.");
   return result.success as CapabilitySuccess<CapabilityData<Definition>>;
 };
 
@@ -361,7 +368,9 @@ export const parseCapabilityDataAt = <Definition extends AnyReadCapabilityDefini
   const parsed = record.dataParser(value);
   if (!parsed.success) throw parsed.error;
   const evaluatedAt = binderPrimitiveSchemas.utcTimestamp.parse(evaluatedAtInput);
-  record.validateDataContext(parsed.data, { evaluatedAt });
+  if (record.validateDataContext(parsed.data, { evaluatedAt }) !== undefined) {
+    throw new TypeError("The observation is invalid at its evaluation time.");
+  }
   return parsed.data as CapabilityData<Definition>;
 };
 

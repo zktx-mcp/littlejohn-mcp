@@ -41,15 +41,16 @@ const robinhoodObservationSchema = z.union([exchangeObservationSchema, feeReplac
 const transactionObservationSchema = z.union([robinhoodObservationSchema, ethereumExchangeObservationSchema]);
 export type TransactionObservationInput = z.input<typeof transactionObservationSchema>;
 
+function validateExchangeTime(data: TransactionObservation, context: {evaluatedAt: TransactionObservation["createdAt"]}): void | "review_expired" {
+  if (data.createdAt > context.evaluatedAt) throw new TypeError("Exchange observation precedes its creation.");
+  if (context.evaluatedAt >= data.actionExpiresAt) return "review_expired";
+}
+
 export const exchangeObservationCapability = defineEvmReadCapability<ExchangeObservationInput, RobinhoodTransactionObservation>({
   capabilityId: exchangeObservationCapabilityId, contractVersion: "1",
   inputSchema: exchangeObservationInputSchema, dataSchema: robinhoodObservationSchema,
   failureCodes: exchangeFailureCodes, evidence: exchangeObservationEvidence,
-  validateDataContext(data, context) {
-    if (data.createdAt > context.evaluatedAt || context.evaluatedAt >= data.actionExpiresAt) {
-      throw new TypeError("Exchange observation was not produced during its Review lifetime.");
-    }
-  },
+  validateDataContext: validateExchangeTime,
   validateIntrinsicData(data, context) {
     robinhoodObservationSchema.parse(data);
     for (const exclusion of exchangeObservationEvidence.staticScopeExclusions) context.assertDeclaredScopeExclusion(exclusion);
@@ -112,14 +113,10 @@ const robinhoodObservationResultSchema = createEvmCapabilitySuccessSchema(
 });
 
 export const ethereumExchangeObservationCapability = defineEvmReadCapability<EthereumObservationInput, EthereumTransactionObservation>({
-  capabilityId: exchangeObservationCapabilityId, contractVersion: "2",
+  capabilityId: exchangeObservationCapabilityId, contractVersion: "3",
   inputSchema: ethereumObservationInputSchema, dataSchema: ethereumExchangeObservationSchema,
   failureCodes: exchangeFailureCodes, evidence: ethereumExchangeEvidence,
-  validateDataContext(data, context) {
-    if (data.createdAt > context.evaluatedAt || context.evaluatedAt >= data.actionExpiresAt) {
-      throw new TypeError("Exchange observation was not produced during its Review lifetime.");
-    }
-  },
+  validateDataContext: validateExchangeTime,
   validateIntrinsicData(data, context) {
     ethereumExchangeObservationSchema.parse(data);
     for (const exclusion of ethereumExchangeEvidence.staticScopeExclusions) context.assertDeclaredScopeExclusion(exclusion);
@@ -143,9 +140,9 @@ export const ethereumExchangeObservationCapability = defineEvmReadCapability<Eth
     if (context.chainId!==ethereumMainnetId || data.block.chainId!==context.chainId) throw new TypeError("Ethereum invocation chain mismatch.");
   },
 });
+const ethereumObservationContract = getCapabilityDefinitionSnapshot(ethereumExchangeObservationCapability);
 const ethereumObservationResultSchema = createEvmCapabilitySuccessSchema(
-  getCapabilityDefinitionSnapshot(ethereumExchangeObservationCapability).capabilityId,
-  "2",ethereumExchangeObservationSchema,
+  ethereumObservationContract.capabilityId, ethereumObservationContract.contractVersion, ethereumExchangeObservationSchema,
 ).superRefine((value,context)=>{
   const data=value.data;
   const account={kind:"address" as const,address:data.intent.account.address};

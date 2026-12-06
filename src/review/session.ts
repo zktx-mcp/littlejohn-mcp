@@ -30,12 +30,13 @@ export const captureTransactionSession = async (
   const initial = await resolveTransactionAccount(dependencies, chainId, account, signal, bound);
   const connection = initial.connection;
   const session = initial.sessionSource;
-  const assertLive = async (): Promise<void> => {
+  const assertLive = async (candidateExpiry = expiresAt): Promise<void> => {
+    const effectiveExpiry = candidateExpiry < expiresAt ? candidateExpiry : expiresAt;
     if (signal.aborted) throw new ExchangeError("request_aborted");
-    if (dependencies.clock.now() >= expiresAt || dependencies.clock.now() >= connection.expiresAt) throw new ExchangeError("review_expired");
+    if (dependencies.clock.now() >= effectiveExpiry || dependencies.clock.now() >= connection.expiresAt) throw new ExchangeError("review_expired");
     await dependencies.activeWallet.validateBoundAccount(initial.permission, signal);
     if (signal.aborted) throw new ExchangeError("request_aborted");
-    if (dependencies.clock.now() >= expiresAt || dependencies.clock.now() >= connection.expiresAt) throw new ExchangeError("review_expired");
+    if (dependencies.clock.now() >= effectiveExpiry || dependencies.clock.now() >= connection.expiresAt) throw new ExchangeError("review_expired");
   };
   await assertLive();
   return Object.freeze({initial, connection, session, assertLive});

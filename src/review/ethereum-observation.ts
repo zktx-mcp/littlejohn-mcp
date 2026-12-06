@@ -9,7 +9,7 @@ import {ethereumEthUsdcPool, ethereumV4Execution} from "../protocols/uniswap-v4/
 import {describeEthereumV4Effect, isEthereumV4Approval, uniswapV4ExpectedEffectSchema} from "../protocols/uniswap-v4/effects.js";
 import {nativeV4Currency, deriveUniswapV4PoolId, uniswapV4PoolKeySchema} from "../protocols/uniswap-v4/identity.js";
 import {uniswapV4PermitAllowanceSchema, uniswapV4Slot0Schema} from "../protocols/uniswap-v4/values.js";
-import {ethereumExchangeIntentSchema, feeCapsSchema, type EthereumExchangeIntent} from "./exchange.js";
+import {assertHigherReplacementFees, ethereumExchangeIntentSchema, feeCapsSchema, type EthereumExchangeIntent} from "./exchange.js";
 import {exchangeConnectionSchema, exchangeObservationStateSchema, exchangeQuoteSatisfiesConditions,
   exchangeTransactionKindSchema, requiredExchangeTransactionKind} from "./observation.js";
 import {pendingReplacementSchema} from "./pending-contract.js";
@@ -32,8 +32,8 @@ export const ethereumExecutionFactsSchema = jsonObject({
       })) ctx.addIssue({code:"custom",message:"Ethereum execution code or control differs from the qualified deployment."});
 });
 
-export const ethereumExchangeStateSchema = exchangeObservationStateSchema.omit({erc20Allowance:true,permit2:true,slot0:true}).extend({
-  erc20Allowance:uint256DecimalSchema.optional(), permit2:uniswapV4PermitAllowanceSchema.optional(), slot0:uniswapV4Slot0Schema.optional(),
+export const ethereumExchangeStateSchema = exchangeObservationStateSchema.omit({outputBalance:true,erc20Allowance:true,permit2:true,slot0:true}).extend({
+  outputBalance:uint256DecimalSchema.optional(), erc20Allowance:uint256DecimalSchema.optional(), permit2:uniswapV4PermitAllowanceSchema.optional(), slot0:uniswapV4Slot0Schema.optional(),
 }).strict();
 const common = {
   operationId:operationIdSchema, createdAt:utcTimestampSchema, actionExpiresAt:utcTimestampSchema,
@@ -58,8 +58,11 @@ const unsigned = z.union([swap,replacement]);
 type UnsignedObservation = z.infer<typeof unsigned>;
 const same = (a: unknown,b: unknown) => canonicalSha256(captureCanonicalJson(a))===canonicalSha256(captureCanonicalJson(b));
 export function ethereumExchangeSemanticCommitment(data: UnsignedObservation) {
-  return parseHash32("0x"+canonicalSha256(captureCanonicalJson({kind:"ethereum_exchange_semantic", observation:data})));
+  return parseHash32("0x"+canonicalSha256(captureCanonicalJson({digestKind:"ethereum_exchange_semantic", digestVersion:"1", observation:data})));
 }
+export const canFundEthereumSwap = (intent: EthereumExchangeIntent, inputBalance: string): boolean =>
+  BigInt(inputBalance) >= BigInt(intent.input.raw);
+
 const validEffect = (effect: z.infer<typeof uniswapV4ExpectedEffectSchema>, data: UnsignedObservation) => {
   const sender=data.intent.account.address;
   if (effect.kind!=="swap") {
@@ -95,24 +98,24 @@ export const ethereumExchangeObservationSchema = z.union([
           ? data.state.erc20Allowance !== undefined || data.state.permit2 !== undefined
           : data.state.erc20Allowance === undefined || data.state.permit2 === undefined) ||
         semanticCommitment!==ethereumExchangeSemanticCommitment(data)) invalid();
+    const predecessor = "replacement" in data ? data.replacement : data.predecessor;
+    if (predecessor) assertHigherReplacementFees(predecessor.fees, data.intent.fees);
+    const hasOutputAsset = !("replacement" in data) || effect.kind === "swap";
+    if (hasOutputAsset !== (data.state.outputBalance !== undefined)) invalid();
     if ("replacement" in data) {
       const tokens=effect.kind==="swap" ? [effect.tokenIn,effect.tokenOut] : [effect.token];
       if (data.intent.transactionHash!==data.replacement.transactionHash || data.state.confirmedNonce!==data.replacement.nonce ||
           data.gasLimit!==data.replacement.gasLimit ||
-          BigInt(data.intent.fees.maxFeePerGas)<=BigInt(data.replacement.fees.maxFeePerGas) ||
-          BigInt(data.intent.fees.maxPriorityFeePerGas)<=BigInt(data.replacement.fees.maxPriorityFeePerGas) ||
           tokens.length!==data.tokenUnits.length ||
           data.tokenUnits.some((entry,i)=>entry.asset.address!==tokens[i] || !same(entry.block,data.block) ||
             (entry.asset.address===nativeV4Currency
               ? entry.asset.kind!=="native" || entry.decimals!==nativeAssetUnitDefinition.decimals
               : entry.asset.kind!=="erc20" || entry.decimals!==String(ethereumUsdcDecimals)))) invalid();
     } else if (deriveUniswapV4PoolId(data.pool)!==ethereumEthUsdcPool.poolId || !data.state.slot0 || data.state.slot0.sqrtPriceX96==="0" ||
-        !exchangeQuoteSatisfiesConditions(data.intent,data.quote) ||
+        !canFundEthereumSwap(data.intent,data.state.inputBalance) || !exchangeQuoteSatisfiesConditions(data.intent,data.quote) ||
         data.kind!==ethereumRequiredTransactionKind(data.intent,data.state) ||
         (data.intent.replaces===undefined ? data.predecessor!==undefined || data.state.pendingNonce!==data.state.confirmedNonce
-          : data.predecessor?.transactionHash!==data.intent.replaces || data.predecessor.nonce!==data.state.confirmedNonce ||
-            BigInt(data.intent.fees.maxFeePerGas)<=BigInt(data.predecessor.fees.maxFeePerGas) ||
-            BigInt(data.intent.fees.maxPriorityFeePerGas)<=BigInt(data.predecessor.fees.maxPriorityFeePerGas))) invalid();
+          : data.predecessor?.transactionHash!==data.intent.replaces || data.predecessor.nonce!==data.state.confirmedNonce)) invalid();
   } catch { invalid(); }
 });
 

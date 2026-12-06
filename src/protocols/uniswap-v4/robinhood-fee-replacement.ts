@@ -1,4 +1,6 @@
-import {parseUtcTimestamp} from "../../core/index.js";
+import {nativeV4Currency} from "./identity.js";
+import {readAccountNonce} from "../../chain/transaction-reads.js";
+import {checkReviewedBalance} from "../../review/revalidation.js";
 import {admitDynamicFeeTransactionRequest, dynamicFeeRequestCommitment} from "../../evm/transaction-request.js";
 import {productUsdgAsset} from "../../registry/client.js";
 import {createErc20CallEncoder, decodeAbiBooleanResult, decodeAbiUint256Result} from "../../chain/index.js";
@@ -6,23 +8,24 @@ import {isActiveOfficialAsset, findOfficialAssetMember, projectOfficialAssetSnap
 import {uniswapV4ContractAddresses} from "./client.js";
 import {uniswapV4ConditionContracts} from "./contract-profile.js";
 import {estimateExchangeGasLimit, readTransactionContractFacts} from "../../review/contract-reads.js";
-import {readPendingReplacement} from "../../review/pending-transaction.js";
-import {feeReplacementRequestSchema} from "../../review/exchange.js";
-import {assertHigherReplacementFees, replacementSemanticCommitment, type FeeReplacementObservation} from "../../review/replacement-contract.js";
+import {assertReplacementNonce, readPendingReplacement, replacementReviewExpiry} from "../../review/pending-transaction.js";
+import {assertHigherReplacementFees, feeReplacementRequestSchema} from "../../review/exchange.js";
+import {replacementSemanticCommitment, type FeeReplacementObservation} from "../../review/replacement-contract.js";
 import {ExchangeError} from "../../review/errors.js";
 import {recordExchangeEvidence} from "../../review/evidence-recording.js";
 import type { ExchangeActionContext, ExchangeBlockReader } from "../../review/preparation.js";
 import type { RobinhoodExchangeDependencies } from "./robinhood-execution.js";
 
 export function readRobinhoodFeeReplacement(dependencies: RobinhoodExchangeDependencies,
-  {input, headers, signal, initial, connection, session}: ExchangeActionContext): ExchangeBlockReader {
+  {input, headers, reviewedExpiresAt, signal, initial, connection, session}: ExchangeActionContext): ExchangeBlockReader {
   const request = feeReplacementRequestSchema.parse(input.request);
   const account = initial.account;
-  return async (chainContext, block) => {
+  return async (chainContext, block, reviewedAtBlock) => {
     const {reads, transactions, evm} = dependencies;
-    const pending = await readPendingReplacement(dependencies, chainContext, request.transactionHash, account, headers);
-    const nonce = await transactions.nonce(chainContext, block, account.address);
-    if (nonce.confirmed !== pending.request.nonce) throw new ExchangeError("exchange_replacement_unavailable");
+    const pending = await readPendingReplacement(dependencies, chainContext, request.transactionHash, account, headers, reviewedExpiresAt);
+    const actionExpiresAt = replacementReviewExpiry(input.actionExpiresAt, pending.deadline);
+    const nonce = await readAccountNonce(transactions, chainContext, block, account.address, headers);
+    assertReplacementNonce(nonce.confirmed, pending.request.nonce);
     try { assertHigherReplacementFees(pending.reference.fees, request.fees); }
     catch { throw new ExchangeError("exchange_replacement_unavailable"); }
     const conditions = pending.conditions;
@@ -53,7 +56,9 @@ export function readRobinhoodFeeReplacement(dependencies: RobinhoodExchangeDepen
       return observed.value;
     };
     const inputBalance = decodeAbiUint256Result(await call(token, encoder.balanceOf(account.address)));
+    checkReviewedBalance(reviewedAtBlock, token, inputBalance);
     const nativeBalance = await transactions.balance(chainContext, block, account.address);
+    checkReviewedBalance(reviewedAtBlock, nativeV4Currency, nativeBalance);
     const erc20Allowance = decodeAbiUint256Result(await call(token, evm.erc20Allowance(account.address)));
     const permit2 = evm.decodePermitAllowance(await call(uniswapV4ContractAddresses.permit2, evm.permitAllowance(account.address, token)));
     const selected = await readTransactionContractFacts(reads, chainContext, block, uniswapV4ConditionContracts(conditions));
@@ -64,7 +69,6 @@ export function readRobinhoodFeeReplacement(dependencies: RobinhoodExchangeDepen
     if (simulation.status !== "returned" || (conditions.kind === "erc20_approval" && !decodeAbiBooleanResult(simulation.data))) {
       throw new ExchangeError("exchange_conditions_unmet");
     }
-    const actionExpiresAt = pending.deadline === null ? input.actionExpiresAt : parseUtcTimestamp([input.actionExpiresAt, pending.deadline].sort()[0]!);
     if (dependencies.clock.now() >= actionExpiresAt) throw new ExchangeError("review_expired");
     const fields = {
       operationId: input.operationId, createdAt: input.createdAt, actionExpiresAt,

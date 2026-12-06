@@ -638,6 +638,7 @@ const executeCapabilityBinding = async <Definition extends AnyReadCapabilityDefi
       parsed.data,
       derived,
     );
+    if (validated.status === "invalid_at_evaluation") return createApplicationFailure(record.errorRegistry, validated.code);
     return validated.status === "result_too_large"
       ? createApplicationFailure(record.errorRegistry, "result_too_large")
       : validated.success as CapabilitySuccess<CapabilityData<Definition>>;

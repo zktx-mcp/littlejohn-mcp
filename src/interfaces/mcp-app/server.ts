@@ -1,7 +1,7 @@
 import { productDisplayName } from "../../registry/client.js";
 import { admitSnapshotRecord, admitSnapshotMetadata } from "./snapshot-record.js";
 import { cardReferenceSchema, presentationCardMetadataKey, presentationCardUri } from "./card-contract.js";
-import type { LiveReviewPresentationPort } from "../../review/presentation-contract.js";
+import { liveReviewSourceContract, type LiveReviewPresentationPort } from "../../review/presentation-contract.js";
 import { createPresentationSnapshot } from "../../runtime/presentation-snapshot-server.js";
 import { readFileSync } from "node:fs";
 
@@ -151,7 +151,8 @@ export class McpAppPresentationService {
       const live = await this.#reviews.read(operationId);
       if (live.status === "unavailable") return createPresentationUnavailable(live.reason);
       if (live.operationId !== operationId) return createPresentationUnavailable("snapshot_inconsistent");
-      const snapshot = createPresentationSnapshot({ contractId: live.contractId, contractVersion: "1",
+      const contract = liveReviewSourceContract(live.contractId);
+      const snapshot = createPresentationSnapshot({ contractId: contract.capabilityId, contractVersion: contract.contractVersion,
         normalizedInput: captureCanonicalJson(live.input), admittedResult: captureCanonicalJson(live.result) });
       if (snapshot.status === "unavailable") return createPresentationUnavailable(snapshot.reason);
       return admitSnapshotRecord(snapshot.value, { kind: "review_memory", operationId: live.operationId, expiresAt: live.expiresAt });

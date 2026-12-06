@@ -1,3 +1,6 @@
+import type {ChainInvocationContext} from "../../src/chain/invocation-lifecycle.js";
+import {exchangeFailureCode} from "../../src/review/errors.js";
+import {exchangeObservationSchema, exchangeSemanticCommitment} from "../../src/review/observation.js";
 import {BlockIdentities} from "../../src/chain/block-identities.js";
 import {createFixtureCoordinator, observeFixtureExchange} from "./fixture.js";
 import {transactionAttempt} from "../wallet/transaction-attempt-fixture.js";
@@ -7,7 +10,7 @@ import {ethereumEthUsdcPool} from "../../src/protocols/uniswap-v4/client.js";
 import {ethereumMainnetId, productChainId} from "../../src/registry/client.js";
 import {activeWalletFixturePort} from "../wallet/account-fixture.js";
 import { describe, expect, it, vi } from "vitest";
-import {ObservationAuthorityRegistry, createCanonicalClock, createCapabilityInvocationAuthority, createObservationAuthority, createObservationAuthorityIssuer, parseHash32, parseHexBytes, parseUnsignedDecimal, parseUtcTimestamp, sourceReferenceSchema} from "../../src/core/index.js";
+import {ObservationAuthorityRegistry, addUtcMilliseconds, createCanonicalClock, createCapabilityInvocationAuthority, createObservationAuthority, createObservationAuthorityIssuer, parseHash32, parseHexBytes, parseUnsignedDecimal, parseUtcTimestamp, sourceReferenceSchema} from "../../src/core/index.js";
 import {chainAnchorSchema} from "../../src/evm/primitives.js";
 import {contractAnalysisSchema, createContractAnalysisSourceClaim} from "../../src/intelligence/analysis-contract.js";
 import {dynamicFeeRequestCommitment} from "../../src/evm/transaction-request.js";
@@ -27,7 +30,7 @@ import { exchangeObservationInputSchema, exchangeObservationResultSchema } from 
 import { requestReviewLimits } from "../../src/review/request-limits.js";
 import type { WalletRequestPort, WalletTransactionResponse } from "../../src/wallet/request-contract.js";
 import type { ReceivedWalletTransaction, TransactionReceiptAdmissionPort, WalletReceiptReservation } from "../../src/receipt-activity/admission.js";
-import { createReadyExchangeReview, exchangeDirectDecisionSchema, exchangeReviewSchema } from "../../src/review/contracts.js";
+import { exceedsExchangeReviewLimit, createReadyExchangeReview, exchangeDirectDecisionSchema, exchangeReviewSchema } from "../../src/review/contracts.js";
 import { createRequestReviewMaterialStore } from "../../src/runtime/request-review-material.js";
 import { createUniswapV4Evm } from "../../src/protocols/uniswap-v4/evm.js";
 import { walletSessionRequirements } from "../../src/wallet/session-requirements.js";
@@ -74,7 +77,7 @@ const coordinatorFixture = (kind: "swap" | "erc20_approval" | "permit2_approval"
       await test.deps.chainInvocations.run(signal, async context => {
         const block = await test.deps.reads.resolveBlock(context, {kind: "latest"});
         observe({kind: "begin", account, revision: "0", block: block.anchor,
-          source: test.deps.transactions.observationAuthority, confirmedNonce: parseUnsignedDecimal("1")});
+          source: test.deps.transactions.observationAuthority, confirmedNonce: parseUnsignedDecimal((await test.deps.transactions.nonce(context, block, account.address)).confirmed)});
         observe({kind: "complete", account, revision: "0"});
       });
     },
@@ -98,6 +101,361 @@ const coordinatorFixture = (kind: "swap" | "erc20_approval" | "permit2_approval"
 };
 
 describe("shared direct exchange flow", () => {
+  it("rejects a contradictory same-block quote before treating it as an unaffordable swap", async () => {
+    const f = coordinatorFixture();
+    const ordinary = f.readsCall.getMockImplementation()!;
+    let quote = 8n;
+    f.readsCall.mockImplementation(async (context,block,call) => {
+      if (call.to === uniswapV4ContractAddresses.quoter) return {status:"observed", value:f.codec.encodeParameters(
+        [{type:"uint256"},{type:"uint256"}], [quote,15000n])};
+      if (call.data.startsWith("0x70a08231")) return {status:"observed", value:word(8n)};
+      return ordinary(context,block,call);
+    });
+    const signal = new AbortController().signal;
+    try {
+      const review = await f.coordinator.start({...f.input.request,conditions:{basis:"received",inputAmount:"10",
+        inputRelation:"at_most",outputAmount:"20",outputRelation:"equal"}}, signal);
+      if (review.state !== "ready_for_wallet_review") throw Error("Expected a ready Review.");
+      quote = 9n;
+      await expect(f.coordinator.confirm({review,initiatedBy:"cli"},signal)).rejects.toSatisfy(
+        (error: unknown) => exchangeFailureCode(error) === "source_inconsistent");
+      expect(f.coordinator.get(review.observation.data.operationId)).toEqual(review);
+      expect(f.wallet.startRequest).not.toHaveBeenCalled();
+    } finally { await f.dispose(); }
+  });
+
+  it("admits the exact canonical UTF-8 limit and refuses one extra byte", () => {
+    const atLimit = "é" + "a".repeat(requestReviewLimits.reviewUtf8Bytes - 4);
+    expect(Buffer.byteLength(JSON.stringify(atLimit))).toBe(requestReviewLimits.reviewUtf8Bytes);
+    expect(exceedsExchangeReviewLimit(atLimit)).toBe(false);
+    expect(exceedsExchangeReviewLimit(atLimit + "a")).toBe(true);
+  });
+
+  it("requires funds for a positive gas limit before requesting an estimate", async () => {
+    const f = coordinatorFixture();
+    try {
+      const balance = vi.spyOn(f.deps.transactions,"balance");
+      balance.mockResolvedValue("9");
+      const signal = new AbortController().signal;
+      expect(await f.coordinator.start(f.input.request,signal)).toMatchObject({state:"blocked",failure:{error:{code:"exchange_conditions_unmet"}}});
+      expect(f.estimate).not.toHaveBeenCalled();
+      balance.mockResolvedValue("10");
+      expect(await f.coordinator.start(f.input.request,signal)).toMatchObject({state:"blocked",failure:{error:{code:"exchange_conditions_unmet"}}});
+      expect(f.estimate).toHaveBeenCalledOnce();
+      expect(f.wallet.startRequest).not.toHaveBeenCalled();
+    } finally {await f.dispose();}
+  });
+
+  it("reports an exhausted Review store before preparing a transaction", async () => {
+    const f = coordinatorFixture();
+    try {
+      for (let index = 0; index < requestReviewLimits.liveReviews; index++) {
+        f.materials.reserve(Buffer.alloc(32, index).toString("base64url"), f.input.createdAt, f.input.actionExpiresAt);
+      }
+      await expect(f.coordinator.start(f.input.request, new AbortController().signal))
+        .rejects.toSatisfy((error: unknown) => exchangeFailureCode(error) === "review_capacity_exceeded");
+      expect(f.simulate).not.toHaveBeenCalled();
+      expect(f.wallet.startRequest).not.toHaveBeenCalled();
+    } finally { await f.dispose(); }
+  });
+
+  it.each([
+    {transition: "publish", offset: -1},
+    {transition: "publish", offset: 0},
+    {transition: "prepareConsumption", offset: -1},
+    {transition: "prepareConsumption", offset: 0},
+  ] as const)("honors the second Review deadline when the shared timer rearms during $transition at offset $offset", async ({transition, offset}) => {
+    const f = coordinatorFixture();
+    const signal = new AbortController().signal;
+    const createdAt = f.deps.clock.now();
+    const firstDeadline = addUtcMilliseconds(createdAt, requestReviewLimits.reviewLifetimeMilliseconds);
+    const secondDeadline = addUtcMilliseconds(firstDeadline, 1);
+    const stopAt = addUtcMilliseconds(secondDeadline, offset);
+    const startReadingAt = addUtcMilliseconds(firstDeadline, -2);
+    let advancing = false;
+    const store = createRequestReviewMaterialStore(createCanonicalClock(() => {
+      let now = f.deps.clock.now();
+      if (advancing && now < stopAt) {
+        now = addUtcMilliseconds(now, 1);
+        f.setTime(now);
+      }
+      return now;
+    }));
+    const advanceDuring = <A extends unknown[], R>(operation: (...args: A) => R) => (...args: A): R => {
+      f.setTime(startReadingAt);
+      advancing = true;
+      try { return operation(...args); } finally { advancing = false; }
+    };
+    const publish = vi.fn(store.publish);
+    const prepareConsumption = vi.fn(store.prepareConsumption);
+    const walletRequest = vi.mocked(f.wallet.startRequest);
+    walletRequest.mockImplementation(async () => transactionAttempt(f.deps.clock, Promise.resolve({status: "wallet_rejected"})));
+    const coordinator = createFixtureCoordinator({preparation: f.deps, receipts: f.receipts, wallet: f.wallet,
+      materials: {...store, publish, prepareConsumption}});
+    try {
+      const command = {...f.input.request, deadline: addUtcMilliseconds(firstDeadline, 60_000)};
+      const first = await coordinator.start(command, signal);
+      if (first.state !== "ready_for_wallet_review") throw Error("Expected the first live Review.");
+      expect(first.observation.data.actionExpiresAt).toBe(firstDeadline);
+      f.setTime(addUtcMilliseconds(createdAt, 1));
+      if (transition === "publish") publish.mockImplementationOnce(advanceDuring(store.publish));
+      const second = await coordinator.start(command, signal);
+      expect(walletRequest).not.toHaveBeenCalled();
+
+      if (transition === "publish" && offset === 0) {
+        expect(second).toMatchObject({state: "blocked", failure: {error: {code: "review_expired"}}});
+        if (second.state !== "blocked") throw Error("Expected publication to expire.");
+        expect(coordinator.get(second.operationId)).toBeNull();
+      } else {
+        if (second.state !== "ready_for_wallet_review") throw Error("Expected the second live Review.");
+        expect(second.observation.data.actionExpiresAt).toBe(secondDeadline);
+        const id = second.observation.data.operationId;
+        expect(coordinator.get(id)).toEqual(second);
+        if (transition === "prepareConsumption") {
+          f.setTime(startReadingAt);
+          prepareConsumption.mockImplementationOnce(advanceDuring(store.prepareConsumption));
+        }
+        const decision = {review: second, initiatedBy: "cli" as const};
+        const confirmation = coordinator.confirm(decision, signal);
+        if (offset === 0) {
+          await expect(confirmation).rejects.toSatisfy((error: unknown) => exchangeFailureCode(error) === "review_expired");
+          await expect(coordinator.confirm(decision, signal)).rejects.toSatisfy((error: unknown) => exchangeFailureCode(error) === "review_unavailable");
+          expect(walletRequest).not.toHaveBeenCalled();
+        } else {
+          expect(await confirmation).toMatchObject({kind: "wallet_result", outcome: {status: "wallet_rejected"}});
+          expect(walletRequest).toHaveBeenCalledOnce();
+        }
+        expect(coordinator.get(id)).toBeNull();
+      }
+      expect(f.deps.clock.now()).toBe(stopAt);
+      expect(coordinator.get(first.observation.data.operationId)).toBeNull();
+    } finally { await coordinator.close(); store.close(); await f.dispose(); }
+  });
+
+  it.each(["before expiry", "at publication", "at consumption"] as const)(
+    "applies the Review deadline at the memory store: %s", async boundary => {
+      const f = coordinatorFixture();
+      const signal = new AbortController().signal;
+      const deadline = addUtcMilliseconds(f.deps.clock.now(), requestReviewLimits.reviewLifetimeMilliseconds);
+      const before = addUtcMilliseconds(deadline, -1);
+      const walletRequest = vi.mocked(f.wallet.startRequest);
+      walletRequest.mockImplementation(async () => transactionAttempt(f.deps.clock, Promise.resolve({status: "wallet_rejected"})));
+      const publish = vi.fn((...args: Parameters<typeof f.materials.publish>) => {
+        f.setTime(boundary === "at publication" ? deadline : before);
+        f.materials.publish(...args);
+      });
+      const prepareConsumption = vi.fn((...args: Parameters<typeof f.materials.prepareConsumption>) => {
+        f.setTime(boundary === "at consumption" ? deadline : before);
+        return f.materials.prepareConsumption(...args);
+      });
+      let coordinator: ReturnType<typeof createFixtureCoordinator> | undefined;
+      try {
+        const original = await observeFixtureExchange(f.deps, {...f.input, actionExpiresAt: deadline,
+          request: {...f.input.request, deadline: addUtcMilliseconds(deadline, 60_000)}}, signal, f.permission);
+        if (!original.ok) throw Error("Expected an eligible original swap.");
+        const hash = parseHash32("0x" + "91".repeat(32));
+        const wire = serializeDynamicFeeRequest(original.privateRequest);
+        const transaction = normalizeRpcTransaction({...wire, hash, input: wire.data, blockHash: null,
+          blockNumber: null, transactionIndex: null}, original.privateRequest.chainId);
+        coordinator = createFixtureCoordinator({
+          preparation: {...f.deps, transactions: {...f.deps.transactions, nonce: async () => ({confirmed: "1", pending: "2"}),
+            readTransaction: async () => ({status: "pending", transaction})}},
+          materials: {...f.materials, publish, prepareConsumption}, wallet: f.wallet, receipts: f.receipts,
+        });
+        const fees = {maxFeePerGas: parseUnsignedDecimal("11"), maxPriorityFeePerGas: parseUnsignedDecimal("2")};
+        const review = await coordinator.start({kind: "replace_fees", account: f.input.request.account, transactionHash: hash, fees}, signal);
+        expect(publish).toHaveBeenCalledOnce();
+        expect(walletRequest).not.toHaveBeenCalled();
+        if (boundary === "at publication") {
+          expect(review).toMatchObject({state: "blocked", failure: {error: {code: "review_expired"}}});
+          if (review.state !== "blocked") throw Error("Expected a blocked Review.");
+          expect(coordinator.get(review.operationId)).toBeNull();
+          expect(prepareConsumption).not.toHaveBeenCalled();
+          return;
+        }
+
+        if (review.state !== "ready_for_wallet_review") throw Error("Expected a live Review.");
+        const {operationId, actionExpiresAt} = review.observation.data;
+        expect(actionExpiresAt).toBe(deadline);
+        expect(coordinator.get(operationId)).toEqual(review);
+        const decision = {review, initiatedBy: "cli" as const};
+        const result = coordinator.confirm(decision, signal);
+        if (boundary === "at consumption") {
+          await expect(result).rejects.toSatisfy((error: unknown) => exchangeFailureCode(error) === "review_expired");
+          expect(coordinator.get(operationId)).toBeNull();
+          await expect(coordinator.confirm(decision, signal)).rejects.toSatisfy((error: unknown) => exchangeFailureCode(error) === "review_unavailable");
+          expect(walletRequest).not.toHaveBeenCalled();
+        } else {
+          expect(await result).toMatchObject({outcome: {status: "wallet_rejected"}});
+          expect(walletRequest).toHaveBeenCalledOnce();
+          const sent = walletRequest.mock.calls[0]![0];
+          if (sent.kind !== "transaction") throw Error("Expected a transaction request.");
+          expect(sent.request).toEqual({...original.privateRequest, ...fees});
+          expect(coordinator.get(operationId)).toBeNull();
+        }
+        expect(prepareConsumption).toHaveBeenCalledOnce();
+        expect(f.reservations.size).toBe(0);
+      } finally { await coordinator?.close(); await f.dispose(); }
+    },
+  );
+
+  it.each(["initial expiry", "during simulation", "during permission check", "final evaluation", "invalid at expiry", "before deadline",
+    "expired before confirmation", "during predecessor recheck"] as const)("keeps the effective fee replacement deadline: %s", async phase => {
+    const f = coordinatorFixture();
+    const signal = new AbortController().signal;
+    const deadline = parseUtcTimestamp("2026-09-08T00:01:00.000Z");
+    const before = parseUtcTimestamp("2026-09-08T00:00:59.999Z");
+    let coordinator: ReturnType<typeof createFixtureCoordinator> | undefined;
+    try {
+      const input = {...f.input, actionExpiresAt:deadline, request:{...f.input.request,deadline}};
+      const original = await observeFixtureExchange(f.deps, input, signal, f.permission);
+      if (!original.ok) throw Error(JSON.stringify(original));
+      const hash = parseHash32("0x"+"91".repeat(32));
+      const wire = serializeDynamicFeeRequest(original.privateRequest);
+      const transaction = normalizeRpcTransaction({...wire,hash,input:wire.data,blockHash:null,blockNumber:null,transactionIndex:null}, original.privateRequest.chainId);
+      let simulated = false, confirming = false;
+      const preparation = {...f.deps,
+        chainInvocations:{run:async <T>(callerSignal: AbortSignal, operation: (context: ChainInvocationContext)=>Promise<T>) => {
+          const result = await f.deps.chainInvocations.run(callerSignal,operation);
+          if (simulated && (phase === "final evaluation" || phase === "invalid at expiry")) {
+            f.setTime(deadline);
+            if (phase === "invalid at expiry") return Object.assign({},result,{operationId:Buffer.alloc(32,9).toString("base64url")});
+          }
+          return result;
+        }},
+        activeWallet:{...f.deps.activeWallet, validateBoundAccount:async (...args: Parameters<typeof f.deps.activeWallet.validateBoundAccount>) => {
+          const permission = await f.deps.activeWallet.validateBoundAccount(...args);
+          if (simulated && phase === "during permission check") f.setTime(deadline);
+          return permission;
+        }},
+        transactions:{...f.deps.transactions, nonce:async()=>({confirmed:"1",pending:"2"}),
+          readTransaction:async()=>{
+            if (confirming && phase === "during predecessor recheck") f.setTime(deadline);
+            return {status:"pending" as const, transaction};
+          }, simulate:async (...args: Parameters<typeof f.deps.transactions.simulate>)=>{
+            const result = await f.deps.transactions.simulate(...args);
+            simulated = true;
+            f.setTime(phase === "during simulation" ? deadline : before);
+            return result;
+          }},
+      };
+      coordinator = createFixtureCoordinator({preparation, materials:f.materials, wallet:f.wallet, receipts:f.receipts});
+      if (phase === "initial expiry") f.setTime(deadline);
+      const review = await coordinator.start({kind:"replace_fees",account:f.input.request.account,transactionHash:hash,
+        fees:{maxFeePerGas:parseUnsignedDecimal("11"),maxPriorityFeePerGas:parseUnsignedDecimal("1")}},signal);
+      expect(f.wallet.startRequest).not.toHaveBeenCalled();
+      if (phase === "before deadline" || phase === "expired before confirmation" || phase === "during predecessor recheck") {
+        if (review.state !== "ready_for_wallet_review") throw Error(JSON.stringify(review));
+        expect(review.observation.data.actionExpiresAt).toBe(deadline);
+        confirming = true;
+        if (phase === "expired before confirmation") f.setTime(deadline);
+        const confirmation = coordinator.confirm({review,initiatedBy:"cli"},signal);
+        if (phase === "before deadline") {
+          await f.sent(confirmation); f.reply({status:"wallet_rejected"});
+          expect(await confirmation).toMatchObject({outcome:{status:"wallet_rejected"}});
+          expect(f.wallet.startRequest).toHaveBeenCalledOnce();
+        } else {
+          const code = phase === "expired before confirmation" ? "review_unavailable" : "review_expired";
+          await expect(confirmation).rejects.toSatisfy((error: unknown)=>exchangeFailureCode(error) === code);
+          expect(f.wallet.startRequest).not.toHaveBeenCalled();
+        }
+        expect(f.materials.read(review.observation.data.operationId)).toBeNull();
+      } else {
+        expect(review).toMatchObject({state:"blocked",failure:{error:{code:phase === "initial expiry" ? "exchange_replacement_unavailable" : phase === "invalid at expiry" ? "internal_error" : "review_expired"}}});
+        if (review.state !== "blocked") throw Error("Expected a blocked Review");
+        expect(f.materials.read(review.operationId)).toBeNull();
+      }
+    } finally {await coordinator?.close(); await f.dispose();}
+  });
+
+  it.each([
+    {basis:"sent", relation:"equal", balance:0n, quote:20n, allowed:false},
+    {basis:"sent", relation:"equal", balance:9n, quote:20n, allowed:false},
+    {basis:"sent", relation:"equal", balance:10n, quote:20n, allowed:true},
+    {basis:"received", relation:"at_most", balance:0n, quote:0n, allowed:false},
+    {basis:"received", relation:"at_most", balance:7n, quote:8n, allowed:false},
+    {basis:"received", relation:"at_most", balance:8n, quote:8n, allowed:true},
+    {basis:"received", relation:"at_most", balance:9n, quote:8n, allowed:true},
+    {basis:"received", relation:"equal", balance:9n, quote:10n, allowed:false},
+  ] as const)("checks $basis/$relation settlement with balance $balance and quote $quote before proposing approval", async ({basis,relation,balance,quote,allowed}) => {
+    const f = coordinatorFixture("erc20_approval");
+    try {
+      if ("kind" in f.input.request) throw Error("Expected swap intent");
+      const request = {...f.input.request,conditions:{basis,inputRelation:relation,inputAmount:"10",outputRelation:"equal" as const,outputAmount:"20"}};
+      let quotedAmount: bigint = quote;
+      const normal = f.readsCall.getMockImplementation()!;
+      f.readsCall.mockImplementation(async (context,block,call)=>{
+        if (call.data.startsWith("0x70a08231")) return {status:"observed",value:word(balance)};
+        if (call.to === uniswapV4ContractAddresses.quoter) return {status:"observed",value:f.codec.encodeParameters(
+          [{type:"uint256"},{type:"uint256"}],[quotedAmount,15000n])};
+        return normal(context,block,call);
+      });
+      const review = await f.coordinator.start(request,new AbortController().signal);
+      if (allowed) {
+        expect(review).toMatchObject({state:"ready_for_wallet_review",expectedEffect:{kind:"erc20_approval",allowance:"10"}});
+        if (review.state !== "ready_for_wallet_review" || "replacement" in review.observation.data) throw Error("Expected swap observation");
+        const {semanticCommitment:_,...data}=review.observation.data;
+        const weaker={...data,state:{...data.state,inputBalance:"0"}};
+        expect(exchangeObservationSchema.safeParse({...weaker,semanticCommitment:exchangeSemanticCommitment(weaker)}).success).toBe(false);
+        if (basis === "received") {
+          const zeroQuote = {...data, quote:{...data.quote, amount:parseUnsignedDecimal("0")}};
+          expect(exchangeObservationSchema.safeParse({...zeroQuote,semanticCommitment:exchangeSemanticCommitment(zeroQuote)}).success).toBe(false);
+        }
+        if (balance === 8n) {
+          f.advanceBlock();
+          quotedAmount = 9n;
+          expect(await f.coordinator.confirm({review,initiatedBy:"cli"},new AbortController().signal)).toMatchObject({
+            kind:"review",review:{state:"refresh_required",failure:{error:{code:"exchange_conditions_unmet"}}},
+          });
+          expect(f.coordinator.get(review.observation.data.operationId)).toBeNull();
+        }
+        if (basis === "received" && balance === 9n) {
+          const wallet = vi.mocked(f.wallet.startRequest);
+          wallet.mockImplementation(async () => transactionAttempt(f.deps.clock, Promise.resolve({status:"wallet_rejected"})));
+          expect(await f.coordinator.confirm({review,initiatedBy:"cli"},new AbortController().signal))
+            .toMatchObject({outcome:{status:"wallet_rejected"}});
+          expect(wallet).toHaveBeenCalledOnce();
+          return;
+        }
+      } else {
+        expect(review).toMatchObject({state:"blocked",failure:{error:{code:"exchange_conditions_unmet"}}});
+        expect(f.simulate).not.toHaveBeenCalled();
+      }
+      expect(f.wallet.startRequest).not.toHaveBeenCalled();
+    } finally {await f.dispose();}
+  });
+
+  it.each([
+    ["sent", "at_least", "inputAmount", "1.1", false],
+    ["sent", "at_least", "outputAmount", "1.1", false],
+    ["sent", "at_least", "inputAmount", "0", false],
+    ["received", "equal", "outputAmount", "0", false],
+    ["sent", "equal", "outputAmount", "0", false],
+    ["sent", "at_least", "inputAmount", (1n << 256n).toString(), false],
+    ["sent", "at_least", "outputAmount", "0", true],
+  ] as const)("admits Robinhood %s/%s %s=%s: %s", async (basis,outputRelation,field,amount,allowed)=>{
+    const f=coordinatorFixture();
+    try {
+      if ("kind" in f.input.request) throw Error("Expected swap intent");
+      const request={...f.input.request,conditions:{...f.input.request.conditions,basis,outputRelation,
+        inputRelation:basis==="sent" ? "equal" as const : "at_most" as const,[field]:amount}};
+      const result = await f.coordinator.start(request,new AbortController().signal);
+      if (allowed) {
+        if (result.state !== "ready_for_wallet_review") throw Error("Expected a ready Review.");
+        expect(result.expectedEffect).toMatchObject({output:{relation:"at_least",amount:"0"}});
+        const wallet = vi.mocked(f.wallet.startRequest);
+        wallet.mockImplementation(async () => transactionAttempt(f.deps.clock, Promise.resolve({status:"wallet_rejected"})));
+        expect(await f.coordinator.confirm({review:result,initiatedBy:"cli"},new AbortController().signal))
+          .toMatchObject({outcome:{status:"wallet_rejected"}});
+        expect(wallet).toHaveBeenCalledOnce();
+      } else {
+        expect(result).toMatchObject({state:"blocked",failure:{error:{code:"invalid_input"}}});
+        expect(f.simulate).not.toHaveBeenCalled();
+        expect(f.wallet.startRequest).not.toHaveBeenCalled();
+      }
+    } finally {await f.dispose();}
+  });
+
   it("rejects an unsupported network before resolving the account or reserving a review", async () => {
     const test = coordinatorFixture();
     const resolve = vi.fn(test.deps.activeWallet.resolveAccount);
@@ -293,8 +651,8 @@ describe("shared direct exchange flow", () => {
       const wire = serializeDynamicFeeRequest(original.privateRequest);
       const transaction = normalizeRpcTransaction({ ...wire, hash, input: wire.data, blockHash: null, blockNumber: null, transactionIndex: null }, original.privateRequest.chainId);
       let consumed = false;
+      vi.spyOn(test.deps.transactions, "nonce").mockImplementation(async () => ({confirmed: consumed ? "2" : "1", pending:"2"}));
       const deps = { ...test.deps, transactions: { ...test.deps.transactions,
-        nonce: async () => ({ confirmed: consumed ? "2" : "1", pending: "2" }),
         readTransaction: async () => ({ status: "pending" as const, transaction }),
       } };
       const coordinator = createFixtureCoordinator({ preparation: deps, wallet: test.wallet, receipts: test.receipts, materials: test.materials });
@@ -305,13 +663,19 @@ describe("shared direct exchange flow", () => {
         const review = await coordinator.start(request, new AbortController().signal);
         expect(review.state, JSON.stringify(review)).toBe("ready_for_wallet_review");
         if (review.state !== "ready_for_wallet_review") return;
+        const data=review.observation.data;
+        if ("deployment" in data || "replacement" in data || !data.predecessor) throw Error("Expected Robinhood replacement swap");
+        const unchanged={...data,predecessor:{...data.predecessor,fees:data.intent.fees}};
+        const {semanticCommitment:_,...fields}=unchanged;
+        expect(exchangeObservationSchema.safeParse({...fields,semanticCommitment:exchangeSemanticCommitment(fields)}).success).toBe(false);
         const material = test.materials.read(review.observation.data.operationId)!;
         if (material.kind !== "transaction") throw new Error("Expected transaction material.");
         expect(material.request.nonce).toBe("1");
         expect(material.request.data).not.toBe(original.privateRequest.data);
         consumed = true;
+        test.advanceBlock();
         const result = await coordinator.confirm({ review, initiatedBy: "cli" }, new AbortController().signal);
-        expect(result).toMatchObject({ kind: "review", review: { state: "refresh_required" } });
+        expect(result).toMatchObject({ kind: "review", review: { state: "refresh_required", failure:{error:{code:"exchange_replacement_unavailable"}} } });
         expect(test.wallet.startRequest).not.toHaveBeenCalled();
       } finally { await coordinator.close(); }
     } finally { await test.dispose(); }

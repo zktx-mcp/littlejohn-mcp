@@ -36,7 +36,7 @@ export const estimateExchangeGasLimit = async (
   transactions: TransactionChainReadPort, context: ChainInvocationContext, block: CanonicalBlock,
   call: DynamicFeeTransactionCall, nativeBalance: string, selectedLimit?: string,
 ): Promise<string> => {
-  if (selectedLimit !== undefined && !canFundDynamicFeeRequest(nativeBalance, call.value, selectedLimit, call.maxFeePerGas)) {
+  if (!canFundDynamicFeeRequest(nativeBalance, call.value, selectedLimit ?? "1", call.maxFeePerGas)) {
     throw new ExchangeError("exchange_conditions_unmet");
   }
   let estimate: string;

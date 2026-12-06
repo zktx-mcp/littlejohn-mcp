@@ -1,6 +1,6 @@
 import {
   bindCapability, CapabilityBindingRegistry, CapabilityRegistry, canonicalJsonStringify, captureCanonicalJson,
-  deepFreezeValue, parseCapabilityData, utf8ByteLength, type ApplicationFailure, type CanonicalClock, type CapabilityInvocationAuthority,
+  deepFreezeValue, parseCapabilityData, type ApplicationFailure, type CanonicalClock, type CapabilityInvocationAuthority,
   type Hash32, type InvocationBoundaryPorts, type ObservationWriter,
 } from "../core/index.js";
 import {admitDynamicFeeTransactionRequest, dynamicFeeRequestCommitment, type DynamicFeeTransactionRequest} from "../evm/transaction-request.js";
@@ -25,17 +25,18 @@ import {
 } from "./observation-contract.js";
 import { createReviewedRequestReference } from "./request-reference.js";
 import { assertReviewedExchangeFacts } from "./revalidation.js";
-import { requestReviewLimits } from "./request-limits.js";
+import { exceedsExchangeReviewLimit } from "./contracts.js";
 import { captureTransactionSession } from "./session.js";
 
 export interface ExchangeActionContext extends Pick<Awaited<ReturnType<typeof captureTransactionSession>>, "initial" | "connection" | "session"> {
   readonly input: ExchangeObservationInput;
   readonly headers: BlockIdentities;
   readonly signal: AbortSignal;
+  readonly reviewedExpiresAt?: ExchangeObservationInput["actionExpiresAt"];
   readonly reviewedGasLimit?: DynamicFeeTransactionRequest["gasLimit"];
 }
 
-export type ExchangeBlockReader = (context: ChainInvocationContext, block: CanonicalBlock) => Promise<Readonly<{
+export type ExchangeBlockReader = (context: ChainInvocationContext, block: CanonicalBlock, reviewedAtBlock: TransactionObservation | undefined) => Promise<Readonly<{
   data: TransactionObservationInput;
   request: DynamicFeeTransactionRequest;
   recordEvidence(data: TransactionObservation, writer: ObservationWriter): void;
@@ -160,10 +161,12 @@ export async function observeExchange(
         try {
           await captured.assertLive();
           const readAtBlock = await selectAction({headers, input: "actionExpiresAt" in admitted ? admitted : input, signal: context.signal, initial: captured.initial,
-            connection: captured.connection, session: captured.session, ...(previous && {reviewedGasLimit: previous.request.gasLimit})});
+            connection: captured.connection, session: captured.session, ...(previous && {reviewedGasLimit: previous.request.gasLimit, reviewedExpiresAt: previous.review.observation.data.actionExpiresAt})});
           const data = await network.chainInvocations.run(context.signal, async chainContext => {
             const block = await resolveReviewBlock(network, chainContext, headers, previous?.review.observation.data.block);
-            const result = await readAtBlock(chainContext, block);
+            const prior = previous?.review.observation.data;
+            const reviewedAtBlock = prior?.block.blockHash === block.anchor.blockHash ? prior : undefined;
+            const result = await readAtBlock(chainContext, block, reviewedAtBlock);
             const current = parseCapabilityData(capability,result.data);
             const request = admitDynamicFeeTransactionRequest(result.request);
             if (compareCanonicalBlocks(current.block, block.anchor) !== 0) throw new ExchangeError("source_inconsistent");
@@ -181,7 +184,7 @@ export async function observeExchange(
               throw new ExchangeError("state_conflict");
             }
             if (previous) assertReviewedExchangeFacts(previous.review, current, expectedEffect);
-            await captured.assertLive();
+            await captured.assertLive(current.actionExpiresAt);
             result.recordEvidence(current, observations);
             prepared = {privateRequest: request, expectedEffect};
             return current;
@@ -198,9 +201,10 @@ export async function observeExchange(
     const result = await new CapabilityBindingRegistry(new CapabilityRegistry([capability]), [binding])
       .invoke(capability, observationInput, {signal});
     if (!result.ok) return result;
-    await captured.assertLive();
+    await captured.assertLive(result.data.actionExpiresAt);
     const review = exchangeObservationResultSchema.parse(result);
-    if (utf8ByteLength(canonicalJsonStringify(captureCanonicalJson(review))) > requestReviewLimits.reviewUtf8Bytes) {
+    // Revalidation consumes the fresh observation. Initial publication bounds the complete decision.
+    if (previous && exceedsExchangeReviewLimit(review)) {
       return createExchangeFailure("exchange_capacity_exceeded");
     }
     if (!prepared) throw new TypeError("The exchange observation has no matching private request.");

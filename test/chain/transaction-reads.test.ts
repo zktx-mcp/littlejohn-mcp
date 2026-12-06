@@ -6,7 +6,7 @@ import {parseEvmAddress, parseEvmChainId} from "../../src/evm/identities.js";
 import { createChainInvocationLifecycle } from "../../src/chain/invocation-lifecycle.js";
 import { resolveConfiguredCanonicalBlock } from "../../src/chain/canonical-block.js";
 import { getChainOperationFailure } from "../../src/chain/errors.js";
-import { createTransactionChainReadPort, dynamicFeeRequestFromTransaction } from "../../src/chain/transaction-reads.js";
+import { readAccountNonce, createTransactionChainReadPort, dynamicFeeRequestFromTransaction } from "../../src/chain/transaction-reads.js";
 import { normalizeRpcTransaction } from "../../src/chain/normalization.js";
 import type { ChainRpcMethod, ChainRpcRequestMap, RpcRequester } from "../../src/chain/rpc.js";
 
@@ -61,6 +61,21 @@ const create = () => {
 };
 
 describe("transaction chain reads", () => {
+  it("rejects conflicting confirmed evidence before reading pending", async () => {
+    const test = create();
+    try {
+      await test.lifecycle.run(new AbortController().signal, async context => {
+        const block = await resolveConfiguredCanonicalBlock({rpc: test.rpc, chainId, selector: {kind:"latest"}, context});
+        const facts = new BlockIdentities(chainId);
+        facts.observeConfirmedNonce(block.anchor, sender, "6");
+        await expect(readAccountNonce(test.port, context, block, sender, facts)).rejects.toSatisfy(
+          (error: unknown) => getChainOperationFailure(error)?.error.code === "source_inconsistent");
+        expect(test.rpc.calls.filter(call => call.method === "eth_getTransactionCount").map(call => call.params))
+          .toEqual([[sender, {blockHash, requireCanonical:true}]]);
+      });
+    } finally { await test.lifecycle.close(); }
+  });
+
   it("compares every independent observed request field with one fixed pre-send commitment", () => {
     const reviewed = admitDynamicFeeTransactionRequest({ type: "2", accessList: [], chainId, from: sender, to: target,
       value: "0", data: "0x1234", nonce: "7", gasLimit: "100000", maxFeePerGas: "10", maxPriorityFeePerGas: "1" });
