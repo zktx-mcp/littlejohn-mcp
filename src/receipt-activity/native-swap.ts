@@ -77,6 +77,13 @@ export const compareNativeSwap = (expected: Swap, facts: NativeSwapReceipt,
     if (poolToken < 0n || (token.unitAvailable && !tokenAmountMatches(expected, poolToken)) ||
         (accountTokenAmount !== undefined && accountTokenAmount !== poolToken)) return "mismatched";
   }
+  const transfers = compareNativeTransfers(expected, facts, poolNative);
+  if (transfers !== "matched") return transfers;
+  return delta && accountTokenAmount !== undefined ? "matched" : "unavailable";
+};
+
+const compareNativeTransfers = (expected: Swap, facts: NativeSwapReceipt, poolNative: bigint | undefined) => {
+  const payout = facts.terms.kind === "payout";
   if (payout && facts.value !== "0") return "mismatched";
   if (!facts.transfers) return "unavailable";
   let settlement = 0n, refund = 0n, released = 0n, received = 0n;
@@ -113,7 +120,17 @@ export const compareNativeSwap = (expected: Swap, facts: NativeSwapReceipt,
   }
   if (payout && (released === 0n || received !== released || !outputAmountMatches(expected, received) ||
       (poolNative !== undefined && released !== poolNative))) return "mismatched";
-  return delta && accountTokenAmount !== undefined ? "matched" : "unavailable";
+  return "matched";
+};
+
+export const verifiedNativeSwapAmount = (expected: Swap, facts: NativeSwapReceipt,
+  delta: z.infer<typeof poolSwapDeltaSchema> | undefined): bigint | undefined => {
+  if (delta === undefined) return undefined;
+  const payout = facts.terms.kind === "payout";
+  const amount = payout ? BigInt(delta.amount0) : -BigInt(delta.amount0);
+  const amountMatches = payout ? outputAmountMatches : inputAmountMatches;
+  return amount > 0n && amountMatches(expected, amount) && compareNativeTransfers(expected, facts, amount) === "matched"
+    ? amount : undefined;
 };
 
 const inputAmountMatches = (swap: Swap, paid: bigint): boolean =>

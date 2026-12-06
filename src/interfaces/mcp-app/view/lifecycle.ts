@@ -248,8 +248,11 @@ export const admitPresentationToolResult = async (
       }
       ids.push(id); links++;
     } else if (item.type === "text") {
-      if (host === claudeViewHostName && item.text.startsWith("presentation_card_")) {
-        const match = /^presentation_card_([A-Za-z0-9_-]{43}): (littlejohn:\/\/presentation\/cards\/[A-Za-z0-9_-]{43})$/u.exec(item.text);
+      if (host === claudeViewHostName && (
+        item.text.startsWith("presentation_card_") || item.text.startsWith("[Resource link: presentation_card_")
+      )) {
+        const match = /^presentation_card_([A-Za-z0-9_-]{43}): (littlejohn:\/\/presentation\/cards\/[A-Za-z0-9_-]{43})$/u.exec(item.text)
+          ?? /^\[Resource link: presentation_card_([A-Za-z0-9_-]{43})\] (littlejohn:\/\/presentation\/cards\/[A-Za-z0-9_-]{43}) \(Saved state of this exact card\.\)$/u.exec(item.text);
         if (match === null || match[0] !== item.text || cardIdFromPresentationUri(match[2]!) !== match[1]) {
           throw new TypeError("Card link name and URI differ.");
         }

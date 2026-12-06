@@ -105,7 +105,7 @@ const classificationView = (
 
 // Canonical amounts retain their numeric authority. This projection chooses
 // their human meaning once, before either text or DOM composition.
-const quantityView = (entry: ContractAccountAsset, symbol: string | null): AccountAssetQuantityView => {
+const quantityView = (entry: ContractAccountAsset, symbol: string | null, layout: "text" | "card"): AccountAssetQuantityView => {
   const { amount } = entry;
   const adjusted = amount.uiAdjusted;
   const displayAmount = (raw: string, formatted: string | null): string | null =>
@@ -119,10 +119,12 @@ const quantityView = (entry: ContractAccountAsset, symbol: string | null): Accou
   const fields: AssetField[] = [];
   const limitations: string[] = [];
   const details: { title: string | null; fields: AssetField[] }[] = [];
-  const basis = adjustedAmount === null ? "token" : "adjusted";
-  if (basis === "adjusted") {
-    fields.push([copy.label.adjustedBalance, amountText(adjustedAmount)]);
-    details.push({ title: null, fields: [tokenField] });
+  const showAdjusted = adjusted?.status === "available" && adjustedAmount !== null &&
+    (layout === "text" || adjusted.adjustedRaw !== amount.raw);
+  if (adjustedAmount !== null) {
+    if (layout === "card") fields.push(tokenField);
+    if (showAdjusted) fields.push([copy.label.adjustedBalance, amountText(adjustedAmount)]);
+    if (layout === "text") details.push({ title: null, fields: [tokenField] });
   } else {
     fields.push(tokenField);
     if (adjusted !== null) {
@@ -143,10 +145,10 @@ const quantityView = (entry: ContractAccountAsset, symbol: string | null): Accou
     details.push({ title: copy.label.adjustedBalance, fields: [[copy.label.rawAmount, adjusted.adjustedRaw]] });
   }
   if (adjusted !== null) details.push({ title: null, fields: [[copy.label.currentAdjustmentFactor, `${adjusted.multiplier} / ${adjusted.scale}`]] });
-  return Object.freeze({ basis, fields, limitations, details });
+  return Object.freeze({ basis: showAdjusted ? "adjusted" : "token", fields, limitations, details });
 };
 
-const rowView = (entry: ContractAccountAsset): AccountAssetRowView => {
+const rowView = (entry: ContractAccountAsset, layout: "text" | "card"): AccountAssetRowView => {
   const name = entry.name.status === "available" ? entry.name.value : null;
   const nameIssue = entry.name.status === "unavailable" ? entry.name.reason : null;
   const symbol = entry.symbol.status === "available" ? entry.symbol.value : null;
@@ -161,20 +163,21 @@ const rowView = (entry: ContractAccountAsset): AccountAssetRowView => {
       warnings: assetIdentityWarnings({ nameIssue, symbolIssue }),
     }),
     classification: classificationView(entry.classification),
-    quantity: quantityView(entry, symbol),
+    quantity: quantityView(entry, symbol, layout),
   });
 };
 
-export const projectAccountAssetCollectionView = (result: AccountAssetCollectionSuccess) => {
-  const assets = result.assets.map(rowView);
+export const projectAccountAssetCollectionView = (result: AccountAssetCollectionSuccess, layout: "text" | "card" = "text") => {
+  const assets = result.assets.map(entry => rowView(entry, layout));
+  const hasAdjusted = assets.some(asset => asset.quantity.basis === "adjusted");
   return Object.freeze({
     account: result.account,
     block: result.block,
     viewRevision: result.viewRevision,
     nativeBalance: nativeAccountBalanceText(result.native),
     assets: Object.freeze(assets),
-    balanceExplanations: Object.freeze(assets.length === 0 ? [] : [copy.scope.tokenBalances,
-      ...(assets.some(asset => asset.quantity.basis === "adjusted") ? [copy.scope.adjustedBalances] : [])]),
+    balanceExplanations: Object.freeze(layout === "card" ? (hasAdjusted ? ["Trades use the token balance."] : [])
+      : assets.length === 0 ? [] : [copy.scope.tokenBalances, ...(hasAdjusted ? [copy.scope.adjustedBalances] : [])]),
     nextCursor: result.nextCursor,
   });
 };

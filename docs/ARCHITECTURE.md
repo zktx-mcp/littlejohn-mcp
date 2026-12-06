@@ -393,10 +393,13 @@ The admitted MCP Host adapters are closed:
   `structuredContent`; and
 - the Claude View adapter reverses only the measured exact flattened card-link
   text in exact `Claude` View-reported MCP Host identity, requiring its name and
-  URI to identify the same card. A missing link does not require redundant
-  metadata when another complete admitted creating identity is present. Every
-  supplied acknowledgement and card reference must agree. The adapter never
-  obtains domain data or a snapshot from compatibility text.
+  URI to identify the same card. The adapter admits a single `name: URI` text
+  item or a single `[Resource link: name] URI (Saved state of this exact card.)`
+  text item. A creating acknowledgement in text is a separate item. A missing
+  link does not require redundant metadata when another complete admitted
+  creating identity is present. Every supplied acknowledgement and card
+  reference must agree. The adapter never obtains domain data or a snapshot
+  from compatibility text.
 
 Each adapter supplies only the missing transport fact and then enters the same
 descriptor, byte, digest, canonical-admission, lifecycle, and renderer owners.
@@ -2621,9 +2624,10 @@ admitted state and failure classification on reopening.
 - A decision card presents one immutable canonical Review for Wallet connection
   or disconnection or token-selection addition or removal. Human roles follow
   `docs/USER_INTERFACE_POLICY.md`; `Review` remains the domain artifact carried
-  to the action owner. Constructing,
-  displaying, dismissing, or displaying that Review again performs no domain
-  mutation and occupies no operation slot.
+  to the action owner. Constructing, displaying, dismissing, or displaying that
+  Review again performs no domain mutation and occupies no operation slot. The
+  interactive Connect card starts pairing through its separate App action under
+  [Wallet Connection Lifecycle](#wallet-connection-lifecycle).
 - A transaction decision card consumes its separately typed temporary Review
   source and follows [Transaction Request Ownership](#transaction-request-ownership)
   and [MCP App View Lifecycle](#mcp-app-view-lifecycle).
@@ -2661,8 +2665,9 @@ admitted state and failure classification on reopening.
   another interface or changes domain state.
 - Wallet-management and token-selection Reviews are not locked to an interface.
   MCP App or interactive CLI may present the same admitted Review and exact operation.
-  The first valid direct decision commits through the domain owner; duplicate
-  delivery returns the same stored operation. Temporary transaction decisions
+  The first admitted action commits through the domain owner; duplicate
+  delivery returns the same stored operation. Connect initiation follows
+  [Wallet Connection Lifecycle](#wallet-connection-lifecycle). Temporary transaction decisions
   use the one-time authority and disposal boundary in
   [Transaction Request Ownership](#transaction-request-ownership); they have no
   stored operation to replay after consumption.
@@ -2777,10 +2782,12 @@ admitted state and failure classification on reopening.
 
 - Wallet connection creates or restores the profile's only server-owned live
   WalletConnect session.
-- Constructing a Wallet Review, directly deciding it in MCP App or interactive
-  CLI, and approving a WalletConnect proposal in the external wallet are
-  separate actions. Pairing and session approval never authorize a
-  transaction.
+- A model-visible tool can create a connection Review. A visible MCP App View
+  that admits the exact live Connect Review and receives its App action can start
+  pairing immediately. Interactive CLI starts pairing after its direct confirmation.
+  Pairing requests a proposal for the reviewed scope. Only approval in the
+  external wallet establishes an approved session. Pairing and session approval
+  grant no transaction or signing authority. Disconnection requires direct input.
 - One Wallet coordinator owns connection, disconnection, cancellation, stable
   observation, durable operation transitions, QR lifetime, SDK effects, and
   startup reconciliation.
@@ -2830,8 +2837,10 @@ admitted state and failure classification on reopening.
 - Changing wallets remains two decisions: disconnect must complete, then a new
   connect Review may be created. Failed or unresolved disconnection never
   starts pairing.
-- A direct valid connect decision creates `starting_connection` durably before
-  its reviewed SDK pairing effect. The exact attempt may advance through
+- An admitted Connect action creates `starting_connection` durably before its
+  reviewed SDK pairing effect. The Connect card uses that same action once.
+  An already submitted or closed card never starts another pairing when opened
+  or read. The exact attempt may advance through
   `awaiting_wallet_approval`, `validating_session`, and `cancelling` before a
   terminal state.
 - A direct valid disconnect decision creates `disconnecting` durably before

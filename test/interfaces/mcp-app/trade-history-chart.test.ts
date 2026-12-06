@@ -224,9 +224,11 @@ describe("Stock Token trade-history chart adapter", () => {
     );
 
     presentation.mount.openLink.click();
-    await Promise.resolve();
-    expect(calls).toEqual(["https://www.tradingview.com/"]);
     expect(presentation.mount.linkStatus.hidden).toBe(false);
+    expect(calls).toEqual(["https://www.tradingview.com/"]);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(presentation.mount.linkStatus.hidden).toBe(true);
+    expect(presentation.mount.linkStatus.textContent).toBe("");
 
     mounted.dispose();
     mounted.dispose();

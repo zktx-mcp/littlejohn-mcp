@@ -38,21 +38,28 @@ const operationId = Buffer.alloc(32, 17).toString("base64url");
 const connectionId = `wallet-session:${"A".repeat(43)}`;
 const chainId = "eip155:4663";
 const accounts = ["11", "22"].map((part) => evmAccountIdentitySchema.parse({chainId, address: `0x${part.repeat(20)}`}));
-const connection = walletConnectionDataSchema.parse({status: "connected", connectionId, expiresAt: "2026-08-13T00:00:00.000Z",
-  namespaces: [{key: "eip155", accounts: accounts.map((account) => `${chainId}:${account.address}`),
+const connectionFor = (eligible: typeof accounts) => walletConnectionDataSchema.parse({status: "connected", connectionId, expiresAt: "2026-08-13T00:00:00.000Z",
+  namespaces: [{key: "eip155", accounts: eligible.map((account) => `${chainId}:${account.address}`),
     methods: ["eth_sendTransaction"], events: ["accountsChanged", "chainChanged"]}]});
+const connection = connectionFor(accounts);
+const actionButton = (label: string) => [...document.querySelectorAll("button")].find(button => button.textContent === label);
 const qr = {size: 21, rows: Array.from({length: 21}, (_, index) => index === 0 ? `1${"0".repeat(20)}` : "0".repeat(21))};
 const cleanup: (() => Promise<void>)[] = [];
 const {JSDOM} = createRequire(import.meta.url)("jsdom") as {JSDOM: new (html: string) => {window: Pick<Window, "document" | "close"> & {HTMLElement: typeof HTMLElement; Event: typeof Event}}};
 let dom: InstanceType<typeof JSDOM>;
+const setVisibility = (visibility: DocumentVisibilityState) => {
+  Object.defineProperty(dom.window.document, "visibilityState", {configurable: true, value: visibility});
+  dom.window.document.dispatchEvent(new dom.window.Event("visibilitychange"));
+};
 beforeEach(() => {vi.useFakeTimers(); vi.setSystemTime(new Date(createdAt)); dom = new JSDOM("<!doctype html><body></body>");
+  setVisibility("visible");
   vi.stubGlobal("document", dom.window.document); vi.stubGlobal("HTMLElement", dom.window.HTMLElement); vi.stubGlobal("Event", dom.window.Event);});
 afterEach(async () => {for (const close of cleanup.splice(0).reverse()) await close(); dom.window.close(); vi.unstubAllGlobals(); vi.useRealTimers();});
 const unexpected = async (): Promise<never> => {throw new Error("Unexpected domain call.");};
 const reply = (value: unknown, metadata: Record<string, unknown> = {}): CallToolResult => ({content: [],
   structuredContent: captureCanonicalJson(value) as Record<string, unknown>, _meta: metadata});
 
-const fixture = async (kind: "wallet" | "wallet_selection" | "read" = "wallet", options: {mount?: boolean; lostOpening?: boolean; lostAction?: boolean; badQr?: boolean; unavailableChunks?: boolean; actionFailure?: "wallet_session_unusable" | "walletconnect_unavailable"; review?: import("../../../src/wallet/contracts.js").WalletReview; snapshots?: readonly import("../../../src/runtime/presentation-snapshot.js").PresentationSnapshotRecord[]} = {}) => {
+const fixture = async (kind: "wallet" | "wallet_selection" | "read" = "wallet", options: {mount?: boolean; lostOpening?: boolean; lostAction?: boolean; badQr?: boolean; rejectBeforeStart?: boolean; tools?: boolean; soleAccount?: boolean; unavailableChunks?: boolean; actionFailure?: "wallet_session_unusable" | "walletconnect_unavailable"; review?: import("../../../src/wallet/contracts.js").WalletReview; snapshots?: readonly import("../../../src/runtime/presentation-snapshot.js").PresentationSnapshotRecord[]} = {}) => {
   const directory = await mkdtemp(join(tmpdir(), "littlejohn-view-card-"));
   const database = await ProductDatabase.open(join(directory, "product.sqlite3"), parseUtcTimestamp(createdAt));
   database.ownerStore().publishOwner(createOwnerInstanceId(), Buffer.alloc(32, 7).toString("base64url"), parseUtcTimestamp(createdAt));
@@ -64,7 +71,8 @@ const fixture = async (kind: "wallet" | "wallet_selection" | "read" = "wallet", 
     : (options.snapshots ?? []).filter((snapshot) => snapshot.contractId === "wallet.disconnect_target")
       .map((snapshot) => walletDisconnectTargetSchema.parse(JSON.parse(new TextDecoder().decode(snapshot.resultBytes))).sourceId)).sort()
     : kind === "wallet_selection" ? [connectionId] : [];
-  const initialConnection = walletConnectionDataSchema.parse(kind === "wallet_selection" ? connection : options.review?.kind === "disconnect"
+  const eligibleAccounts = options.soleAccount ? accounts.slice(0, 1) : accounts;
+  const initialConnection = walletConnectionDataSchema.parse(kind === "wallet_selection" ? connectionFor(eligibleAccounts) : options.review?.kind === "disconnect"
     ? {status: "unresolved", sessionCount: "2"} : {status: "disconnected", reason: "no_session"});
   walletStore.replace(initial.revision, initialConnection, null, null, parseUtcTimestamp(createdAt), [], observedSources);
   const current = walletStore.read();
@@ -108,7 +116,7 @@ const fixture = async (kind: "wallet" | "wallet_selection" | "read" = "wallet", 
     const state = walletStore.read(); const preference = walletStore.readPreference(accounts[0]!.chainId);
     if (state.connection.status !== "connected") throw new WalletOperationError("wallet_not_connected");
     return walletAccountSelectionSchema.parse({connectionId: state.connection.connectionId, connectionRevision: state.revision, chainId,
-      selectionRevision: preference.selectionRevision, account: preference.account, eligibleAccounts: accounts});
+      selectionRevision: preference.selectionRevision, account: preference.account, eligibleAccounts});
   });
   const selectAccount = vi.fn(async (input: Parameters<CardDomains["wallet"]["selectAccount"]>[0], _signal?: AbortSignal, admission?: Parameters<CardDomains["wallet"]["selectAccount"]>[2]) => walletStore.selectAccount(input, admission));
   let chunkFailure: boolean | string = options.unavailableChunks ?? false;
@@ -154,6 +162,9 @@ const fixture = async (kind: "wallet" | "wallet_selection" | "read" = "wallet", 
     }
     const walletAction = review.kind === "connect" ? operationToolContracts.walletConnect : operationToolContracts.walletDisconnect;
     if (request.name !== walletAction.mcp.name && request.name !== walletAccountToolContracts.select.mcp.name) throw new Error("No unrelated call is allowed.");
+    if (request.name === walletAction.mcp.name && options.rejectBeforeStart) {
+      return {...reply(createWalletFailure("state_conflict")), isError: true};
+    }
     try {
       const input = request.arguments!;
       const delivery = await cards.action({cardId: input["cardId"], cardOpenRequestId: input["cardOpenRequestId"]}, input["decision"], config?.signal ?? new AbortController().signal);
@@ -167,7 +178,8 @@ const fixture = async (kind: "wallet" | "wallet_selection" | "read" = "wallet", 
       return {...reply(failure), isError: true};
     }
   });
-  const app = {getHostCapabilities: () => ({serverTools: {}}), getHostVersion: () => ({name: "standard", version: "1"}), callServerTool: calls, readServerResource: unexpected};
+  const app = {getHostCapabilities: () => options.tools === false ? {} : {serverTools: {}},
+    getHostVersion: () => ({name: "standard", version: "1"}), callServerTool: calls, readServerResource: unexpected};
   const controllers: AbortController[] = [];
   const mount = async (root: HTMLElement = document.body, received: CallToolResult = creating) => {
     if (root === document.body) controllers.forEach((controller) => controller.abort());
@@ -192,7 +204,7 @@ const fixture = async (kind: "wallet" | "wallet_selection" | "read" = "wallet", 
       return transition(parseWalletManagementOperation({...operations.read(operationId), state: "completed", terminationTarget: null, result}));
     },
     fail: () => transition(parseWalletManagementOperation({...operations.read(operationId), state: "failed", failure: createWalletFailure("wallet_pairing_code_unavailable")})),
-    accept: () => [...document.querySelectorAll("button")].find((button) => button.textContent === (review.kind === "connect" ? "Connect wallet" : "Disconnect wallet"))!.click(),
+    accept: () => actionButton("Disconnect wallet")!.click(),
     choose: () => {const select = document.querySelector("select")!; select.value = `${chainId}:${accounts[0]!.address}`; select.dispatchEvent(new Event("change", {bubbles: true}));
       [...document.querySelectorAll("button")].find((button) => button.textContent === "Use this account")!.click();},
   };
@@ -246,13 +258,54 @@ describe("card View source and input lifecycle", () => {
     expect(test.decide).toHaveBeenCalledOnce();
   });
 
-  it("opens the same immutable decision in multiple Views without closing input or constructing another Review", async () => {
+  it("starts one pairing when a hidden connect View becomes visible", async () => {
+    setVisibility("hidden");
     const test = await fixture(); const before = test.stored();
     await test.mount();
     expect(test.stored()).toEqual(before); expect(before).toMatchObject({inputState: "input_pending", closeReason: null});
-    expect(document.body.textContent).toContain("Your decision is needed"); expect(test.prepareReview).toHaveBeenCalledOnce(); expect(test.decide).not.toHaveBeenCalled();
+    expect(actionButton("Connect wallet")).toBeUndefined();
+    expect(test.prepareReview).toHaveBeenCalledOnce(); expect(test.decide).not.toHaveBeenCalled();
+    setVisibility("visible");
+    await vi.waitFor(() => expect(document.querySelector(".qr-region svg")).not.toBeNull());
+    expect(test.decide).toHaveBeenCalledOnce();
+  });
+  it("keeps a connect card read-only when the host cannot call App actions", async () => {
+    const test = await fixture("wallet", {tools: false});
+    expect(test.calls).not.toHaveBeenCalled();
+    expect(test.decide).not.toHaveBeenCalled();
+    expect(document.querySelector("button, svg")).toBeNull();
+  });
+  it("shows the same pairing in two Views without starting a second operation", async () => {
+    const test = await fixture("wallet", {mount: false});
+    const first = document.createElement("main");
+    const second = document.createElement("main");
+    document.body.append(first, second);
+    await Promise.all([test.mount(first), test.mount(second)]);
+    await vi.waitFor(() => {
+      expect(first.querySelector(".qr-region svg")).not.toBeNull();
+      expect(second.querySelector(".qr-region svg")).not.toBeNull();
+    });
+    expect(test.decide).toHaveBeenCalledOnce();
+  });
+  it("lets the user close a rejected automatic start without trying to pair again", async () => {
+    const test = await fixture("wallet", {rejectBeforeStart: true});
+    await vi.waitFor(() => expect(document.body.textContent).toContain("state_conflict"));
+    expect(test.stored()).toMatchObject({inputState: "input_pending"});
+    await vi.advanceTimersByTimeAsync(1000);
+    const attempts = test.calls.mock.calls.filter(([call]) => call.name === operationToolContracts.walletConnect.mcp.name);
+    expect(attempts).toHaveLength(1);
+    expect(test.decide).not.toHaveBeenCalled();
+    expect(document.querySelector("svg")).toBeNull();
+    const close = actionButton("Close request");
+    expect(close?.disabled).toBe(false);
+    close!.click();
+    await vi.waitFor(() => expect(test.stored()).toMatchObject({inputState: "input_closed", closeReason: "discarded"}));
+    await test.mount();
+    expect(test.calls.mock.calls.filter(([call]) => call.name === operationToolContracts.walletConnect.mcp.name)).toHaveLength(1);
+    expect(document.querySelector("button, svg")).toBeNull();
   });
   it("puts an owner-confirmed expiry before supporting Review facts and keeps the same state on reopen", async () => {
+    setVisibility("hidden");
     const test = await fixture();
     const facts = document.querySelector(".request-facts")!;
     const originalFacts = facts.textContent;
@@ -271,7 +324,7 @@ describe("card View source and input lifecycle", () => {
   });
 
   it("shows only the terminal fact when a fresh View cannot read that operation's result details", async () => {
-    const test = await fixture(); test.accept();
+    const test = await fixture();
     await vi.waitFor(() => expect(document.querySelector("svg")).not.toBeNull());
     test.complete(); await vi.advanceTimersByTimeAsync(walletObservationMilliseconds);
     expect(test.stored()).toMatchObject({outcome: {kind: "operation"}});
@@ -284,15 +337,14 @@ describe("card View source and input lifecycle", () => {
     expect(test.decide).toHaveBeenCalledOnce(); expect(test.prepareReview).toHaveBeenCalledOnce();
   });
   it("re-admits the same live card from its public link without a creating ACK or another Review", async () => {
-    const test = await fixture();
+    const test = await fixture("wallet", {mount: false});
     const before = test.stored();
+    expect(before).toMatchObject({inputState: "input_pending"});
+    expect(test.decide).not.toHaveBeenCalled();
     const linkOnly = {content: test.creating.content.filter(item => item.type === "resource_link")};
     await test.mount(document.body, linkOnly);
-    expect(test.stored()).toEqual(before);
-    expect(document.body.textContent).toContain("Your decision is needed");
+    expect(actionButton("Connect wallet")).toBeUndefined();
     expect(test.prepareReview).toHaveBeenCalledOnce();
-    expect(test.decide).not.toHaveBeenCalled();
-    test.accept();
     await vi.waitFor(() => expect(document.querySelector("svg")).not.toBeNull());
     await test.mount(document.body, linkOnly);
     expect(document.querySelector("svg")).not.toBeNull();
@@ -306,41 +358,68 @@ describe("card View source and input lifecycle", () => {
     expect(test.decide).toHaveBeenCalledOnce();
   });
   it("keeps input closed while the original Wallet operation remains pending, restores its private QR on remount, and settles once", async () => {
-    const test = await fixture(); test.accept();
+    const test = await fixture("wallet", {mount: false});
+    expect(test.decide).not.toHaveBeenCalled();
+    await test.mount();
+    const originalReview = document.querySelector(".request-facts")!;
+    const permissions = originalReview.querySelector("details")!;
+    expect(permissions.querySelector("summary")?.textContent).toBe("Requested permissions");
+    expect(permissions.open).toBe(false);
+    expect(permissions.textContent).toContain("Transaction approval requests");
+    expect(permissions.textContent).toContain("Message signature requests, Typed data signature requests");
     await vi.waitFor(() => expect(document.querySelector("svg")).not.toBeNull());
     expect(test.stored()).toMatchObject({inputState: "input_closed", closeReason: "submitted", outcome: null});
     await test.mount(); expect(document.querySelector("svg")).not.toBeNull(); expect(document.body.textContent).toContain("Waiting for wallet approval");
-    expect(document.body.textContent).toContain(chainId);
-    expect(document.body.textContent).toContain("does not approve a transaction or signature request");
+    expect(document.body.textContent).toContain("Robinhood Chain");
+    const progress = document.querySelector(".operation-region")!;
+    const pendingReview = document.querySelector(".request-facts")!;
+    expect(progress.nextElementSibling).toBe(pendingReview);
+    expect(pendingReview.textContent).toBe(originalReview.textContent);
+    expect(progress.textContent?.match(/Waiting for wallet approval/gu)).toHaveLength(1);
+    expect(progress.textContent).toContain("Scan with your wallet, then approve the connection.");
+    expect(progress.textContent).toContain(test.review.actionExpiresAt);
     expect([...document.querySelectorAll("button")].some((button) => button.textContent === "Connect wallet")).toBe(false);
     expect(JSON.stringify(test.stored())).not.toContain('"rows"');
     test.complete(); await vi.advanceTimersByTimeAsync(500);
     await vi.waitFor(() => expect(document.body.textContent).toContain("A wallet connection was established for this request."));
     expect(document.querySelector("svg")).toBeNull(); expect(test.stored()).toMatchObject({inputState: "input_closed", outcome: {kind: "operation"}});
     const calls = test.calls.mock.calls.length; await vi.advanceTimersByTimeAsync(2000); expect(test.calls).toHaveBeenCalledTimes(calls);
-    await test.mount(); expect(document.body.textContent).toContain("A wallet connection was established for this request."); expect(document.body.textContent).toContain(chainId);
+    await test.mount(); expect(document.body.textContent).toContain("A wallet connection was established for this request."); expect(document.body.textContent).toContain("Robinhood Chain");
     expect(test.prepareReview).toHaveBeenCalledOnce(); expect(test.decide).toHaveBeenCalledOnce();
   });
+  it("lets the user cancel the automatically started pairing from the same card", async () => {
+    const test = await fixture();
+    await vi.waitFor(() => expect(document.querySelector(".qr-region svg")).not.toBeNull());
+    expect(test.decide).toHaveBeenCalledOnce();
+    actionButton("Cancel connection")!.click();
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Cancelling connection"));
+    expect(test.cancel).toHaveBeenCalledOnce();
+    expect(document.querySelector(".qr-region")).toBeNull();
+    expect(test.decide).toHaveBeenCalledOnce();
+  });
   it("rejects an uncorrelated QR while preserving the admitted operation", async () => {
-    const test = await fixture("wallet", {badQr: true}); test.accept();
+    const test = await fixture("wallet", {badQr: true});
     await vi.waitFor(() => expect(document.body.textContent).toContain("Waiting for wallet approval"));
     expect(document.querySelector("svg")).toBeNull(); expect(test.decide).toHaveBeenCalledOnce();
+    expect(document.body.textContent).toContain("Open your wallet to approve or decline this request.");
+    expect(document.body.textContent).not.toContain("Scan with your wallet");
   });
   it.each([
     ["wallet_session_unusable", "The WalletConnect session cannot satisfy this request."],
     ["walletconnect_unavailable", "WalletConnect could not complete the wallet action."],
   ] as const)("retains an immediate %s connection failure and its original requested scope on remount", async (code, message) => {
-    const test = await fixture("wallet", {actionFailure: code}); test.accept();
+    const test = await fixture("wallet", {actionFailure: code});
     await vi.waitFor(() => expect(document.body.textContent).toContain("Request failed"));
     const terminal = test.stored();
     expect(terminal).toMatchObject({inputState: "input_closed", closeReason: "submitted", outcome: {kind: "operation"}});
     const assertResult = () => {
       expect(document.body.textContent).toContain(code);
       expect(document.body.textContent).toContain(message);
-      expect(document.body.textContent).toContain(chainId);
-      expect(document.body.textContent).toContain("eth_sendTransaction");
-      expect(document.body.textContent).toContain("personal_sign, eth_signTypedData_v4");
-      expect(document.body.textContent).toContain("accountsChanged, chainChanged");
+      expect(document.body.textContent).toContain("Robinhood Chain");
+      const permissions = document.querySelector(".request-facts details")!;
+      expect(permissions.textContent).toContain("Transaction approval requests");
+      expect(permissions.textContent).toContain("Message signature requests, Typed data signature requests");
+      expect(permissions.textContent).toContain("accountsChanged, chainChanged");
       expect(document.body.textContent).not.toContain(operationId);
       expect(document.body.textContent).not.toContain("A wallet connection was established for this request.");
       expect(document.querySelectorAll("button, svg")).toHaveLength(0);
@@ -353,7 +432,7 @@ describe("card View source and input lifecycle", () => {
     expect(test.prepareReview).toHaveBeenCalledOnce(); expect(test.decide).toHaveBeenCalledOnce(); expect(test.cancel).not.toHaveBeenCalled();
   });
   it("removes active QR and controls when the saved original connection fails, then reopens that same terminal source", async () => {
-    const test = await fixture(); test.accept();
+    const test = await fixture();
     await vi.waitFor(() => expect(document.querySelector("svg")).not.toBeNull());
     test.fail(); await vi.advanceTimersByTimeAsync(500);
     await vi.waitFor(() => expect(document.body.textContent).toContain("Request failed"));
@@ -368,40 +447,46 @@ describe("card View source and input lifecycle", () => {
     expect(document.body.textContent).toContain("Request failed");
     expect(document.body.textContent).toContain("wallet_pairing_code_unavailable");
     expect(document.body.textContent).toContain("The wallet pairing code could not be created.");
-    expect(document.body.textContent).toContain(chainId); expect(document.body.textContent).toContain("eth_sendTransaction");
+    expect(document.body.textContent).toContain("Robinhood Chain"); expect(document.body.textContent).toContain("Transaction approval requests");
     expect(document.querySelectorAll("button, svg")).toHaveLength(0);
     expect(test.stored()).toEqual(terminal); expect(test.database.walletReviewStore().get(operationId).review).toEqual(test.review);
     expect(test.prepareReview).toHaveBeenCalledOnce(); expect(test.decide).toHaveBeenCalledOnce(); expect(test.cancel).not.toHaveBeenCalled();
   });
-  it("retries a lost opening with the same correlation without changing the decision", async () => {
+  it("retries a lost opening with the same correlation before starting a pairing", async () => {
     const test = await fixture("wallet", {lostOpening: true}); const before = test.stored();
     expect(document.querySelector("button")?.textContent).toBe("Retry opening");
     expect(document.querySelectorAll("h1")).toHaveLength(1);
+    expect(before).toMatchObject({inputState: "input_pending"});
+    expect(test.decide).not.toHaveBeenCalled();
     document.querySelector<HTMLButtonElement>("button")!.click();
-    await vi.waitFor(() => expect(document.body.textContent).toContain("Your decision is needed"));
+    await vi.waitFor(() => expect(document.querySelector(".qr-region svg")).not.toBeNull());
     const inputs = test.calls.mock.calls.filter(([request]) => request.name === "presentation_start_view").map(([request]) => request.arguments);
-    expect(inputs).toHaveLength(2); expect(inputs[1]).toEqual(inputs[0]); expect(test.stored()).toEqual(before); expect(test.decide).not.toHaveBeenCalled();
+    expect(inputs).toHaveLength(2); expect(inputs[1]).toEqual(inputs[0]);
+    expect(test.stored()).toMatchObject({closeReason: "submitted"}); expect(test.decide).toHaveBeenCalledOnce();
   });
-  it("disables direct input on an admitted read failure and restores it only after a successful exact read", async () => {
+  it("waits for a successful exact read before starting a pairing after a read failure", async () => {
+    setVisibility("hidden");
     const test = await fixture(); const before = test.stored(); test.controlsFailed(true); await vi.advanceTimersByTimeAsync(500);
     expect(document.body.textContent).toContain("runtime_state_unavailable"); expect(document.querySelector<HTMLButtonElement>("button")!.textContent).toBe("Reload saved card");
     expect(document.querySelectorAll("h1")).toHaveLength(1);
     expect(document.querySelectorAll("article.card article.card")).toHaveLength(0);
     expect(test.stored()).toEqual(before); expect(test.decide).not.toHaveBeenCalled();
-    test.controlsFailed(false); document.querySelector<HTMLButtonElement>("button")!.click();
-    await vi.waitFor(() => expect(document.body.textContent).toContain("Your decision is needed")); expect(test.stored()).toEqual(before);
+    test.controlsFailed(false); setVisibility("visible");
+    document.querySelector<HTMLButtonElement>("button")!.click();
+    await vi.waitFor(() => expect(document.querySelector(".qr-region svg")).not.toBeNull());
+    expect(test.decide).toHaveBeenCalledOnce();
   });
   it("recovers a lost action reply from saved work without repeating the decision", async () => {
-    const test = await fixture("wallet", {lostAction: true}); test.accept();
+    const test = await fixture("wallet", {lostAction: true});
     await vi.waitFor(() => expect(document.body.textContent).toContain("The saved information for this card could not be read."));
     const count = test.calls.mock.calls.length; await vi.advanceTimersByTimeAsync(1000); expect(test.calls).toHaveBeenCalledTimes(count);
     document.querySelector<HTMLButtonElement>("button")!.click(); await vi.waitFor(() => expect(document.body.textContent).toContain("Waiting for wallet approval"));
-    expect(test.decide).toHaveBeenCalledOnce(); expect(document.body.textContent).not.toContain("Your decision is needed");
+    expect(test.decide).toHaveBeenCalledOnce(); expect(actionButton("Connect wallet")).toBeUndefined();
   });
   it("keeps a read card readonly during preparation and presents its exact saved result", async () => {
     const test = await fixture("read"); expect(test.stored()).toMatchObject({preparationState: "pending"}); expect(test.stored()).not.toHaveProperty("inputState");
     expect(document.querySelectorAll("button")).toHaveLength(0); test.completeRead(); await vi.advanceTimersByTimeAsync(500);
-    await vi.waitFor(() => expect(document.body.textContent).toContain("Trades in USDG"));
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Trade history is unavailable."));
     expect(test.stored()).toMatchObject({preparationState: "completed", outcome: {kind: "snapshot"}}); expect(test.readExecution).toHaveBeenCalledOnce();
     await test.mount(); expect(test.readExecution).toHaveBeenCalledOnce(); expect(document.querySelectorAll("button")).toHaveLength(0);
   });
@@ -411,12 +496,27 @@ describe("card View source and input lifecycle", () => {
     expect(document.body.textContent).toContain("The saved information for this card could not be read.");
     expect([...document.querySelectorAll("h1, h2")].filter(node => node.textContent === "Couldn't load this result")).toHaveLength(1);
     expect(document.body.textContent).not.toMatch(/Saved result|Details unavailable/u);
-    test.chunksFailed(false); document.querySelector<HTMLButtonElement>("button")!.click(); await vi.waitFor(() => expect(document.body.textContent).toContain("Trades in USDG"));
+    test.chunksFailed(false); document.querySelector<HTMLButtonElement>("button")!.click();
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Trade history is unavailable."));
     expect(test.stored()).toEqual(before); expect(test.readExecution).toHaveBeenCalledOnce();
   });
 });
 
 describe("local Wallet account controls", () => {
+  it("lets the user confirm the sole eligible account with one click", async () => {
+    const test = await fixture("wallet_selection", {soleAccount: true});
+    const action = actionButton("Use this account")!;
+    expect(document.querySelector("select")).toBeNull();
+    expect(document.querySelector(".decision-group .identifier-full")?.textContent).toBe(accounts[0]!.address);
+    expect(action.disabled).toBe(false);
+    expect(test.selectAccount).not.toHaveBeenCalled();
+    action.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(test.selectAccount).toHaveBeenCalledOnce();
+    expect(test.selectAccount.mock.calls[0]![0]).toMatchObject({account: accounts[0]});
+    expect(test.stored()).toMatchObject({outcome: {kind: "wallet_selection", value: {account: accounts[0]}}});
+  });
+
   it("preserves an explicit choice across an identical state observation and submits it once", async () => {
     const test = await fixture("wallet_selection");
     const before = test.stored();
@@ -490,7 +590,7 @@ describe("local Wallet account controls", () => {
     await vi.advanceTimersByTimeAsync(500);
     expect(test.stored()).toEqual(before); expect(test.stored()).toMatchObject({inputState: "input_pending", closeReason: null});
     expect(document.querySelector("select")).toBeNull(); expect(document.body.textContent).toContain("Input is unavailable in this card.");
-    expect(document.body.textContent).not.toContain("Your decision is needed");
+    expect(actionButton("Use this account")).toBeUndefined();
     expect([...document.querySelectorAll(".account-context li")].map(node => node.textContent)).toEqual(accounts.map(account => account.address));
     expect(test.selectAccount).not.toHaveBeenCalled();
     const unavailable = {failure: {error: {code: "runtime_state_unavailable"}}};
@@ -540,7 +640,7 @@ describe("local Wallet account controls", () => {
 describe("immutable Wallet disconnection target delivery", () => {
   const targets = () => {
     const ethConnection = walletConnectionDataSchema.parse({...connection, namespaces: [{key: "eip155",
-      accounts: [`eip155:1:${accounts[0]!.address}`], methods: ["eth_sendTransaction"], events: []}]});
+      accounts: [`eip155:1:${accounts[0]!.address}`], methods: ["eth_sendTransaction", "wallet_getCapabilities"], events: []}]});
     const target = {status: "available" as const, sourceId: connectionId, connection: ethConnection};
     const facts = createPresentationSnapshot({contractId: "wallet.disconnect_target", contractVersion: "1", normalizedInput: {sourceId: connectionId}, admittedResult: captureCanonicalJson(target)});
     if (facts.status !== "available") throw new Error("Exact target facts required.");
@@ -571,6 +671,11 @@ describe("immutable Wallet disconnection target delivery", () => {
     await test.mount();
     expect(document.body.textContent).toContain("Ethereum Mainnet");
     expect(document.body.textContent).not.toContain("Robinhood Chain");
+    const details = document.querySelector<HTMLDetailsElement>(".wallet-disconnect-targets > details")!;
+    expect(details.querySelector("summary")?.textContent).toBe("Details");
+    expect([...details.querySelectorAll(":scope > details > summary")].map(label => label.textContent))
+      .toEqual([source.target.sourceId, source.second.sourceId]);
+    expect(details.querySelector("details[open]")).toBeNull();
     for (const target of [source.target, source.second]) {
       expect(document.body.textContent).toContain(target.sourceId);
       if (target.connection.status !== "connected") throw new Error("The exact fixture target must carry connected facts.");
@@ -585,13 +690,13 @@ describe("immutable Wallet disconnection target delivery", () => {
       snapshotIdFromUri(request.arguments?.["snapshotUri"]) === source.secondFacts.snapshotId)).toBe(true);
   });
   it("distinguishes a conflicting stored Wallet row from contention on the original Review query", async () => {
-    const test = await fixture();
+    const test = await fixture("wallet", {mount: false});
     const opening = {cardId: test.created.cardId, cardOpenRequestId: createCardOpenRequestId()};
     test.get.mockRejectedValueOnce(new WalletOperationError("runtime_busy"));
     await expect(test.cards.action(opening, {review: test.review, initiatedBy: "mcp_app"}, new AbortController().signal))
       .rejects.toMatchObject({failure: {error: {code: "runtime_state_unavailable"}}});
     expect(test.decide).not.toHaveBeenCalled();
-    test.accept();
+    await test.mount();
     await vi.waitFor(() => expect(test.stored()).toMatchObject({closeReason: "submitted"}));
     test.complete();
     const open = async () => (await test.cards.open(opening)).presentation;

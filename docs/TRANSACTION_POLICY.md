@@ -23,8 +23,7 @@ and transaction security claims.
   presentation snapshots, product logs or diagnostics.
 - A wallet transport never weakens explicit user confirmation, non-custodial
   authority, reviewed-request equality, or receipt verification.
-- Wallet management operations, local wallet-management confirmation, and
-  WalletConnect approval follow
+- Wallet management operations and WalletConnect session approval follow
   `docs/ARCHITECTURE.md#wallet-connection-lifecycle`. None creates transaction
   authority. Wallet approval remains separate from the transaction confirmation
   defined below.

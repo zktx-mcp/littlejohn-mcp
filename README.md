@@ -47,6 +47,23 @@ a duplicate. `~` means your home directory.
 
 ### Claude Desktop
 
+#### Install from a file
+
+Claude Desktop installs local extensions from `.mcpb` files. Little John MCP
+currently has no `.mcpb` installer. Use the
+[npm setup below](#configure-the-npm-installation) to connect Little John MCP.
+
+To install a supplied `.mcpb` file in Claude Desktop:
+
+1. Open **Settings → Desktop app** and select **Manage** next to **Extensions**.
+   Older versions put **Extensions** directly under **Settings**.
+2. Open **Advanced settings**, choose **Install Extension…**, and select the
+   `.mcpb` file. Follow the installation prompts.
+3. Check that the extension appears under **Connectors** in a Claude Desktop
+   chat. [Claude's custom extension setup guide](https://support.claude.com/en/articles/10949351-getting-started-with-local-mcp-servers-on-claude-desktop)
+
+#### Configure the npm installation
+
 1. Open **Settings → Developer → Edit Config**. The file is
    `~/Library/Application Support/Claude/claude_desktop_config.json` on macOS,
    or `%APPDATA%\Claude\claude_desktop_config.json` on Windows.
@@ -162,12 +179,13 @@ Never paste a private key or seed phrase into a chat or settings file.
 1. Ask: **“Use Little John MCP to show my current wallet connection.”** If it is
    already connected through another app, use that shared connection.
 2. If disconnected, ask: **“Open a Little John MCP wallet connection card.”**
-   Review the requested networks and permissions, then click **Connect wallet**.
-3. Scan the QR code with your wallet's WalletConnect scanner, approve the
-   connection in the wallet, and wait for the connection result.
-4. If needed, ask to open the account-selection card, choose an account, and
-   click **Use this account**. This changes the account for new Little John MCP
-   requests; it does not switch your wallet's network or change existing requests.
+   The card starts pairing and displays a QR code. Open **Requested permissions**
+   to see the connection scope.
+3. Scan the QR code with your wallet's WalletConnect scanner and approve the
+   connection in the wallet. Use **Cancel connection** to cancel the active
+   attempt from the card.
+4. To change the account for new requests, open the account-selection card.
+   Choose an account if several appear, then click **Use this account**.
 5. Ask: **“Use Little John MCP to show balances for my selected account.”**
 
 Connecting does not approve transactions or signatures. The AI app's tool-call
@@ -227,19 +245,21 @@ according to the selected market.
 On Robinhood Chain, exchange reviews use the registered USDG/Stock Token pools.
 On Ethereum Mainnet, reviews cover native ETH/USDC. To enable them, set
 `LITTLEJOHN_MCP_ETHEREUM_SWAP_TRACE=flatCallTracer` alongside
-`LITTLEJOHN_MCP_ETHEREUM_RPC_URL` in every client sharing the backend. Enable
-this mode only after confirming that the same endpoint returns complete Geth
-transaction traces with `includePrecompiles: true`. Receipt verification sends
-the included transaction hash to that endpoint. Your provider's trace fees and
-access limits apply. Omit the swap setting to use Ethereum reads and charts
-with swap reviews disabled.
+`LITTLEJOHN_MCP_ETHEREUM_RPC_URL` in every client sharing the backend. Verify that
+the same endpoint returns complete `debug_traceTransaction` results using
+`flatCallTracer` with `includePrecompiles: true`. Keep the swap option unset if
+the RPC returns `Method not found` or omits required trace data. Ethereum reads
+and charts remain available with an ordinary Ethereum RPC. Receipt verification
+sends the included transaction hash to the configured endpoint. Your provider's
+trace fees and access limits apply.
 
 Ask an app with direct card controls to create an exchange decision. Specify the
 token, pool, amount, quantity limits, fee caps and deadline; missing essential
-choices must be supplied before proceeding. Read the decision, confirm it
-directly in the card, then approve separately in your wallet. Each token or
-router allowance is a separate decision; completing one does not send the swap.
-Token quantities are not quantities of underlying shares.
+choices must be supplied before proceeding. You can stop after opening the
+review card. To proceed, select **Request wallet approval**, then approve in
+your wallet. Each token or router allowance is a separate decision; completing
+one does not send the swap. Token quantities are not quantities of underlying
+shares.
 
 Use the hash returned by the wallet to look up execution and compare the
 observed effects with the request. On Ethereum Mainnet, replace `HASH` with

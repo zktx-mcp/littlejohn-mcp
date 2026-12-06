@@ -299,7 +299,8 @@ information design.
 
 - Opening, navigating to, rendering, resizing, presenting again, or dismissing
   an immutable presentation does not mutate product state, request a
-  signature, or start an operation.
+  signature, or start an operation. An interactive Connect card follows
+  [Wallet Connection Lifecycle](ARCHITECTURE.md#wallet-connection-lifecycle).
 - One clear primary action exists only when the admitted state permits it.
 - Secondary actions remain available without competing with the primary
   action.

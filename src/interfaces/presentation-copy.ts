@@ -12,7 +12,7 @@ export const presentationCopy = Object.freeze({
     wallet: "Wallet connection", accountSelection: "Account selection", tokenVisibility: "Token visibility",
     accountBalances: "Account balances", tokenInformation: "Token information", addressInformation: "Address information",
     marketAssets: "Market assets", prices: "Pool prices", history: "Market trade history",
-    transaction: "Transaction request", approval: "Token approval", replacement: "Replace transaction",
+    transaction: "Transaction request", swap: "Swap", approval: "Token approval", replacement: "Replace transaction",
     signature: "Signature request", transactionResult: "Transaction result", transactions: "Recorded transactions",
   },
   label: {
@@ -24,9 +24,9 @@ export const presentationCopy = Object.freeze({
     asOf: "As of", availableUntil: "Available until", completedAt: "Completed at", publishedThrough: "Published through",
     candidateSource: "Candidate source", priceBasis: "Price basis", source: "Source", freshness: "Data freshness", coverage: "Data coverage", requestedPeriod: "Requested period", availablePeriod: "Available period",
     assetDetails: "Asset details", connectionDetails: "Connection details", transactionDetails: "Transaction details",
-    contractDetails: "Contract details", priceDetails: "Price details", yourRequest: "Your request", chartData: "Chart data",
+    contractDetails: "Contract details", details: "Details", yourRequest: "Your request", chartData: "Chart data",
     dataSource: "Data source", errorDetails: "Error details", exchangeAmounts: "Exchange amounts", accountAndFees: "Account and fees",
-    approvalDetails: "Approval details", warnings: "Warnings", dataLimits: "Data limits",
+    approvalDetails: "Approval details", limitations: "Limitations", warnings: "Warnings", dataLimits: "Data limits",
     robinhoodAssetStatus: "Robinhood asset status", networkFee: "Gas fee (receipt)", maximumNetworkFee: "Maximum network fee", estimatedNetworkFee: "Estimated network fee", poolFee: "Pool fee",
     recipient: "Recipient", spender: "Spender", gasLimit: "Gas limit", maximumFeePerGas: "Maximum fee per gas",
     priorityFeeLimit: "Priority fee limit", nonce: "Nonce", transactionHash: "Transaction hash", hashNotRecorded: "The transaction hash could not be saved to local activity.", replacesTransaction: "Replaces transaction",
@@ -49,17 +49,17 @@ export const presentationCopy = Object.freeze({
     retryOpening: "Retry opening", reloadCard: "Reload saved card",
   },
   scope: {
-    accountSelection: `This selects the account for new requests in ${productDisplayName}. It does not switch your wallet's network or change its permissions. Existing requests keep their original account.`,
+    accountSelection: `This selects the account for new requests in ${productDisplayName}.`,
     tokenVisibility: "This only changes the tokens shown for this account. It does not transfer or delete tokens.",
     connect: "Connecting shares the listed accounts and permissions. It does not approve a transaction or signature request.",
-    disconnect: "This disconnects the listed connections, including their approved accounts and networks. It does not transfer assets.",
+    connectCard: "Connecting shares account access. Transactions and signatures need separate wallet approval.",
+    disconnect: "This disconnects the listed connections, including their approved accounts and networks.",
     walletApproval: "Your wallet must approve this request separately. Approval does not guarantee that the transaction will be included.",
     revertFee: "A failed transaction can still cost a network fee.",
-    approvalNoExpiry: "This approval has no automatic expiry. Closing this request does not revoke it.",
+    approvalNoExpiry: "This approval has no automatic expiry.",
     replacement: "This request replaces the listed pending transaction using the same nonce. Replacement and inclusion are not guaranteed.",
     noNetworkBinding: "This signed data is not bound to a network.",
     signing: "Signing this data does not send a transaction or prove an action in another service. Closing the result does not revoke the signature.",
-    manualCopy: "Select the complete signature and use your device's copy command.",
     history: `This is ${productDisplayName}'s saved history, not all transactions for this account.`,
     selectedTokens: "Only tokens selected for display are listed.", moreItems: "More items are available beyond this result.",
     tokenBalances: "Token balances are before display adjustment.",
@@ -79,7 +79,7 @@ export const presentationCopy = Object.freeze({
     reloadCard: "This reloads this card's saved information. It does not repeat the action.",
     pendingQuery: "Ask in chat to check the current result for this transaction.",
     walletPrompt: "If your wallet asks for approval, review the request there.",
-    scan: "Scan this code with your wallet to connect.",
+    scan: "Scan with your wallet, then approve the connection.",
     multipleConnections: "More than one wallet connection was found.",
     empty: "No items were found in this result.",
   },
@@ -109,14 +109,15 @@ export const unavailableExchangeTitle = (context: {requestedChainId: string; req
 export const requestedWalletNetworks = (review: Extract<WalletReview, {kind: "connect"}>): readonly string[] =>
   [review.target.chainId, ...(review.decision.additionalChains ?? [])];
 
-export const walletNamespaceAccountFields = (namespace: WalletNamespace) => {
+export const walletNamespaceAccountFields = (namespace: WalletNamespace, layout: "text" | "card" = "text") => {
   const remaining = new Set(namespace.chains);
   if (namespace.key.includes(":")) remaining.add(namespace.key);
   const rows: (readonly (readonly [string, string])[])[] = [];
   for (const account of namespace.accounts) {
     const chain = walletAccountChain(account);
     remaining.delete(chain);
-    rows.push([[presentationCopy.label.account, account], [presentationCopy.label.network, networkText(chain)]]);
+    rows.push([[presentationCopy.label.account, layout === "card" ? account.slice(chain.length + 1) : account],
+      [presentationCopy.label.network, networkText(chain)]]);
   }
   for (const chain of remaining) rows.push([[presentationCopy.label.network, networkText(chain)]]);
   return rows;
@@ -141,7 +142,6 @@ export interface StatusCopy { readonly label: string; readonly message: string; 
 const state = (label: string, message: string, role: PresentationRole = "pending"): StatusCopy => ({ label, message, role });
 export const statusCopy = Object.freeze({
   loading: state("Loading…", `${productDisplayName} is loading this result.`),
-  decision: state("Your decision is needed", "Check the details before continuing."),
   notSubmitted: state("Not submitted", "This request has not been submitted. Use the original request card to continue.", "unavailable"),
   inputUnavailable: state("Not submitted", "This request has not been submitted. Input is unavailable in this card.", "unavailable"),
   submitting: state("Submitting…", `${productDisplayName} is submitting this request.`),
@@ -283,6 +283,13 @@ export const robinhoodStatusText = (status: import("../registry/client.js").Offi
 export const exactDataText = (value: unknown): string => canonicalJsonStringify(captureCanonicalJson(value))
   .replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}\u007f-\u009f\u2028\u2029]/gu, character =>
     character.split("").map(unit => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`).join(""));
+
+const cardMonths = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+export const cardTimeText = (timestamp: string): string => {
+  const end = timestamp.endsWith(".000Z") ? 19 : -1;
+  const month = cardMonths[Number(timestamp.slice(5, 7)) - 1];
+  return `${Number(timestamp.slice(8, 10))} ${month} ${timestamp.slice(0, 4)}, ${timestamp.slice(11, end)} UTC`;
+};
 export const failureDetailsFields = (
   error: Pick<ApplicationFailure["error"], "code" | "message"> & Partial<Pick<ApplicationFailure["error"], "issues">>,
 ): readonly (readonly [string, string])[] => [

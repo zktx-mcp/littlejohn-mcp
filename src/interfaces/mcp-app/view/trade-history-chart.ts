@@ -186,7 +186,7 @@ export const createTradeHistoryChartPresentation = (
   container.setAttribute("role", "img");
   container.setAttribute(
     "aria-label",
-    `${label}. Price candles above and ${historyCurrencyUnits(series).quote} quote volume below share the requested time range from ${series.requestedStart} inclusive to ${series.requestedEnd} exclusive. Dashed vertical boundaries mark those exact bounds. Partial candles remain complete stored natural intervals and may include activity outside represented request bounds. Exact values and gaps are available in ${copy.label.chartData}.`,
+    `${label}. Price candles above and ${historyCurrencyUnits(series).quote} quote volume below share the requested time range from ${series.requestedStart} inclusive to ${series.requestedEnd} exclusive. Dashed vertical boundaries mark those exact bounds. Partial candles remain complete stored natural intervals and may include activity outside represented request bounds. Open ${copy.label.details} to find exact values and gaps under ${copy.label.chartData}.`,
   );
   const requestStartBoundary = element("span", "chart-request-boundary chart-request-start");
   requestStartBoundary.setAttribute("aria-hidden", "true");
@@ -334,17 +334,19 @@ export const mountTradeHistoryChart = (
   const openTradingView = (): void => {
     if (disposed || linkController.signal.aborted) return;
     description.openLink.disabled = true;
-    showLinkStatus("Waiting for the Host to open TradingView.");
+    showLinkStatus("Opening TradingView…");
     void app.openLink({ url: tradingViewUrl }, { signal: linkController.signal })
       .then((result) => {
         if (disposed) return;
-        showLinkStatus(result.isError === true
-          ? `The Host did not open the link. Use the visible URL: ${tradingViewUrl}`
-          : "The Host accepted the TradingView link request.");
+        if (result.isError === true) showLinkStatus(`The app did not open the link. Use the visible URL: ${tradingViewUrl}`);
+        else {
+          description.linkStatus.textContent = "";
+          description.linkStatus.hidden = true;
+        }
       })
       .catch(() => {
         if (disposed || linkController.signal.aborted) return;
-        showLinkStatus(`The Host could not open the link. Use the visible URL: ${tradingViewUrl}`);
+        showLinkStatus(`The app could not open the link. Use the visible URL: ${tradingViewUrl}`);
       })
       .finally(() => {
         if (!disposed) description.openLink.disabled = false;
@@ -359,7 +361,7 @@ export const mountTradeHistoryChart = (
     canOpenLinks = app.getHostCapabilities()?.openLinks !== undefined;
   } catch {
     showLinkStatus(
-      `The Host link capability could not be verified. Use the visible URL: ${tradingViewUrl}`,
+      `The app's link support could not be verified. Use the visible URL: ${tradingViewUrl}`,
     );
   }
   if (canOpenLinks) {

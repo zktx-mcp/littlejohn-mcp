@@ -8,7 +8,7 @@ import type { PoolPriceReadReason } from "../protocols/pool-price-contract.js";
 
 const reasonLabels: Record<PoolPriceReadReason, string> = readReasonCopy;
 
-export const poolPriceStatusText = (row: PricedPool): string => row.status === "verified" ? "Verified pool price"
+export const poolPriceStatusText = (row: PricedPool): string => row.status === "verified" ? "Pool state verified"
   : row.status === "unsupported" ? readReasonCopy.unsupportedPool
     : reasonLabels[row.reason];
 export const poolPriceValueText = (row: PricedPool, quote: string): string => {
@@ -38,7 +38,8 @@ export const poolPriceFeeText = (row: PricedPool, market: ReturnType<typeof mark
 export const marketPriceLimitations = Object.freeze([poolSpotPriceScope, copy.scope.pools]);
 
 export const poolPriceFields = (row: PricedPool, market: ReturnType<typeof marketPriceLabels>, block: ChainAnchor) => {
-  const fields: [string, string][] = [
+  type PriceField = [string, string];
+  const fields: [price: PriceField, status: PriceField, fee: PriceField, ...basis: PriceField[]] = [
     [copy.label.price, poolPriceValueText(row, market.quote)],
     [copy.label.status, poolPriceStatusText(row)],
     [copy.label.poolFee, poolPriceFeeText(row, market)],

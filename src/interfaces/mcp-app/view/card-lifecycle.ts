@@ -38,7 +38,7 @@ import { createPresentationLifecycle } from "./presentation-lifecycle.js";
 
 type RequestDescription = {
   decision: CanonicalJson | undefined;
-  readonly label: string;
+  readonly label: string | null;
   readonly destructive: boolean;
 } & (
   | { readonly kind: "signing"; readonly signing: SigningResponseContext; readonly expiresAt: string }
@@ -144,7 +144,12 @@ export const mountCard = async (
     if (description !== undefined) description.decision = undefined;
     description = undefined; clearTimer();
   };
+  const resumeConnection = (): void => {
+    if (document.visibilityState !== "hidden" && description?.label === null) wakeObservation?.();
+  };
+  document.addEventListener("visibilitychange", resumeConnection);
   signal.addEventListener("abort", () => {
+    document.removeEventListener("visibilitychange", resumeConnection);
     releaseDecision(); wakeObservation?.(); view.dispose();
     if (signal.reason === cardViewInvalidated) {
       root.querySelectorAll<HTMLButtonElement | HTMLSelectElement>("button, select").forEach(control => { control.disabled = true; });
@@ -292,6 +297,15 @@ export const mountCard = async (
       fail();
     }
   };
+  const appendCardControl = (node: HTMLElement, key: "discard" | "stop", label: string): void => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "action secondary";
+    button.dataset["cardControl"] = key;
+    button.textContent = label;
+    button.addEventListener("click", () => { button.disabled = true; void stop(key); }, { once: true });
+    node.append(button);
+  };
   const showDirectOutcome = (outcome: DirectOutcome, reply: CallToolResult): Promise<void> => {
     if (article === undefined || signal.aborted || hasConclusiveDirectResult()) return Promise.resolve();
     const saved = displayed?.kind === "state" && displayed.complete ? displayed.delivery.presentation : undefined;
@@ -388,9 +402,10 @@ export const mountCard = async (
       if (!outcome.ok) {
         submissionIssue = outcome.issue;
         if (outcome.issue.kind === "application" && current?.presentation.state.mode === "interactive") {
-          decisionStarted = false;
+          if (request.label === null) actionPending = false;
+          else decisionStarted = false;
           await readState("read");
-          if (!signal.aborted && article !== undefined && !readFailed) article.querySelector(".operation-region")?.append(renderViewIssue(outcome.issue));
+          if (request.label !== null && !signal.aborted && article !== undefined && !readFailed) article.querySelector(".operation-region")?.append(renderViewIssue(outcome.issue));
         } else if (!hasSavedOutcome(current?.presentation.state.record)) {
           fail(outcome.issue);
         }
@@ -457,7 +472,8 @@ export const mountCard = async (
     if (hasConclusiveDirectResult()) return;
     // Identical DB data can require different controls or submission notices.
     // These request facts describe this display, never a persisted transition.
-    const fingerprint = canonicalJsonStringify(captureCanonicalJson({ delivery, controlPending,
+    const walletReviewVisible = next.display.kind === "decision" && record.kind === "wallet" && document.visibilityState !== "hidden";
+    const fingerprint = canonicalJsonStringify(captureCanonicalJson({ delivery, controlPending, walletReviewVisible,
       submission: next.display.kind === "decision" && decisionStarted ? (actionPending ? "pending" : "settled") : null }));
     const previous = displayed?.kind === "state" ? displayed : undefined;
     if (previous?.complete && previous.fingerprint === fingerprint) {
@@ -482,10 +498,10 @@ export const mountCard = async (
         if (article === undefined) throw new TypeError("The original decision display is required.");
         const notice = actionPending
           ? renderStatus(statusCopy.submitting)
-          : renderStatus(statusCopy.actionUnknown);
+          : submissionIssue?.kind === "application" ? renderViewIssue(submissionIssue) : renderStatus(statusCopy.actionUnknown);
         if (!actionPending) {
-          if (submissionIssue?.kind === "application") notice.append(renderViewIssue(submissionIssue));
           appendSavedRead(notice);
+          if (!controlPending && next.actions.includes("discard")) appendCardControl(notice, "discard", copy.action.closeRequest);
         }
         replaceOperationRegion(article, notice);
         displayed = { kind: "state", delivery, complete: true, fingerprint };
@@ -498,10 +514,16 @@ export const mountCard = async (
       if (next.actions.includes("confirm")) {
         description = describeRequest(admitted, next.selection, record.expiresAt);
         const request = description;
+        if (request.label === null) {
+          displayed = { kind: "state", delivery, complete: true, fingerprint };
+          if (document.visibilityState !== "hidden") submit();
+          return;
+        }
         const selectionControls = request.kind === "wallet_selection"
           ? renderWalletAccountControls(request.initial, next.selection!, request.expiresAt)
           : undefined;
-        const controls = selectionControls ?? renderReviewControls(request.label, request.destructive, request.kind === "signing" || request.kind === "transaction" ? null : request.expiresAt);
+        const controlsDeadline = request.kind === "operation" && request.operation.domain === "wallet" ? request.expiresAt : null;
+        const controls = selectionControls ?? renderReviewControls(request.label, request.destructive, controlsDeadline);
         controls.dismiss.textContent = copy.action.closeRequest;
         replaceOperationRegion(article, controls.node);
         controls.accept.addEventListener("click", () => {
@@ -515,7 +537,8 @@ export const mountCard = async (
           submit();
         });
         controls.dismiss.addEventListener("click", () => { void stop("discard"); }, { once: true });
-        if (request.kind !== "wallet_selection") controls.accept.disabled = controlPending;
+        controls.accept.disabled = controlPending ||
+          (request.kind === "wallet_selection" && selectionControls?.selectedAccount() === undefined);
         controls.dismiss.disabled = controlPending;
       } else {
         description = undefined;
@@ -558,7 +581,10 @@ export const mountCard = async (
     if (next.display.kind === "operation") {
       const node = renderCardOperation(next.display.value, delivery.qr?.qr);
       if (next.display.value.kind !== "wallet" || isWalletOperationTerminalState(next.display.value.state)) presentTerminalResult(article, node);
-      else replaceOperationRegion(article, node);
+      else {
+        const progress = replaceOperationRegion(article, node);
+        if (delivery.qr !== undefined) article.querySelector(":scope > .request-facts")?.before(progress);
+      }
       if (next.display.value.kind === "wallet" && isWalletOperationTerminalState(next.display.value.state) &&
           !hasDecisionFacts && next.display.review === undefined) {
         displayed = {kind: "state", delivery, complete: false};
@@ -570,11 +596,8 @@ export const mountCard = async (
       appendSavedRead(article.querySelector<HTMLElement>(".operation-region") ?? article);
     }
     if (next.actions.includes("stop") && !controlPending) {
-      const button = document.createElement("button"); button.type = "button"; button.className = "action secondary";
-      button.dataset["cardControl"] = "stop";
-      button.textContent = record.kind === "wallet" ? copy.action.cancelConnection : copy.action.stopWaiting;
-      button.addEventListener("click", () => { button.disabled = true; void stop("stop"); }, { once: true });
-      article.querySelector(".operation-region")?.append(button);
+      const progress = article.querySelector<HTMLElement>(".operation-region");
+      if (progress !== null) appendCardControl(progress, "stop", record.kind === "wallet" ? copy.action.cancelConnection : copy.action.stopWaiting);
     }
     displayed = { kind: "state", delivery, complete: true, fingerprint };
   };

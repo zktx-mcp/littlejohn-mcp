@@ -797,6 +797,34 @@ describe("shared direct exchange flow", () => {
 });
 
 describe("exchange observation production", () => {
+  it("shows the exact official asset name in a card without changing the Review text", async () => {
+    const fixture = createExchangeFixture("swap", false, undefined, "STOCK");
+    try {
+      const observed = await observeFixtureExchange(fixture.deps, fixture.input, new AbortController().signal, fixture.permission);
+      if (!observed.ok) throw new Error(observed.error.code);
+      const review = createReadyExchangeReview(observed.review, observed.expectedEffect);
+      if (!("stockTokenAddress" in fixture.input.request)) throw new Error("Stock Token request required.");
+      const token = fixture.input.request.stockTokenAddress;
+      const sections = exchangeReviewSections(review, "card");
+      const primary = transactionSectionsText(sections.filter(section => !section.details));
+      const rows = new Map(sections.find(section => section.tableLabel === "Swap review")?.fields);
+      expect(rows.get("Expected to receive")).toBe("20 STOCK");
+      expect(rows.get("Receive at least")).toBe("19 STOCK");
+      expect(rows.has("Token address")).toBe(false);
+      expect(rows.get("Available until")).toBe("8 Sep 2026, 00:05:00 UTC");
+      expect(rows.get("Recipient")).toBe("Your account");
+      expect(primary).not.toContain("Simulation returned at block");
+      const details = transactionSectionsText(sections.filter(section => section.details));
+      expect(details).toContain("Simulation returned at block");
+      expect(details).toContain(`Token address: ${token}`);
+      expect(details).toContain(`Available until: ${fixture.input.actionExpiresAt}`);
+      const originalText = transactionSectionsText(exchangeReviewSections(review));
+      expect(originalText).not.toContain("Expected to receive:");
+      expect(originalText).toContain(`Receive at least 19 Token ${token}.`);
+      expect(originalText).not.toContain("Receive at least 19 STOCK.");
+    } finally { await fixture.close(); }
+  });
+
   it("reserves bounded private material, consumes the exact Review once, and removes it on expiry or close", async () => {
     const test = createExchangeFixture();
     const store = createRequestReviewMaterialStore(test.deps.clock);
@@ -959,3 +987,4 @@ describe("exchange observation production", () => {
     } finally { await test.close(); }
   });
 });
+import { exchangeReviewSections, transactionSectionsText } from "../../src/interfaces/exchange-presentation.js";

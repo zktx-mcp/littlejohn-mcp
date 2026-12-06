@@ -174,6 +174,18 @@ describe("direct App signature delivery", () => {
       const before = test.storedCard();
       const livePath = `/api/v1/internal/control/reviews/presentations/${test.review.operationId}`;
       expect(test.nativePaths).toContain(livePath);
+      const facts = document.querySelector(".request-facts")!;
+      expect(facts.querySelector("h2 + .field-value")?.textContent).toBe(message);
+      expect(facts.querySelector("h2 + .field-value + dl")).not.toBeNull();
+      const bytes = facts.querySelector("details")!;
+      const detailValues = new Map([...bytes.querySelectorAll("dt")].map(field =>
+        [field.textContent, field.nextElementSibling?.textContent]));
+      const payload = detailValues.get("Data to sign");
+      expect(JSON.parse(payload!)).toEqual({kind: "personal", encoding: "utf8", value: message});
+      expect(bytes.querySelector("summary")?.textContent).toBe("Signing details");
+      expect(bytes.open).toBe(false);
+      expect(detailValues.get("Message bytes")).toBe(`0x${Buffer.from(message, "utf8").toString("hex")}`);
+      expect(detailValues.get("Available until")).toBe(test.review.actionExpiresAt);
       test.interruptNextControl("discard", "not_sent");
       fireEvent.click([...document.querySelectorAll("button")].find((node) => node.textContent === "Close request")!);
       await vi.waitFor(() => expect(document.body.textContent).toContain("runtime_state_unavailable"));

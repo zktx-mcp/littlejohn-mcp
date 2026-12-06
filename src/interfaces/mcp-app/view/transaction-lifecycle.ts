@@ -17,7 +17,7 @@ export const mountTransactionResult = (
     const node = renderWalletTransactionOutcome(result.outcome);
     if (result.outcome.status === "delivery_unknown") replaceOperationRegion(article, node);
     else presentTerminalResult(article, node);
-  } else presentTerminalResult(article, renderTransactionSections(exchangeReviewSections(result.review)));
+  } else presentTerminalResult(article, renderTransactionSections(exchangeReviewSections(result.review, "card")));
   if (result.kind === "wallet_result" && result.outcome.status === "hash_returned" && result.outcome.recording === "recorded") {
     const {transactionHash, lookup} = result.outcome;
     const input = { account, transactionHash };
@@ -39,7 +39,7 @@ export const mountTransactionResult = (
           article.querySelector(".operation-region")?.append(renderReadFailure("details", undefined));
           return;
         }
-        const sections = transactionRecordSections(admitted.value);
+        const sections = transactionRecordSections(admitted.value, "card");
         presentTerminalResult(article, renderTransactionSections(lookup === "failed"
           ? [...sections, {title: "Initial chain lookup", lines: [walletReceiptLookupText(lookup)]}]
           : sections));

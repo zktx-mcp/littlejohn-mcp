@@ -38,7 +38,7 @@ export type ReviewContext =
       domain: "wallet";
       review: WalletReview;
       action: OperationToolContract;
-      acceptLabel: string;
+      acceptLabel: string | null;
       destructive: boolean;
     }>
   | Readonly<{
@@ -46,7 +46,7 @@ export type ReviewContext =
       review: TokenSelectionReview;
       action: OperationToolContract;
       acceptLabel: string;
-      destructive: boolean;
+      destructive: false;
     }>;
 
 const sameCanonicalValue = (left: unknown, right: unknown): boolean =>
@@ -99,7 +99,7 @@ export const operationReviewContext = (admitted: AdmittedPresentation): ReviewCo
       domain: "wallet",
       review: result.review,
       action,
-      acceptLabel: result.review.kind === "connect" ? copy.action.connect : copy.action.disconnect,
+      acceptLabel: result.review.kind === "connect" ? null : copy.action.disconnect,
       destructive: result.review.kind === "disconnect",
     });
   }
@@ -113,7 +113,7 @@ export const operationReviewContext = (admitted: AdmittedPresentation): ReviewCo
       review: result.review,
       action,
       acceptLabel: result.review.kind === "add" ? copy.action.showToken : copy.action.hideToken,
-      destructive: result.review.kind === "remove",
+      destructive: false,
     });
   }
   return undefined;

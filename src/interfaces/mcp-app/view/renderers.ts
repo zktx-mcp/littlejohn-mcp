@@ -1,6 +1,6 @@
-import { unavailableExchangeTitle, presentationCopy as copy, statusCopy, connectionCopy, connectionStatusCopy, walletOperationCopy, failureCopy, failureDetailsFields, visibilityText, networkText, requestedWalletNetworks, walletNamespaceAccountFields, robinhoodStatusText, permissionText, tokenTextIssue, freshnessText, coverageText, addressCodeCopy, savedSignatureText, type StatusCopy, type PresentationRole } from "../../presentation-copy.js";
+import { unavailableExchangeTitle, presentationCopy as copy, statusCopy, connectionCopy, connectionStatusCopy, walletOperationCopy, failureCopy, failureDetailsFields, visibilityText, networkText, requestedWalletNetworks, walletNamespaceAccountFields, robinhoodStatusText, permissionText, tokenTextIssue, addressCodeCopy, savedSignatureText, cardTimeText, type StatusCopy, type PresentationRole } from "../../presentation-copy.js";
 import { projectAccountAssetCollectionView, officialSnapshotStatusText } from "../../account-assets-presentation.js";
-import { selectionTargetFields, selectionAccountFields, tokenReviewPresentation } from "../../token-presentation.js";
+import { selectionAccountFields, tokenReviewPresentation } from "../../token-presentation.js";
 import type { ViewIssue } from "./tool-result.js";
 import {
   marketPriceLabels, poolPriceFields,
@@ -9,8 +9,8 @@ import {
 import type { ApplicationFailure } from "../../../core/client.js";
 import { receiptApplicationContracts } from "../../../receipt-activity/application-contracts.js";
 import { exchangeReviewSections, transactionLookupSections, transactionRecordSections, transactionListSections, type TransactionPresentationSection } from "../../exchange-presentation.js";
-import { signingReviewFields, signingOutcomeText } from "../../signing-presentation.js";
-import { walletOutcomePresentation } from "../../exchange-presentation.js";
+import { signingReviewPresentation, signingOutcomeText } from "../../signing-presentation.js";
+import { walletOutcomePresentation, walletReceiptLookupText } from "../../exchange-presentation.js";
 import { cardErrorRegistry, type CardRecord, type CardOperationProjection } from "../card-contract.js";
 import type { SigningOutcome } from "../../../review/signing-contracts.js";
 import {addressInspectCapability, type AddressInspectData} from "../../../chain/read-contracts.js";
@@ -52,7 +52,7 @@ import {
   type PresentationContractResult,
 } from "../registry.js";
 import {
-  historyCurrencyUnits, tradeHistoryCoverageMeaning, stockTokenTradeCoverageLimitationLabel,
+  historyCurrencyUnits, tradeHistoryCoverageMeaning,
   stockTokenTradeHistoryLabel,
   stockTokenTradeHistoryNoTradeLabel,
   stockTokenTradeHistoryPeriodLabel,
@@ -82,12 +82,13 @@ type SummaryField = readonly [label: string, value: string, evidenceRole?: Evide
 
 interface PresentationRenderContext {
   readonly normalizedInput?: CanonicalJson;
+  readonly walletQr?: WalletQrMatrix;
   registerTradeHistoryChart(description: TradeHistoryChartMountDescription): void;
 }
 
-const appendField = (list: HTMLDListElement, [label, value, evidenceRole]: SummaryField): void => {
-  const rendered = element("dd", evidenceRole === undefined ? "field-value" : `field-value status-${evidenceRole}`);
-  if ([copy.label.account, copy.label.token, copy.label.tokenAddress, copy.label.transactionHash].some(subject => subject === label) && /^0x[0-9a-f]+$/iu.test(value)) {
+const setFieldValue = (rendered: HTMLElement, label: string, value: string): void => {
+  if ([copy.label.account, copy.label.accountToUse, copy.label.token, copy.label.tokenAddress, copy.label.transactionHash,
+    copy.label.recipient, copy.label.spender, copy.label.replacesTransaction, "Address"].some(subject => subject === label) && /^0x[0-9a-f]+$/iu.test(value)) {
     const identifier = element("span", "identifier");
     identifier.tabIndex = 0;
     identifier.title = value;
@@ -96,6 +97,11 @@ const appendField = (list: HTMLDListElement, [label, value, evidenceRole]: Summa
     identifier.append(preview, element("span", "identifier-full", value));
     rendered.append(identifier);
   } else rendered.textContent = value;
+};
+
+const appendField = (list: HTMLDListElement, [label, value, evidenceRole]: SummaryField): void => {
+  const rendered = element("dd", evidenceRole === undefined ? "field-value" : `field-value status-${evidenceRole}`);
+  setFieldValue(rendered, label, value);
   list.append(element("dt", "field-label", label), rendered);
 };
 
@@ -103,6 +109,21 @@ const summary = (fields: readonly SummaryField[]): HTMLDListElement => {
   const list = element("dl", "summary-grid");
   for (const field of fields) appendField(list, field);
   return list;
+};
+
+const factsTable = (label: string, fields: readonly SummaryField[]): HTMLTableElement => {
+  const table = element("table", "facts-table");
+  table.setAttribute("aria-label", label);
+  const body = table.createTBody();
+  for (const [field, value, evidenceRole] of fields) {
+    const row = body.insertRow();
+    const heading = element("th", "field-label", field);
+    heading.scope = "row";
+    const cell = element("td", evidenceRole === undefined ? "field-value" : `field-value status-${evidenceRole}`);
+    setFieldValue(cell, field, value);
+    row.append(heading, cell);
+  }
+  return table;
 };
 
 const exactRationalText = (value: Readonly<{
@@ -199,6 +220,12 @@ const disclosure = (
   return details;
 };
 
+const appendDetails = (output: HTMLElement | DocumentFragment, details: readonly HTMLDetailsElement[]): void => {
+  const [only] = details;
+  if (only === undefined) return;
+  output.append(details.length === 1 ? only : disclosure(copy.label.details, details));
+};
+
 const deferredDisclosure = (
   label: string,
   content: () => readonly HTMLElement[],
@@ -217,7 +244,6 @@ const deferredDisclosure = (
 const appendCapabilityContext = <Data>(
   output: DocumentFragment,
   result: CapabilitySuccess<Data>,
-  limitations: readonly string[] = [],
 ): void => {
   if (result.evidence.coverage.status !== "complete") {
     output.append(summary([[
@@ -227,7 +253,6 @@ const appendCapabilityContext = <Data>(
     ]]));
   }
   appendWarnings(output, result.warnings.map((warning) => warning.message));
-  appendNotices(output, "Limitations", limitations);
 };
 
 const exactValueTable = (
@@ -273,33 +298,41 @@ const tradeHistoryValues = (series: StockTokenTradeHistoryAvailableData): HTMLTa
 };
 
 const renderAccountAssets = (value: AccountAssetCollectionSuccess): DocumentFragment => {
-  const view = projectAccountAssetCollectionView(value);
+  const view = projectAccountAssetCollectionView(value, "card");
   const output = document.createDocumentFragment();
-  output.append(summary([[copy.label.account, view.account.address], [copy.label.network, networkText(view.account.chainId)], [copy.label.balance, view.nativeBalance]]),
-    element("p", "supporting-copy", copy.scope.selectedTokens));
+  output.append(factsTable(copy.title.accountBalances, [[copy.label.account, view.account.address], [copy.label.network, networkText(view.account.chainId)], [copy.label.balance, view.nativeBalance]]));
   for (const explanation of view.balanceExplanations) output.append(element("p", "supporting-copy", explanation));
   const list = element("ul", "item-list");
+  const details: HTMLDetailsElement[] = [];
+  const counts = new Map<string, number>();
+  for (const {identity} of view.assets) counts.set(identity.label, (counts.get(identity.label) ?? 0) + 1);
   for (const asset of view.assets) {
+    const {label, address} = asset.identity;
+    const title = (counts.get(label) ?? 0) > 1 ? `${label} · ${address}` : label;
     const item = element("li", "item");
-    item.append(element("h2", "section-title", asset.identity.label), summary([
+    item.append(element("h2", "section-title", title), factsTable(title, [
       ...asset.quantity.fields,
-      [copy.label.tokenAddress, asset.identity.address],
       ...(asset.classification.kind === "robinhood_stock_token" ? [[copy.label.robinhoodAssetStatus, asset.classification.status] as const] : []),
-      ...(asset.classification.label === null ? [] : [[copy.label.officialListing, asset.classification.label] as const]),
     ]));
     for (const limitation of asset.quantity.limitations) item.append(element("p", "supporting-copy", limitation));
     for (const warning of asset.identity.warnings) item.append(element("p", "supporting-copy", warning));
-    if (asset.classification.limitation !== null) item.append(element("p", "supporting-copy", asset.classification.limitation));
-    if (asset.quantity.details.length > 0) item.append(disclosure(copy.label.assetDetails, asset.quantity.details.flatMap(group => [
-      ...(group.title === null ? [] : [element("h3", "section-title", group.title)]), summary(group.fields),
-    ])));
+    details.push(disclosure(title, [
+      ...asset.quantity.details.flatMap(group => [
+        ...(group.title === null ? [] : [element("h3", "section-title", group.title)]), summary(group.fields),
+      ]),
+      summary([[copy.label.tokenAddress, asset.identity.address],
+        ...(asset.classification.label === null ? [] : [[copy.label.officialListing, asset.classification.label] as const])]),
+      ...(asset.classification.limitation === null ? [] : [element("p", "supporting-copy", asset.classification.limitation)]),
+    ]));
     list.append(item);
   }
   output.append(list);
   if (view.assets.length === 0) output.append(element("p", "supporting-copy", copy.scope.empty));
   if (view.nextCursor !== null) output.append(element("p", "supporting-copy", copy.scope.moreItems));
-  output.append(disclosure(copy.label.dataSource, [summary([[copy.label.asOf, view.block.blockTimestamp], [copy.label.block, view.block.blockNumber],
-    ...(view.viewRevision.officialSnapshotStatus === "not_applicable" ? [] : [[copy.label.officialListing, officialSnapshotStatusText(view.viewRevision)] as const])])]));
+  details.push(disclosure(copy.label.dataSource, [summary([[copy.label.asOf, view.block.blockTimestamp], [copy.label.block, view.block.blockNumber],
+    ...(view.viewRevision.officialSnapshotStatus === "not_applicable" ? [] : [[copy.label.officialListing, officialSnapshotStatusText(view.viewRevision)] as const])]),
+    element("p", "supporting-copy", copy.scope.selectedTokens)]));
+  appendDetails(output, details);
   return output;
 };
 
@@ -331,18 +364,22 @@ const renderAddressInspection = (result: AddressInspectionResult): DocumentFragm
   const data = result.data;
   const output = document.createDocumentFragment();
   const answer = addressCodeCopy[data.status];
-  output.append(summary([[copy.label.account, data.address], [copy.label.network, networkText(data.block.chainId)]]), element("h2", "section-title", answer.label), element("p", "supporting-copy", answer.message));
+  output.append(element("h2", "section-title", answer.label),
+    summary([["Address", data.address], [copy.label.network, networkText(data.block.chainId)]]));
+  const contractFields: SummaryField[] = [];
   if (data.status === "runtime_code_observed") {
     const analysis = data.analysis;
     const functions = analysis.declaredFunctions.status === "observed" ? analysis.declaredFunctions.signatures.join("\n")
       : `${copy.label.unavailable}: ${contractControlFailureLabels[analysis.declaredFunctions.reason]}`;
-    output.append(disclosure(copy.label.contractDetails, [summary([
+    contractFields.push(
       [copy.label.proxy, contractProxyText(analysis.proxy)], [copy.label.declaredFunctions, functions],
       [copy.label.owner, contractControlText(analysis.controls.owner)], [copy.label.pauseStatus, contractControlText(analysis.controls.paused)],
       [copy.label.administrator, contractControlText(analysis.controls.defaultAdmins)], [copy.label.block, analysis.block.blockNumber],
-    ])]));
-  } else output.append(disclosure(copy.label.contractDetails, [summary([[copy.label.block, data.block.blockNumber]])]));
-  appendCapabilityContext(output, result, addressScopeLimitations);
+    );
+  } else contractFields.push([copy.label.block, data.block.blockNumber]);
+  appendCapabilityContext(output, result);
+  appendDetails(output, [disclosure(copy.label.contractDetails, [summary(contractFields)]),
+    disclosure(copy.label.limitations, [element("p", "supporting-copy", answer.message), noticeList("Limitations", addressScopeLimitations)])]);
   return output;
 };
 
@@ -353,17 +390,11 @@ const renderStockTokenTradeHistory = (
   const value = result.data;
   const output = document.createDocumentFragment();
   const label = stockTokenTradeHistoryLabel(value);
-  output.append(summary([
-    [copy.label.network, networkText(result.meta.chainId)],
-    [copy.label.token, label],
-    [copy.label.requestedPeriod, stockTokenTradeHistoryPeriodLabel(value.period) +
-      (value.status === "available" ? `\n${value.requestedStart} to ${value.requestedEnd}` : "")],
-  ]));
-  const unit = value.status === "available" ? `Trades in ${historyCurrencyUnits(value).quote}`
-    : "market" in value ? "Trades in USDC" : "chainId" in value ? undefined : copy.chart.unit;
-  if (unit) output.append(element("p", "supporting-copy", unit));
+  const period = stockTokenTradeHistoryPeriodLabel(value.period);
+  const network = networkText(result.meta.chainId);
   if (value.status === "unavailable") {
     const reason = stockTokenTradeHistoryUnavailableReason(value);
+    output.append(element("h2", "section-title", `${label} · ${period} · ${network}`));
     output.append(summary([
       [copy.label.status, copy.label.unavailable, "unavailable"],
       ["Reason", stockTokenTradeHistoryUnavailableReasonLabel(reason)],
@@ -379,126 +410,195 @@ const renderStockTokenTradeHistory = (
             ] as SummaryField,
             ...(!("root" in value.archive)
               ? []
-              : [[copy.label.publishedThrough, value.archive.root.currentUntil.timestamp] as SummaryField]),
+              : [["Data through", cardTimeText(value.archive.root.currentUntil.timestamp)] as SummaryField]),
           ]
         : []),
     ]));
+    const details: HTMLDetailsElement[] = [];
     if ("archive" in value) {
-      output.append(element("p", "supporting-copy", freshnessText(value.freshness, result.meta.evaluatedAt)));
-      output.append(disclosure(copy.label.dataSource, [summary([[copy.label.dataLimits, "scope" in value.archive ? value.archive.scope : "selected_period"]])]));
+      const scope = "scope" in value.archive ? value.archive.scope : "selected_period";
+      const scopeLabels = {catalog_root: "History catalog", selected_base: "Selected asset", selected_period: "Requested period"};
+      output.append(summary([["Checked", scopeLabels[scope]]]));
+      details.push(disclosure(copy.label.dataSource, [summary([
+        [copy.label.dataLimits, scope],
+        ...(!("root" in value.archive) ? [] : [[copy.label.publishedThrough, value.archive.root.currentUntil.timestamp] as const]),
+        [copy.label.asOf, result.meta.evaluatedAt],
+      ])]));
     }
     if ("officialAsset" in value) {
-      output.append(disclosure(copy.label.assetDetails, [summary([
+      details.push(disclosure(copy.label.assetDetails, [summary([
         [copy.label.tokenAddress, value.officialAsset.member.contractAddress],
       ])]));
     }
+    appendDetails(output, details);
     return output;
   }
 
-  output.append(summary([
-        [copy.label.freshness, value.freshness === "current" ? "Current" : "Stale", value.freshness],
-    [copy.label.publishedThrough, value.archive.root.currentUntil.timestamp],
-    [copy.label.coverage, value.coverage.status === "complete" ? "Complete" : "Partial", value.coverage.status],
-    [copy.label.availablePeriod, stockTokenTradeHistoryRequestedCoverageLabel(value)],
-  ]));
-  if (value.coverage.limitations.length > 0) {
-    output.append(noticeList(
-      "Limitations",
-      [...value.coverage.limitations.map(stockTokenTradeCoverageLimitationLabel),
-        ...(value.coverage.gaps ?? []).map(gap => `No published data: ${gap.fromTimestamp} to ${gap.untilTimestamp}`)],
-    ));
+  const { base, quote } = historyCurrencyUnits(value);
+  output.append(element("h2", "section-title", `${base}/${quote} · ${period} · ${network}`));
+  const dataStatus = element("p", "supporting-copy");
+  dataStatus.append(
+    element("span", `status-${value.freshness}`, value.freshness === "current" ? "Current" : "Stale"),
+    " · ",
+    element("span", `status-${value.coverage.status}`, `${coverageLabels[value.coverage.status]} coverage`),
+    ` · Data through ${cardTimeText(value.archive.root.currentUntil.timestamp)}`,
+  );
+  output.append(dataStatus);
+  const limitations = value.coverage.limitations;
+  const before = limitations.includes("before_published_coverage");
+  const after = limitations.includes("after_published_coverage");
+  if (before || after) {
+    const boundary = before && after ? "the start and end" : before ? "the start" : "the end";
+    output.append(element("p", "supporting-copy", `Published data is missing at ${boundary} of this period.`));
+  }
+  for (const gap of value.coverage.gaps ?? []) {
+    output.append(element("p", "supporting-copy", `No published data from ${cardTimeText(gap.fromTimestamp)} to ${cardTimeText(gap.untilTimestamp)}.`));
   }
   const noTrade = stockTokenTradeHistoryNoTradeLabel(value);
-  if (noTrade !== undefined) output.append(element("p", "supporting-copy", noTrade));
+  if (noTrade !== undefined) output.append(element("p", "supporting-copy", value.coverage.status === "complete"
+    ? noTrade : "Trade activity could not be confirmed for the full period."));
   const requestCutWarning = stockTokenTradeHistoryRequestCutCandleWarning(value);
   if (requestCutWarning !== undefined) {
     output.append(noticeList("Warnings", [requestCutWarning]));
   }
 
-  output.append(element("p", "supporting-copy", freshnessText(value.freshness, result.meta.evaluatedAt)),
-    element("p", "supporting-copy", coverageText(value.coverage.status, true)));
-
   const chart = createTradeHistoryChartPresentation(
     value,
-    `${label} · ${unit}`,
+    `${label} · Trades in ${quote}`,
   );
   context.registerTradeHistoryChart(chart.mount);
   output.append(chart.node);
-  output.append(disclosure(copy.label.assetDetails, [summary([
-    ["market" in value ? "Base asset" : copy.label.tokenAddress, "market" in value ? "Native ETH" : value.officialAsset.member.contractAddress],
-    [`${historyCurrencyUnits(value).quote} contract`, "market" in value ? value.market.quoteAsset.address : value.archive.root.usdgAddress],
-    ["Uniswap V4 PoolManager", value.archive.root.poolManager],
-    ["Uniswap V4 Pool IDs", "market" in value ? value.market.poolId : Object.keys(value.archive.pools).join(", ")],
-  ])]));
-  output.append(deferredDisclosure(copy.label.chartData, () => [tradeHistoryValues(value)]));
+  const chartData = deferredDisclosure(copy.label.chartData, () => {
+    const coveredRequest = value.coverage.status === "complete" &&
+      value.coverage.fromTimestamp === value.requestedStart && value.coverage.untilTimestamp === value.requestedEnd;
+    const ranges: SummaryField[] = [[
+      coveredRequest ? "Requested and available period" : copy.label.requestedPeriod,
+      `${value.requestedStart} to ${value.requestedEnd}`,
+    ]];
+    if (!coveredRequest) ranges.push([copy.label.availablePeriod, stockTokenTradeHistoryRequestedCoverageLabel(value)]);
+    return [summary(ranges), tradeHistoryValues(value)];
+  });
   const sources = new Map<string, SummaryField>();
   for (const source of result.evidence.sources) {
     const identity = canonicalJsonStringify(captureCanonicalJson({owner: source.owner, sourceClass: source.sourceClass, reference: source.reference}));
     if (!sources.has(identity)) sources.set(identity, [copy.label.source,
       `${source.owner} · ${source.reference.kind === "public" ? source.reference.uri : source.reference.kind === "configured_rpc" ? source.reference.publicOrigin : source.reference.sourceId}`]);
   }
-  output.append(disclosure(copy.label.dataSource, [summary([[copy.label.asOf, result.meta.evaluatedAt], [copy.label.block, value.block.blockNumber],
-    ...sources.values()])]));
+  appendDetails(output, [
+    disclosure(copy.label.assetDetails, [summary([
+      ["Base asset", label],
+      ...("officialAsset" in value ? [[copy.label.tokenAddress, value.officialAsset.member.contractAddress] as const] : []),
+      [`${quote} contract`, "market" in value ? value.market.quoteAsset.address : value.archive.root.usdgAddress],
+      ["Uniswap V4 PoolManager", value.archive.root.poolManager],
+      ["Uniswap V4 Pool IDs", "market" in value ? value.market.poolId : Object.keys(value.archive.pools).join(", ")],
+    ])]),
+    chartData,
+    disclosure(copy.label.dataSource, [summary([
+      [copy.label.asOf, result.meta.evaluatedAt], [copy.label.publishedThrough, value.archive.root.currentUntil.timestamp],
+      [copy.label.block, value.block.blockNumber], ...sources.values(),
+    ])]),
+  ]);
   return output;
 };
+type TokenNameFact = { status: "available"; value: string } | { status: "unavailable" };
+type TokenNameFacts = Readonly<{ name: TokenNameFact; symbol: TokenNameFact }>;
+
+const tokenCardFields = (address: string, metadata?: TokenNameFacts): SummaryField[] => {
+  const name = metadata?.name.status === "available" ? metadata.name.value : undefined;
+  const symbol = metadata?.symbol.status === "available" ? metadata.symbol.value : undefined;
+  return [[copy.label.token, name ?? symbol ?? address],
+    ...(name !== undefined && symbol !== undefined && name !== symbol ? [[copy.label.symbol, symbol] as const] : [])];
+};
+
 const renderTokenInspection = (result: TokenInspectionSuccess): DocumentFragment => {
   const value = result.data;
   const output = document.createDocumentFragment();
   const unit = value.totalSupply.decimals;
   const symbol = value.metadata.symbol.status === "available" ? value.metadata.symbol.value : "";
   const supply = unit.status === "available" ? formatAmount(value.totalSupply.raw, unit.value) : value.totalSupply.raw === "0" ? "0" : undefined;
-  output.append(summary([[copy.label.tokenAddress, value.asset.address], [copy.label.network, networkText(value.asset.chainId)],
-    [copy.label.name, value.metadata.name.status === "available" ? value.metadata.name.value : copy.label.unavailable],
-    [copy.label.symbol, symbol || copy.label.unavailable],
+  output.append(summary([...tokenCardFields(value.asset.address, value.metadata), [copy.label.network, networkText(value.asset.chainId)],
     [copy.label.totalSupply, supply === undefined ? copy.label.amountUnavailable : `${supply}${symbol === "" ? "" : ` ${symbol}`}`]]));
-  for (const field of ["name", "symbol"] as const) { const text = value.metadata[field]; if (text.status === "unavailable") output.append(element("p", "supporting-copy", tokenTextIssue(field, text.reason))); }
-  if (supply === undefined) output.append(element("p", "supporting-copy", copy.scope.amountUnavailable));
-  output.append(disclosure(copy.label.assetDetails, [summary([
+  const evidence = element("div");
+  const context = document.createDocumentFragment();
+  appendCapabilityContext(context, result);
+  evidence.append(context);
+  appendDetails(output, [disclosure(copy.label.assetDetails, [summary([
+    [copy.label.tokenAddress, value.asset.address],
     ...(supply === undefined ? [[copy.label.rawAmount, value.totalSupply.raw] as SummaryField] : []),
     ["Standards", value.standards.standards.map(entry => `${entry.standardId}: ${tokenStandardStatusLabels[entry.status]}`).join(", ")],
     [copy.label.block, value.analysis.block.blockNumber],
-  ])]));
-  appendCapabilityContext(output, result, tokenScopeLimitations);
+  ])]), disclosure(copy.label.limitations, [evidence, noticeList("Limitations", tokenScopeLimitations),
+    ...(supply === undefined ? [element("p", "supporting-copy", copy.scope.amountUnavailable)] : []),
+    ...(["name", "symbol"] as const).flatMap(field => {
+      const fact = value.metadata[field];
+      return fact.status === "unavailable" ? [element("p", "supporting-copy", tokenTextIssue(field, fact.reason))] : [];
+    })])]);
   return output;
 };
 
 const renderTokenSelection = (value: TokenSelectionDetail): DocumentFragment => {
-  const output = document.createDocumentFragment(); output.append(summary(selectionTargetFields(value.selection.account, value.selection.asset, value.selection.included)), element("p", "supporting-copy", copy.scope.tokenVisibility)); return output;
+  const {selection, historicalInspection} = value;
+  const output = document.createDocumentFragment();
+  output.append(summary([...tokenCardFields(selection.asset.address, historicalInspection?.data.metadata),
+    ["Shown in balances", selection.included ? "Yes" : "No"], ...selectionAccountFields(selection.account)]));
+  appendDetails(output, [disclosure(copy.label.assetDetails, [summary([[copy.label.tokenAddress, selection.asset.address]])])]);
+  return output;
 };
 const renderTokenSelections = (value: TokenSelectionListResult): DocumentFragment => {
   const output = document.createDocumentFragment();
   output.append(summary(selectionAccountFields(value.account)));
   const list = element("ul", "item-list");
-  for (const selection of value.selections) list.append(element("li", "item", `${selection.asset.address} · ${visibilityText(selection.included)}`));
-  output.append(list, element("p", "supporting-copy", value.selections.length === 0 ? copy.scope.empty : copy.scope.tokenVisibility));
+  for (const selection of value.selections) {
+    const item = element("li", "item");
+    setFieldValue(item, copy.label.token, selection.asset.address);
+    item.append(` · ${visibilityText(selection.included)}`);
+    list.append(item);
+  }
+  output.append(list);
+  if (value.selections.length === 0) output.append(element("p", "supporting-copy", copy.scope.empty));
   if (value.nextCursor !== null) output.append(element("p", "supporting-copy", copy.scope.moreItems));
   return output;
 };
 
-const renderWalletNamespaces = (connection: Extract<WalletConnectionData, {status: "connected"}>): DocumentFragment => {
-  const output = document.createDocumentFragment();
+const renderWalletNamespaces = (connection: Extract<WalletConnectionData, {status: "connected"}>, layout: "connection" | "disconnect_review") => {
+  const facts = document.createDocumentFragment();
+  const permissionDetails: SummaryField[] = [];
   for (const namespace of connection.namespaces) {
     const region = element("section", "result-section");
-    const known = namespace.methods.filter(method => Object.hasOwn(copy.permission, method));
-    const other = namespace.methods.filter(method => !Object.hasOwn(copy.permission, method));
-    if (known.length > 0) region.append(summary([[copy.label.approvedPermissions, known.map(permissionText).join(", ")]]));
-    if (other.length > 0) region.append(disclosure(copy.label.connectionDetails, [summary([[copy.label.otherPermissions, other.join(", ")]])]));
-    const accounts = walletNamespaceAccountFields(namespace);
+    const accounts = walletNamespaceAccountFields(namespace, "card");
     for (const fields of accounts) region.append(summary(fields));
     if (accounts.length === 0) region.append(element("p", "supporting-copy", copy.scope.empty));
-    output.append(region);
+    if (layout === "disconnect_review") {
+      const known = namespace.methods.filter(method => Object.hasOwn(copy.permission, method));
+      if (known.length > 0) region.append(summary([[copy.label.approvedPermissions, known.map(permissionText).join(", ")]]));
+    }
+    const supplemental = layout === "connection" ? namespace.methods : namespace.methods.filter(method => !Object.hasOwn(copy.permission, method));
+    if (supplemental.length > 0) permissionDetails.push([
+      namespace.key.includes(":") ? networkText(namespace.key) : namespace.key, supplemental.map(permissionText).join(", "),
+    ]);
+    facts.append(region);
   }
-  return output;
+  return {facts, permissionDetails};
 };
 
 const renderWalletConnection = (result: WalletConnectionResult): DocumentFragment => {
   const value = result.data;
   const status = connectionStatusCopy(value);
   const output = document.createDocumentFragment();
-  output.append(renderStatus(status), summary([[copy.label.asOf, result.meta.evaluatedAt]]));
+  if (value.status === "connected") output.append(element("h2", "section-title status-completed", "Connected when checked"));
+  else output.append(renderStatus(status));
   if (value.status === "unresolved" && BigInt(value.sessionCount) > 1n) output.append(element("p", "supporting-copy", copy.scope.multipleConnections));
-  if (value.status === "connected") output.append(renderWalletNamespaces(value), disclosure(copy.label.connectionDetails, [summary([[copy.label.availableUntil, value.expiresAt]])]));
+  const details: HTMLDetailsElement[] = [];
+  const connectionFields: SummaryField[] = [[copy.label.asOf, result.meta.evaluatedAt]];
+  if (value.status === "connected") {
+    const connection = renderWalletNamespaces(value, "connection");
+    output.append(connection.facts);
+    if (connection.permissionDetails.length > 0) details.push(disclosure(copy.label.approvedPermissions, [summary(connection.permissionDetails)]));
+    connectionFields.push([copy.label.availableUntil, value.expiresAt]);
+  }
   appendCapabilityContext(output, result);
+  details.push(disclosure(copy.label.connectionDetails, [summary(connectionFields)]));
+  appendDetails(output, details);
   return output;
 };
 
@@ -508,14 +608,14 @@ const renderWalletReview = (value: WalletReviewResult): DocumentFragment => {
   if (value.status === "already_disconnected") { output.append(renderStatus(value.reason === "expired" ? connectionCopy.expired : connectionCopy.disconnected)); return output; }
   const review = value.review;
   if (review.kind === "connect") {
-    output.append(summary([[copy.label.requestedNetworks, requestedWalletNetworks(review).map(networkText).join(", ")]]));
-    output.append(element("h2", "section-title", copy.label.requestedPermissions), summary([
+    output.append(summary([
+      [copy.label.requestedNetworks, requestedWalletNetworks(review).map(networkText).join(", ")],
+    ]));
+    output.append(disclosure(copy.label.requestedPermissions, [summary([
       [copy.label.required, review.decision.requiredMethods.map(permissionText).join(", ")],
       [copy.label.optional, review.decision.optionalMethods.map(permissionText).join(", ")],
-    ]), element("p", "supporting-copy", copy.scope.connect), disclosure(copy.label.connectionDetails, [summary([
-      [copy.label.requestedNetworks, requestedWalletNetworks(review).join(", ")], [copy.label.required, [...review.decision.requiredMethods, ...review.decision.requiredEvents].join(", ")],
-      [copy.label.optional, review.decision.optionalMethods.join(", ")],
-    ])]));
+      ["Wallet events", review.decision.requiredEvents.join(", ")],
+    ]), element("p", "supporting-copy", copy.scope.connectCard)]));
   }
   return output;
 };
@@ -523,14 +623,24 @@ const renderWalletReview = (value: WalletReviewResult): DocumentFragment => {
 export const renderWalletDisconnectTargets = (targets: readonly WalletDisconnectTarget[]): HTMLElement => {
   const region = element("section", "wallet-disconnect-targets");
   region.append(element("p", "supporting-copy", copy.scope.disconnect));
+  const details: HTMLDetailsElement[] = [];
   for (const target of targets) {
     const session = element("section", "result-section");
     // The exact identifier is necessary to distinguish disconnection targets.
     session.append(summary([[copy.label.wallet, target.sourceId]]));
-    if (target.status === "available") session.append(renderWalletNamespaces(target.connection));
-    else session.append(element("p", "supporting-copy", copy.label.unavailable), disclosure(copy.label.connectionDetails, [summary([[copy.label.reportedReason, target.reason]])]));
+    if (target.status === "available") {
+      const connection = renderWalletNamespaces(target.connection, "disconnect_review");
+      session.append(connection.facts);
+      if (connection.permissionDetails.length > 0) details.push(disclosure(target.sourceId, [
+        element("h3", "section-title", copy.label.otherPermissions), summary(connection.permissionDetails),
+      ]));
+    } else {
+      session.append(element("p", "supporting-copy", copy.label.unavailable));
+      details.push(disclosure(target.sourceId, [summary([[copy.label.reportedReason, target.reason]])]));
+    }
     region.append(session);
   }
+  appendDetails(region, details);
   return region;
 };
 
@@ -551,50 +661,62 @@ export const renderReadOnlyAccountSelection = (selection: WalletAccountSelection
 };
 
 const renderTokenSelectionReview = (value: TokenSelectionReviewResult): DocumentFragment => {
-  const view = tokenReviewPresentation(value.review);
+  const review = value.review;
+  const view = tokenReviewPresentation(review);
   const output = document.createDocumentFragment();
-  output.append(summary(view.targetFields), element("p", "supporting-copy", view.effect));
-  for (const limitation of view.metadataLimitations) output.append(element("p", "supporting-copy", limitation));
-  if (view.metadataFields.length > 0) output.append(summary(view.metadataFields));
-  if (view.classificationLimitation !== null) output.append(element("p", "supporting-copy", view.classificationLimitation));
-  appendWarnings(output, view.warnings);
+  const before = review.precondition.previousSelection?.included === true;
+  output.append(summary([...tokenCardFields(review.target.asset.address, review.kind === "add" ? review.decision : undefined),
+    ["In balances", `${visibilityText(before)} → ${visibilityText(review.kind === "add")}`], ...selectionAccountFields(review.target.account),
+    [copy.label.availableUntil, cardTimeText(review.actionExpiresAt)]]));
+  appendDetails(output, [disclosure(copy.label.assetDetails, [summary([[copy.label.tokenAddress, review.target.asset.address],
+    ...view.metadataFields, [copy.label.availableUntil, review.actionExpiresAt]]), element("p", "supporting-copy", view.effect),
+    ...[...view.metadataLimitations, ...(view.classificationLimitation === null ? [] : [view.classificationLimitation]), ...view.warnings]
+      .map(line => element("p", "supporting-copy", line))])]);
   return output;
 };
 
-const renderFailureDetails = (error: Pick<ApplicationFailure["error"], "code" | "message"> & Partial<Pick<ApplicationFailure["error"], "issues">>): HTMLElement =>
+const renderFailureDetails = (error: Pick<ApplicationFailure["error"], "code" | "message"> & Partial<Pick<ApplicationFailure["error"], "issues">>): HTMLDetailsElement =>
   disclosure(copy.label.errorDetails, [summary(failureDetailsFields(error))]);
 
 const renderWalletOperationValue = (value: Readonly<{
   state: WalletManagementOperation["state"]; action: "connect" | "disconnect";
   deadline: string; account?: EvmAccountIdentity; network?: string; proposedNetworks?: readonly string[];
   failure?: Pick<ApplicationFailure["error"], "code" | "category" | "message">;
-}>): HTMLElement => {
-  const result = renderStatus(value.failure === undefined ? walletOperationCopy(value.state, value.action) : failureCopy(value.failure));
+}>, qr?: WalletQrMatrix): HTMLElement => {
+  const status = value.failure === undefined ? walletOperationCopy(value.state, value.action) : failureCopy(value.failure);
+  const result = renderStatus(qr === undefined ? status : {...status, message: copy.scope.scan});
   const fields: SummaryField[] = [];
   if (value.account !== undefined) fields.push([copy.label.account, value.account.address]);
   if (value.proposedNetworks !== undefined) fields.push([copy.label.requestedNetworks, value.proposedNetworks.map(networkText).join(", ")]);
   if (value.network !== undefined) fields.push([copy.label.network, networkText(value.network)]);
-  if (["starting_connection", "awaiting_wallet_approval", "validating_session", "cancelling", "disconnecting"].includes(value.state)) fields.push([copy.label.availableUntil, value.deadline]);
+  const waiting = ["starting_connection", "awaiting_wallet_approval", "validating_session", "cancelling", "disconnecting"].includes(value.state);
+  if (waiting) fields.push([copy.label.availableUntil, cardTimeText(value.deadline)]);
   if (fields.length > 0) result.append(summary(fields));
-  if (value.failure !== undefined) result.append(renderFailureDetails(value.failure));
+  if (qr !== undefined) result.append(renderQr(qr));
+  if (waiting) appendDetails(result, [disclosure(copy.label.connectionDetails, [summary([[copy.label.availableUntil, value.deadline]])])]);
+  if (value.failure !== undefined) appendDetails(result, [renderFailureDetails(value.failure)]);
   return result;
 };
-const renderWalletOperation = (operation: WalletManagementOperation): DocumentFragment => {
+const renderWalletOperation = (operation: WalletManagementOperation, context: PresentationRenderContext): DocumentFragment => {
   const output = document.createDocumentFragment();
   output.append(renderWalletOperationValue({state: operation.state, action: operation.kind, deadline: operation.review.actionExpiresAt,
-    ...(operation.review.kind === "connect" ? {proposedNetworks: requestedWalletNetworks(operation.review)} : {}), ...(operation.state === "failed" ? {failure: operation.failure.error} : {})}));
+    ...(operation.review.kind === "connect" ? {proposedNetworks: requestedWalletNetworks(operation.review)} : {}),
+    ...(operation.state === "failed" ? {failure: operation.failure.error} : {})}, context.walletQr));
   return output;
 };
-const renderTokenResult = (value: Readonly<{action: "add" | "remove"; account: EvmAccountIdentity; asset: TokenSelectionDetail["selection"]["asset"]; included: boolean; completedAt: string}>): HTMLElement => {
-  const output = renderStatus(value.action === "add" ? statusCopy.shown : statusCopy.hidden);
-  output.append(summary([...selectionTargetFields(value.account, value.asset, value.included),
-    [copy.label.completedAt, value.completedAt]]));
+const renderTokenResult = (value: Readonly<{account: EvmAccountIdentity; asset: TokenSelectionDetail["selection"]["asset"]; included: boolean; completedAt: string}>,
+  metadata?: TokenNameFacts): HTMLElement => {
+  const output = element("div", "operation-result");
+  output.append(element("h2", "section-title status-completed", value.included ? "Shown in balances" : "Hidden from balances"),
+    summary([...tokenCardFields(value.asset.address, metadata), ...selectionAccountFields(value.account)]));
+  appendDetails(output, [disclosure(copy.label.assetDetails, [summary([[copy.label.tokenAddress, value.asset.address], [copy.label.completedAt, value.completedAt]])])]);
   return output;
 };
 const renderTokenSelectionOperation = (operation: TokenCatalogOperation): DocumentFragment => {
   const selection = operation.result.selection.selection;
   const output = document.createDocumentFragment();
-  output.append(renderTokenResult({action: operation.kind, account: selection.account, asset: selection.asset, included: selection.included, completedAt: operation.completedAt}));
+  output.append(renderTokenResult({account: selection.account, asset: selection.asset, included: selection.included, completedAt: operation.completedAt},
+    operation.result.selection.historicalInspection?.data.metadata));
   return output;
 };
 
@@ -617,24 +739,32 @@ const bindRenderer = <Entry extends PresentationContractEntry>(
 
 export const renderTransactionSections = (sections: readonly TransactionPresentationSection[], individual = true): DocumentFragment => {
   const fragment = document.createDocumentFragment();
+  const details: HTMLDetailsElement[] = [];
   for (const section of sections) {
     const content = section.lines.map(line => element("p", "status-copy", line));
-    const fields = section.fields === undefined ? [] : [summary(section.fields)];
+    const fields = section.fields === undefined ? [] : [section.tableLabel === undefined
+      ? summary(section.fields) : factsTable(section.tableLabel, section.fields)];
     if (section.pendingQuery === true && individual) content.push(element("p", "supporting-copy", copy.scope.pendingQuery));
-    if (section.details === true) fragment.append(disclosure(section.title, [...content, ...fields]));
+    if (section.details === true) details.push(disclosure(section.title, [...content, ...fields]));
     else {
       const group = element("section", section.role === undefined ? "result-section" : `result-section status-${section.role}`);
-      group.append(element("h2", "section-title", section.title), ...content, ...fields);
+      if (section.title !== "") group.append(element("h2", "section-title", section.title));
+      group.append(...content, ...fields);
       fragment.append(group);
     }
   }
+  appendDetails(fragment, details);
   return fragment;
+};
+
+const poolProtocolNames = {
+  uniswap_v2: "Uniswap v2", uniswap_v3: "Uniswap v3", uniswap_v4: "Uniswap v4",
 };
 
 const renderPoolPrices = (result: PresentationContractResult<typeof presentationContracts.poolPrices>): DocumentFragment => {
   const output = document.createDocumentFragment();
   const value = result.data;
-  output.append(summary([["Network", value.chainId]]));
+  output.append(summary([[copy.label.network, networkText(value.chainId)]]));
   if (value.status !== "available") {
     output.append(element("p", "status-copy status-unavailable", marketPriceUnavailableText(value)));
     if (value.status === "selection_unavailable") for (const member of value.candidates) {
@@ -645,60 +775,84 @@ const renderPoolPrices = (result: PresentationContractResult<typeof presentation
   const market = marketPriceLabels(value);
   output.append(summary([
     [copy.label.token, market.token],
-    [copy.label.priceUnit, market.unit], [copy.label.block, value.block.blockNumber],
-    [copy.label.asOf, value.block.blockTimestamp], [copy.label.candidateSource, market.candidateSource],
-      ]));
-  appendNotices(output, "Limitations", marketPriceLimitations);
+    [copy.label.priceUnit, market.unit], [copy.label.asOf, cardTimeText(value.block.blockTimestamp)],
+  ]));
   if (value.pools.length === 0) output.append(element("p", "status-copy", copy.scope.empty));
-  for (const row of value.pools) {
+  const details: HTMLDetailsElement[] = [];
+  const poolNames = value.pools.map(({candidate}) => candidate.protocol === null
+    ? candidate.sourceDexId : poolProtocolNames[candidate.protocol]);
+  for (const [index, row] of value.pools.entries()) {
     const section = element("section", "result-section");
-    section.append(element("h2", "section-title", row.candidate.protocol ?? row.candidate.sourceDexId));
-    section.append(summary([...poolPriceFields(row, market, value.block), ["Pool", row.candidate.poolId]]));
-    if (row.status === "verified") {
-      if (row.state.protocol === "uniswap_v4" && row.state.dynamicFee) {
-        section.append(element("p", "status-copy", copy.scope.dynamicFee));
-      }
-      section.append(disclosure(copy.label.priceDetails, [summary([[market.unit, exactRationalText(row.price)]])]));
+    const protocol = poolNames[index]!;
+    section.append(element("h2", "section-title", protocol));
+    if (poolNames.some((name, other) => name === protocol && index !== other)) section.append(summary([["Pool", row.candidate.poolId]]));
+    const [price, status, fee, ...basis] = poolPriceFields(row, market, value.block);
+    const fields = [price];
+    if (row.status !== "verified") fields.push(status);
+    else if (row.state.protocol !== "uniswap_v4") fields.push(fee);
+    section.append(factsTable(protocol, fields));
+    if (row.status === "verified" && row.state.protocol === "uniswap_v4" && row.state.dynamicFee) {
+      section.append(element("p", "status-copy", "Variable pool fee"));
     }
+    details.push(disclosure(protocol, [summary([
+      ["Pool", row.candidate.poolId], ...basis, status, fee,
+      ...(row.status === "verified" ? [[market.unit, exactRationalText(row.price)] as const] : []),
+    ]), ...(row.status === "verified" && row.state.protocol === "uniswap_v4" && row.state.dynamicFee
+      ? [element("p", "supporting-copy", copy.scope.dynamicFee)] : [])]));
     output.append(section);
   }
+  if (value.pools.some(row => row.status === "verified")) {
+    output.append(element("p", "supporting-copy", "Spot prices only. A trade needs a separate quote."));
+  }
+  details.push(disclosure(copy.label.dataSource, [summary([
+    [copy.label.asOf, value.block.blockTimestamp], [copy.label.block, value.block.blockNumber],
+    [copy.label.candidateSource, market.candidateSource],
+  ]), noticeList("Limitations", marketPriceLimitations)]));
+  appendDetails(output, details);
   return output;
 };
 const renderMarketAssets = (result: PresentationContractResult<typeof presentationContracts.marketAssets>): DocumentFragment => {
   const output = document.createDocumentFragment();
-  output.append(summary([["Network", result.data.chainId]]));
+  output.append(summary([[copy.label.network, networkText(result.data.chainId)]]));
   if ("assets" in result.data) {
     output.append(element("p", "status-copy", "Product-selected market assets"));
     for (const row of result.data.assets) {
       output.append(summary([[row.role, row.symbol], ["Asset", row.asset.kind === "native" ? "Native currency" : row.asset.address]]));
     }
-    output.append(summary([[copy.label.source, result.data.deploymentSource]]));
+    appendDetails(output, [disclosure(copy.label.dataSource, [summary([[copy.label.source, result.data.deploymentSource]])])]);
     return output;
   }
-  output.append(element("p", "status-copy", copy.scope.officialListing));
-  output.append(summary([[copy.label.asOf, result.data.snapshot.sourceObservedAt]]));
   for (const member of result.data.members.map(robinhoodListingRow)) {
     const section = element("section", "result-section");
     section.append(element("h2", "section-title", member.symbol));
     section.append(summary([[copy.label.name, member.name ?? copy.label.unavailable], [copy.label.tokenAddress, member.address], [copy.label.robinhoodAssetStatus, member.status]]));
     output.append(section);
   }
+  appendDetails(output, [disclosure(copy.label.dataSource, [summary([[copy.label.asOf, result.data.snapshot.sourceObservedAt]]),
+    element("p", "supporting-copy", copy.scope.officialListing)])]);
   return output;
 };
 
 const rendererBindings = Object.freeze([
   bindRenderer(presentationContracts.poolPrices, renderPoolPrices),
   bindRenderer(presentationContracts.marketAssets, renderMarketAssets),
-  bindRenderer(presentationContracts.transactionReview, (review) => renderTransactionSections(exchangeReviewSections(review))),
+  bindRenderer(presentationContracts.transactionReview, (review) => renderTransactionSections(exchangeReviewSections(review, "card"))),
   bindRenderer(presentationContracts.signingReview, (review) => {
     const fragment = document.createDocumentFragment();
-    fragment.append(summary(signingReviewFields(review)));
+    const {fields, bytes, message, exactPayload, expiresAt} = signingReviewPresentation(review, "card");
+    if (message !== null) fragment.append(element("h2", "section-title", copy.label.dataToSign), element("p", "field-value", message));
+    fragment.append(summary(fields));
+    appendDetails(fragment, [disclosure("Signing details", [summary([
+      [copy.label.availableUntil, expiresAt],
+      ...(bytes === null ? [] : [bytes]),
+      ...(exactPayload === null ? [] : [[copy.label.dataToSign, exactPayload] as const]),
+    ]), element("p", "supporting-copy", "No action in another service is verified.")])]);
     return fragment;
   }),
   bindRenderer(presentationContracts.activityTransaction, (record, context) => renderTransactionSections(
-    record === null ? transactionLookupSections(null, receiptApplicationContracts.get.parseInput(context.normalizedInput))
-      : transactionRecordSections(record))),
-  bindRenderer(presentationContracts.activityTransactions, page => renderTransactionSections(transactionListSections(page), false)),
+    record === null ? transactionLookupSections(null, receiptApplicationContracts.get.parseInput(context.normalizedInput), "card")
+      : transactionRecordSections(record, "card"))),
+  bindRenderer(presentationContracts.activityTransactions, page => renderTransactionSections(transactionListSections(page, "card"), false)),
   bindRenderer(presentationContracts.accountAssets, renderAccountAssets),
   bindRenderer(presentationContracts.addressInspection, renderAddressInspection),
   bindRenderer(presentationContracts.stockTokenTradeHistory, renderStockTokenTradeHistory),
@@ -730,10 +884,12 @@ const operationRegion = (content: Node): HTMLElement => {
   return region;
 };
 
-export const replaceOperationRegion = (article: HTMLElement, content: Node): void => {
+export const replaceOperationRegion = (article: HTMLElement, content: Node): HTMLElement => {
   const current = article.querySelector<HTMLElement>(".operation-region");
   if (current === null) throw new TypeError("Review operation region is unavailable.");
-  current.replaceWith(operationRegion(content));
+  const region = operationRegion(content);
+  current.replaceWith(region);
+  return region;
 };
 
 export interface RenderedReviewControls {
@@ -748,8 +904,10 @@ export const renderReviewControls = (
   actionExpiresAt: string | null,
 ): RenderedReviewControls => {
   const group = element("div", "decision-group");
-  group.append(renderStatus(statusCopy.decision));
-  if (actionExpiresAt !== null) group.append(element("p", "deadline-copy", `Available until ${actionExpiresAt}`));
+  if (actionExpiresAt !== null) {
+    group.append(element("p", "deadline-copy", `Available until ${cardTimeText(actionExpiresAt)}`),
+      disclosure(copy.label.details, [summary([[copy.label.availableUntil, actionExpiresAt]])]));
+  }
   const controls = element("div", "action-row");
   const accept = element("button", destructive ? "action destructive" : "action primary", acceptLabel);
   accept.type = "button";
@@ -764,6 +922,11 @@ export const renderWalletAccountControls = (
   initial: WalletAccountSelection, current: WalletAccountSelection, actionExpiresAt: string | null,
 ): RenderedReviewControls & Readonly<{selectedAccount(): EvmAccountIdentity | undefined}> => {
   const controls = renderReviewControls(copy.action.selectAccount, false, actionExpiresAt);
+  const [only] = initial.eligibleAccounts;
+  if (initial.eligibleAccounts.length === 1 && only !== undefined) {
+    controls.node.prepend(summary([[copy.label.accountToUse, only.address]]));
+    return {...controls, selectedAccount: () => only};
+  }
   const label = element("label", "field-label", copy.label.accountToUse);
   const select = element("select", "field-value");
   label.append(select);
@@ -792,19 +955,25 @@ export const renderOperationMessage = (
   status: PresentationRole = "pending",
 ): HTMLElement => {
   const region = element("div", `operation-message status-${status}`);
-  region.append(
-    element("h2", "section-title", title),
-    element("p", "status-copy", message),
-  );
+  region.append(element("h2", "section-title", title));
+  if (message !== "") region.append(element("p", "status-copy", message));
   return region;
 };
 
+// These progress messages only restate their label on a card. Text interfaces
+// keep the shared message.
+const labelOnlyStatuses: ReadonlySet<StatusCopy> = new Set([statusCopy.loading, statusCopy.submitting,
+  statusCopy.starting_connection, statusCopy.validating_session, statusCopy.cancelling, statusCopy.disconnecting,
+  connectionCopy.reconciling]);
+
 type StatusPlacement = "page" | "inline";
 export const renderStatus = (value: StatusCopy, placement: StatusPlacement = "inline"): HTMLElement => {
-  if (placement === "inline") return renderOperationMessage(value.label, value.message, value.role);
+  const message = labelOnlyStatuses.has(value) ? "" : value.message;
+  if (placement === "inline") return renderOperationMessage(value.label, message, value.role);
   const article = element("article", `card status-${value.role}`);
   article.setAttribute("role", value.role === "error" ? "alert" : "status");
-  article.append(element("h1", "title", value.label), element("p", "status-copy", value.message));
+  article.append(element("h1", "title", value.label));
+  if (message !== "") article.append(element("p", "status-copy", message));
   return article;
 };
 
@@ -826,16 +995,12 @@ export const renderReadFailure = (
   const region = renderStatus(context === "details" ? statusCopy.detailsUnavailable
     : context === "saved_state" ? statusCopy.savedReadFailed : statusCopy.presentationUnavailable, placement);
   region.setAttribute("role", "alert");
-  if (issue?.kind === "application") region.append(renderFailureDetails(issue.failure.error));
+  if (issue?.kind === "application") appendDetails(region, [renderFailureDetails(issue.failure.error)]);
   return region;
 };
 
 const renderQr = (matrix: WalletQrMatrix): HTMLElement => {
   const region = element("section", "qr-region");
-  region.append(
-    element("h3", "section-title", statusCopy.awaiting_wallet_approval.label),
-    element("p", "qr-instruction", copy.scope.scan),
-  );
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("class", "qr-matrix");
   svg.setAttribute("viewBox", `-4 -4 ${matrix.size + 8} ${matrix.size + 8}`);
@@ -881,13 +1046,11 @@ export const renderOperation = (
   if (renderer === undefined) throw new TypeError("Operation renderer is not registered.");
   const region = element("div", "operation-result");
   region.append(renderer(result, {
+    ...(options.qr === undefined ? {} : {walletQr: options.qr}),
     registerTradeHistoryChart: () => {
       throw new TypeError("An operation cannot register a trade-history chart.");
     },
   }));
-  if (options.qr !== undefined) {
-    region.append(renderQr(options.qr));
-  }
   if (options.cancellable !== true) return Object.freeze({ node: region });
   const cancel = element("button", "action secondary", copy.action.cancelConnection);
   cancel.type = "button";
@@ -903,9 +1066,8 @@ export interface RenderedPresentation {
 export const renderSigningResult = (outcome: SigningOutcome, signature: string) => {
   const node = element("div", "operation-result");
   node.append(element("h2", "section-title status-completed", statusCopy.verified.label), element("p", "status-copy", signingOutcomeText(outcome)));
-  node.append(element("p", "field-label", copy.label.signature), element("p", "field-value", signature),
-    element("p", "field-label", copy.scope.manualCopy),
-    element("p", "status-copy", copy.scope.signing));
+  node.append(element("p", "field-label", copy.label.signature), element("p", "field-value", signature));
+  appendDetails(node, [disclosure("Signing details", [element("p", "supporting-copy", copy.scope.signing)])]);
   const dismiss = element("button", "action secondary", copy.action.closeSignature); dismiss.type = "button";
   node.append(dismiss);
   return { node, dismiss };
@@ -925,7 +1087,7 @@ export const renderPresentation = (
     ? (() => { const review = result as unknown as import("../../../review/contracts.js").ExchangeReview;
       return review.state !== "ready_for_wallet_review" ? copy.title.transaction
         : "replacement" in review.observation.data || review.observation.data.predecessor !== undefined ? copy.title.replacement
-          : review.expectedEffect.kind === "swap" ? copy.title.transaction : copy.title.approval; })()
+          : review.expectedEffect.kind === "swap" ? copy.title.swap : copy.title.approval; })()
     : entry.title;
   header.append(element("h1", "title", title));
   const renderer = renderByEntry.get(entry);
@@ -947,9 +1109,13 @@ export const renderPresentation = (
 };
 
 export const renderWalletTransactionOutcome = (outcome: Parameters<typeof walletOutcomePresentation>[0]): HTMLElement => {
-  const {state, lines} = walletOutcomePresentation(outcome);
+  const {state} = walletOutcomePresentation(outcome);
   const node = renderStatus(state);
-  for (const line of lines) node.append(element("p", "field-value", line));
+  if (outcome.status === "hash_returned") {
+    node.append(summary([[copy.label.transactionHash, outcome.transactionHash]]));
+    if (outcome.recording === "failed") node.append(element("p", "status-copy", copy.label.hashNotRecorded));
+    if (outcome.lookup !== "completed") node.append(element("p", "status-copy", walletReceiptLookupText(outcome.lookup)));
+  }
   return node;
 };
 
@@ -983,7 +1149,7 @@ const renderSavedFailure = (code: string, title?: string): HTMLElement => {
   const error = cardErrorRegistry.get(code);
   const status = failureCopy(error);
   const node = renderStatus(title === undefined ? status : {...status, label: title});
-  node.append(renderFailureDetails(error));
+  appendDetails(node, [renderFailureDetails(error)]);
   return node;
 };
 
@@ -1016,9 +1182,8 @@ export const renderSavedCard = (record: CardRecord): HTMLElement => {
 export const renderCardOperation = (value: CardOperationProjection, qr?: WalletQrMatrix): HTMLElement => {
   const node = value.kind === "wallet" ? renderWalletOperationValue({state: value.state, action: value.action, deadline: value.actionExpiresAt,
     ...(value.account === null ? {} : {account: value.account, network: value.account.chainId}),
-    ...(value.failureCode === null ? {} : {failure: cardErrorRegistry.get(value.failureCode)})})
-    : renderTokenResult({action: value.action, account: value.account, asset: value.asset, included: value.included, completedAt: value.completedAt});
-  if (qr !== undefined) node.append(renderQr(qr));
+    ...(value.failureCode === null ? {} : {failure: cardErrorRegistry.get(value.failureCode)})}, qr)
+    : renderTokenResult({account: value.account, asset: value.asset, included: value.included, completedAt: value.completedAt});
   return node;
 };
 
@@ -1031,7 +1196,7 @@ export const renderViewIssue = (issue: ViewIssue, placement: StatusPlacement = "
 export const renderApplicationFailure = (failure: ApplicationFailure, placement: StatusPlacement = "page"): HTMLElement => {
   const region = renderStatus(failureCopy(failure.error), placement);
   region.setAttribute("role", "alert");
-  region.append(renderFailureDetails(failure.error));
+  appendDetails(region, [renderFailureDetails(failure.error)]);
   return region;
 };
 export const renderPresentationFailure = (placement: StatusPlacement = "page"): HTMLElement => {

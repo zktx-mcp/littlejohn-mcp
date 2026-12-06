@@ -1,6 +1,6 @@
 import {describe, expect, it} from "vitest";
 import {canFundDynamicFeeRequest} from "../../src/evm/transaction-request.js";
-import {admitReceiptInspection,toActivityTransactionRecord} from "../../src/receipt-activity/contracts.js";
+import {admitReceiptInspection,ledgerFinality,toActivityTransactionRecord} from "../../src/receipt-activity/contracts.js";
 import {transactionRecordSections, transactionSectionsText} from "../../src/interfaces/exchange-presentation.js";
 import {ethereumUsdc} from "../../src/registry/client.js";
 import {createNativeReceiptFixture, manager, router, type NativeReceiptCase} from "./native-swap-fixture.js";
@@ -34,6 +34,35 @@ const cases: NativeReceiptCase[] = [
 ];
 
 describe("Ethereum swap receipt effects with an independently supplied local source", () => {
+  it("shows the receipt mismatch and keeps exact refund evidence in the details", async () => {
+    const fixture = await createNativeReceiptFixture({
+      name: "under-refunded swap", direction: "input", settlement: 7, final: 2, result: "mismatched",
+    });
+    try {
+      const read = await fixture.activity.inspect(fixture.account, fixture.hash, new AbortController().signal);
+      expect(read.status).toBe("observed");
+      const saved = fixture.activity.get(fixture.account, fixture.hash);
+      if (saved === null) throw new Error("No saved receipt.");
+      const sections = transactionRecordSections(toActivityTransactionRecord(saved), "card");
+      const visible = transactionSectionsText(sections.filter(section => !section.details));
+      const details = transactionSectionsText(sections.filter(section => section.details));
+      expect(sections[0]?.lines).toContain("The transaction or its result differs from the review.");
+      expect(visible).toContain("ETH paid: Unconfirmed");
+      expect(visible).not.toContain(fixture.hash);
+      expect(visible).not.toContain("ETH refund:");
+      expect(visible).not.toContain("Pool settlement:");
+      expect(visible).not.toContain("Confirmation head:");
+      expect(details).toContain("Pool settlement:");
+      expect(details).toContain("Confirmation head:");
+      expect(details).toContain(fixture.hash);
+      expect(details).toContain("Request check: Matches. Effect check: Does not match.");
+      expect(details).toContain(`ETH refund: ${router} → ${fixture.account.address}, 2 wei.`);
+      const confirmation = ledgerFinality(saved);
+      if (confirmation === null) throw new Error("No confirmation proof.");
+      expect(transactionSectionsText(sections)).not.toContain(confirmation.source.invocationId);
+    } finally { await fixture.close(); }
+  });
+
   it("reserves the native prepayment and the maximum fee together, including a fee-only replacement", () => {
     expect(canFundDynamicFeeRequest("110", "10", "10", "10")).toBe(true);
     expect(canFundDynamicFeeRequest("110", "10", "10", "11")).toBe(false);
@@ -52,6 +81,11 @@ describe("Ethereum swap receipt effects with an independently supplied local sou
       if (sample.allowanceUnavailable) expect(replay.data).toMatchObject({postState:[{status:"unavailable",token:ethereumUsdc.address}]});
       expect(replay.evidence.sources.some(s=>s.purpose==="receipt_native_transfers")).toBe(!sample.missing);
       const text = transactionSectionsText(transactionRecordSections(toActivityTransactionRecord(saved)));
+      const primary = new Map(transactionRecordSections(toActivityTransactionRecord(saved), "card")
+        .find(section => section.tableLabel === "Transaction amounts and fees")?.fields);
+      const expectedAmount = sample.result === "matched" || (sample.result === "unavailable" && sample.allowanceUnavailable)
+        ? `0.${String(sample.settlement).padStart(18, "0").replace(/0+$/u, "")} ETH` : "Unconfirmed";
+      expect(primary.get(sample.direction === "input" ? "ETH paid" : "ETH received")).toBe(expectedAmount);
       expect(text).toContain(`Gas charged: ${sample.gas ?? 21000} at 5 wei/gas.`);
       if (sample.missing) {
         expect(text).toContain("Transaction-specific ETH movements are unavailable.");

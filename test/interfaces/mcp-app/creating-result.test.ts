@@ -9,9 +9,9 @@ const reference = {kind: "card", cardId};
 const link = {type: "resource_link" as const, name: `presentation_card_${cardId}`,
   uri: `littlejohn://presentation/cards/${cardId}`, mimeType: "application/json"};
 const text = {type: "text" as const, text: JSON.stringify(ack)};
-// The observed Claude carrier is a resource name, colon, space and URI.
-// IDs are independent synthetic values; this fixture does not use the adapter.
 const claudeLink = {type: "text" as const, text: `presentation_card_${cardId}: ${link.uri}`};
+const claudeBracketedLink = {type: "text" as const,
+  text: `[Resource link: presentation_card_${cardId}] ${link.uri} (Saved state of this exact card.)`};
 const failure = {ok: false, error: {code: "runtime_state_unavailable", category: "runtime",
   message: "Local runtime state is unavailable.", retryable: false, issues: []}};
 const host = (name = "standard") => ({getHostVersion: () => ({name, version: "1"}),
@@ -57,6 +57,17 @@ describe("creating response admission", () => {
     expect(test.app.callServerTool).not.toHaveBeenCalled(); expect(test.app.readServerResource).not.toHaveBeenCalled();
   });
 
+  it("admits a bracketed Claude link with a separate creating acknowledgement", async () => {
+    const test = admit({content: [claudeBracketedLink, text]}, "Claude");
+    expect(await test.result).toEqual({status: "card", card: {cardId}});
+    expect(test.app.callServerTool).not.toHaveBeenCalled(); expect(test.app.readServerResource).not.toHaveBeenCalled();
+
+    const mismatched = admit({content: [claudeBracketedLink, {...text, text: JSON.stringify({...ack, cardId: otherId})}]}, "Claude");
+    await expect(mismatched.result).rejects.toThrow("Creation acknowledgement differs from its card");
+    expect(mismatched.app.callServerTool).not.toHaveBeenCalled();
+    expect(mismatched.app.readServerResource).not.toHaveBeenCalled();
+  });
+
   it("checks the flattened name against its URI before any other identity is available", async () => {
     const test = admit({content: [{type: "text", text: `presentation_card_${otherId}: ${link.uri}`}]}, "Claude");
     await expect(test.result).rejects.toThrow("Card link name and URI differ");
@@ -74,13 +85,16 @@ describe("creating response admission", () => {
     `presentation_card_${cardId}: littlejohn://other/${cardId}`,
     `presentation_card_${cardId}: ${link.uri} extra`,
     `presentation_card_${cardId}: ${link.uri}\n`,
-    `[Resource link: presentation_card_${cardId}] ${link.uri} (Saved state of this exact card.)`,
-  ])("rejects altered and obsolete flattened forms: %#", async value => {
+    `[Resource link: presentation_card_${otherId}] ${link.uri} (Saved state of this exact card.)`,
+    `[Resource link: presentation_card_${cardId}] ${link.uri} (Unexpected link description.)`,
+    claudeBracketedLink.text + text.text,
+  ])("rejects altered flattened forms: %#", async value => {
     await expect(admit({content: [{type: "text", text: value}]}, "Claude").result).rejects.toThrow();
   });
 
   it("does not turn unrelated text or another Host into a Claude card reference", async () => {
     await expect(admit({content: [claudeLink]}, "standard").result).rejects.toThrow("invalid acknowledgement text");
+    await expect(admit({content: [claudeBracketedLink, text]}, "chatgpt").result).rejects.toThrow("invalid acknowledgement text");
     await expect(admit({content: [text, claudeLink, {type: "text", text: "An unrelated explanation."}],
       structuredContent: ack}, "Claude").result).rejects.toThrow("invalid acknowledgement text");
   });

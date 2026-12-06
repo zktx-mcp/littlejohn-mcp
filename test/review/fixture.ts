@@ -41,7 +41,10 @@ export interface FixtureRpcHeader {
   timestamp: string;
   parentHash?: string;
 }
-export const createExchangeFixture = (kind: "swap" | "erc20_approval" | "permit2_approval" = "swap", largeSession = false, topicDigest = "A".repeat(43)) => {
+export const createExchangeFixture = (
+  kind: "swap" | "erc20_approval" | "permit2_approval" = "swap", largeSession = false, topicDigest = "A".repeat(43),
+  sourceSymbol?: string,
+) => {
   let now = "2026-09-08T00:00:01.000Z";
   const clock = createCanonicalClock(() => now);
   const chainId = parseEvmChainId("eip155:4663");
@@ -61,7 +64,8 @@ export const createExchangeFixture = (kind: "swap" | "erc20_approval" | "permit2
   });
   const pool = uniswapV4PoolCatalog[0]!;
   const account = parseEvmAddress(`0x${"12".repeat(20)}`);
-  const member = { status: "active" as const, assetUid: parseHash32(`0x${"34".repeat(32)}`), contractAddress: pool.stockTokenAddress };
+  const member = { status: "active" as const, assetUid: parseHash32(`0x${"34".repeat(32)}`), contractAddress: pool.stockTokenAddress,
+    ...(sourceSymbol === undefined ? {} : {sourceSymbol}) };
   let snapshot = assertCommittedOfficialAssetSnapshot({
     sourceUri: officialAssetSourceDefinition.sourceUri, sourceObservedAt: parseUtcTimestamp(now),
     rawResponseDigest: parseHash32(`0x${"56".repeat(32)}`), memberSetDigest: officialAssetMemberSetDigest([member]),

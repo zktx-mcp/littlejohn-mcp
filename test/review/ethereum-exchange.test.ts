@@ -536,6 +536,14 @@ describe("qualified Ethereum V4 exchange",()=>{
       expect(text).toContain("Maximum network fee");
       expect(text).toContain(`USDC control at block 100: proxy administrator ${f.state.admin}.`);
       expect(text).toContain("USDC pause state: not paused. Selected account: not blocked.");
+      const cardSections = exchangeReviewSections(review, "card");
+      const controlLine = "USDC pause state: not paused. Selected account: not blocked.";
+      expect(cardSections.filter(section => section.details !== true).flatMap(section => section.lines)).not.toContain(controlLine);
+      expect(cardSections.find(section => section.details === true)?.lines).toContain(controlLine);
+      const rows = new Map(cardSections.find(section => section.tableLabel === "Swap review")?.fields);
+      expect(rows.get("Expected to send")).toBe("0.000000000000000008 ETH");
+      expect(rows.get("ETH refund recipient")).toBe("Your account");
+      expect(rows.has("Maximum network fee")).toBe(true);
       const call=f.tx.simulate.mock.calls[0]?.[2];
       if (!call) throw Error("Missing simulated call.");
       expect(canonicalJsonStringify(captureCanonicalJson(review))).not.toContain(call.data);
@@ -673,15 +681,15 @@ describe("qualified Ethereum V4 exchange",()=>{
   });
 
   it.each([
-    {name:"exact settlement and refund",charge:8,refund:2,outcome:"matched"},
-    {name:"full charge without refund",charge:10,refund:0,outcome:"matched"},
-    {name:"different refund amount",charge:8,refund:3,outcome:"mismatched"},
-    {name:"different charge with the same refund",charge:7,refund:2,outcome:"mismatched"},
-    {name:"different refund recipient",charge:8,refund:2,wrongRecipient:true,outcome:"mismatched"},
-    {name:"refund before payment",charge:8,refund:2,reversed:true,outcome:"mismatched"},
-    {name:"missing ETH movement evidence",charge:8,refund:null,outcome:"unavailable"},
-    {name:"wrong pool with missing movement evidence",charge:8,refund:null,wrongPool:true,outcome:"mismatched"},
-    {name:"missing USDC units with exact raw amounts",charge:8,refund:2,missingDecimals:true,outcome:"unavailable"},
+    {name:"exact settlement and refund",charge:8,refund:2,outcome:"matched",paid:"0.000000000000000008 ETH"},
+    {name:"full charge without refund",charge:10,refund:0,outcome:"matched",paid:"0.00000000000000001 ETH"},
+    {name:"different refund amount",charge:8,refund:3,outcome:"mismatched",paid:"Unconfirmed"},
+    {name:"different charge with the same refund",charge:7,refund:2,outcome:"mismatched",paid:"Unconfirmed"},
+    {name:"different refund recipient",charge:8,refund:2,wrongRecipient:true,outcome:"mismatched",paid:"Unconfirmed"},
+    {name:"refund before payment",charge:8,refund:2,reversed:true,outcome:"mismatched",paid:"Unconfirmed"},
+    {name:"missing ETH movement evidence",charge:8,refund:null,outcome:"unavailable",paid:"Unconfirmed"},
+    {name:"wrong pool with missing movement evidence",charge:8,refund:null,wrongPool:true,outcome:"mismatched",paid:"Unconfirmed"},
+    {name:"missing USDC units with exact raw amounts",charge:8,refund:2,missingDecimals:true,outcome:"unavailable",paid:"0.000000000000000008 ETH"},
     {name:"missing USDC units with lower raw USDC",charge:8,refund:2,received:19n,missingDecimals:true,outcome:"unavailable"},
     {name:"valid USDC units with lower raw USDC",charge:8,refund:2,received:19n,outcome:"mismatched"},
     {name:"USDC shortfall without an ETH report",charge:8,refund:null,received:19n,outcome:"mismatched"},
@@ -693,7 +701,7 @@ describe("qualified Ethereum V4 exchange",()=>{
     {name:"pool USDC amount lacks its required unit",charge:8,refund:null,poolUsdc:19n,missingDecimals:true,outcome:"unavailable"},
     {name:"pool USDC delta has the wrong direction",charge:8,refund:null,poolUsdc:-20n,missingDecimals:true,outcome:"mismatched"},
     {name:"wrong ETH recipient despite missing USDC units",charge:8,refund:2,missingDecimals:true,wrongRecipient:true,outcome:"mismatched"},
-    {name:"undecodable Swap log with the right ETH recipient",charge:8,refund:2,undecodableSwap:true,outcome:"unavailable"},
+    {name:"undecodable Swap log with the right ETH recipient",charge:8,refund:2,undecodableSwap:true,outcome:"unavailable",paid:"Unconfirmed"},
     {name:"wrong ETH recipient despite an undecodable Swap log",charge:8,refund:2,undecodableSwap:true,wrongRecipient:true,outcome:"mismatched"},
     {name:"known asset Transfer cannot be decoded",charge:8,refund:2,undecodableTransfer:true,outcome:"unavailable"},
     {name:"USDC shortfall despite incomplete logs for an additional asset",charge:8,refund:2,received:19n,foreignPartialTransfer:true,outcome:"mismatched"},
@@ -705,7 +713,7 @@ describe("qualified Ethereum V4 exchange",()=>{
     {name:"valid USDC shortfall after a separate unit lookup fails",charge:8,refund:2,received:19n,extraApproval:true,otherUnitFails:true,otherAssetFirst:true,outcome:"mismatched"},
     {name:"valid USDC shortfall with a malformed unit result for another asset",charge:8,refund:2,received:19n,extraApproval:true,otherUnitFails:true,otherUnitMalformed:true,outcome:"mismatched"},
     {name:"valid USDC shortfall with both unit lookups available",charge:8,refund:2,received:19n,extraApproval:true,outcome:"mismatched"},
-  ])("stores and rereads the product PoolManager refund with $name",async({charge,refund,outcome,wrongRecipient,reversed,wrongPool,received=20n,poolUsdc=20n,missingDecimals,undecodableSwap,undecodableTransfer,unrelatedTransfer,extraApproval,otherUnitFails,otherAssetFirst,otherUnitMalformed,undecodableApproval,foreignPartialTransfer})=>{
+  ])("stores and rereads the product PoolManager refund with $name",async({charge,refund,outcome,wrongRecipient,reversed,wrongPool,received=20n,poolUsdc=20n,missingDecimals,undecodableSwap,undecodableTransfer,unrelatedTransfer,extraApproval,otherUnitFails,otherAssetFirst,otherUnitMalformed,undecodableApproval,foreignPartialTransfer,paid})=>{
       const otherToken=parseEvmAddress("0x"+(otherAssetFirst?"47":"ce").repeat(20));
       const f=await setup(otherToken);
       try {
@@ -779,6 +787,16 @@ describe("qualified Ethereum V4 exchange",()=>{
         if (!retained) throw Error("Expected a retained receipt.");
         const record=toActivityTransactionRecord(retained);
         expect(record).toEqual(stored);
+        if (paid !== undefined) {
+          const sections = transactionRecordSections(record, "card");
+          const primary = new Map(sections.find(section => section.tableLabel === "Transaction amounts and fees")?.fields);
+          expect(primary.get("ETH paid")).toBe(paid);
+          if (missingDecimals) {
+            expect(primary.get("Received")).toBe("Amount unavailable");
+            const details = transactionSectionsText(sections.filter(section => section.details));
+            expect(details).toContain(`Raw amount: 20; ${ethereumUsdc.address}`);
+          }
+        }
         const text=transactionSectionsText(transactionRecordSections(record));
         if (wrongPool || undecodableSwap) expect(text).not.toContain("Observed ETH swap charge:");
         else expect(text).toContain(`Observed ETH swap charge: ${charge} wei.`);

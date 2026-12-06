@@ -42,6 +42,10 @@ main { width: min(100%, 720px); margin: 0 auto; }
 .summary-grid { display: grid; grid-template-columns: minmax(7rem, auto) 1fr; gap: var(--space-2) var(--space-3); margin: 0; }
 .field-label { color: var(--text-secondary); font-size: 0.8rem; }
 .field-value { min-width: 0; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.8rem; }
+.facts-table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+.facts-table th, .facts-table td { padding: var(--space-2) var(--space-1); border-bottom: 1px solid var(--border); vertical-align: top; }
+.facts-table th { width: 42%; text-align: left; font-weight: 400; overflow-wrap: anywhere; }
+.facts-table td { text-align: right; font-variant-numeric: tabular-nums; }
 .status-current { color: var(--current); }
 .status-stale { color: var(--stale); }
 .status-partial { color: var(--partial); }
@@ -68,7 +72,7 @@ main { width: min(100%, 720px); margin: 0 auto; }
 .history-values th, .history-values td { padding: var(--space-2); border-bottom: 1px solid var(--border); text-align: left; white-space: nowrap; }
 .section-title { margin: var(--space-4) 0 var(--space-2); font-size: 0.9rem; }
 .disclosure { margin-top: var(--space-3); border-top: 1px solid var(--border); }
-.disclosure-label { padding: var(--space-3) 0; color: var(--text-secondary); font-size: 0.82rem; font-weight: 700; cursor: pointer; }
+.disclosure-label { padding: var(--space-3) 0; color: var(--text-secondary); font-size: 0.82rem; font-weight: 700; cursor: pointer; overflow-wrap: anywhere; }
 .disclosure[open] > .disclosure-label { margin-bottom: var(--space-2); }
 .disclosure-label:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
 .disclosure .section-title { margin-top: var(--space-2); }
@@ -91,7 +95,7 @@ select:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
 .operation-message.status-unavailable .status-copy { color: var(--unavailable); }
 .operation-message.status-error .status-copy { color: var(--error); }
 .decision-group, .operation-result { display: grid; gap: var(--space-2); }
-.deadline-copy, .qr-instruction { margin: 0; color: var(--text-secondary); font-size: 0.82rem; }
+.deadline-copy { margin: 0; color: var(--text-secondary); font-size: 0.82rem; }
 .action-row { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .action { min-height: 44px; padding: var(--space-2) var(--space-4); border: 1px solid var(--border); border-radius: calc(var(--radius) - 4px); font: inherit; font-weight: 700; cursor: pointer; }
 .action.primary { border-color: var(--action-primary); color: var(--action-primary-text); background: var(--action-primary); }

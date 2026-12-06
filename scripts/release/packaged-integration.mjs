@@ -2441,7 +2441,7 @@ export const verifyPackagedIntegration = async (prepared) => {
       "Pool spot prices use quote-token units. Execution and price impact require a separate trade quote. Equity prices and USD conversions are outside this calculation.",
       "Only pools covered by this source are shown. This is not a complete pool list or a best-price selection.",
       "uniswap_v2 — 0xd0bbf7df4e357eb3d6276df5a5903bd42bbf3647",
-      "Price: 2 USDG", "Status: Verified pool price", "Pool fee: 0.3%",
+      "Price: 2 USDG", "Status: Pool state verified", "Pool fee: 0.3%",
       `Price basis: Uniswap pool state on Robinhood Chain at block ${expectedCanonicalBlock.blockNumber}`,
     ].join("\n");
     const priceRead = canonicalSemanticToolContent(await callSemanticRead(firstMcp, "market_get_pool_prices", { symbol: "AAPL" }), "Packaged pool prices", () => expectedPriceSummary);

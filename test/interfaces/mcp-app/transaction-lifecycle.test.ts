@@ -46,8 +46,8 @@ afterEach(async () => {
   dom.window.close(); vi.unstubAllGlobals(); vi.restoreAllMocks();
 });
 
-const fixture = async (options: { tools?: boolean; loseReply?: boolean; detailFailure?: "known" | "changed" | "missing" } = {}) => {
-  const base = await createReceiptFixture();
+const fixture = async (options: { tools?: boolean; loseReply?: boolean; approval?: boolean; detailFailure?: "known" | "changed" | "missing" } = {}) => {
+  const base = await createReceiptFixture(options.approval ? "erc20_approval" : "swap");
   base.database.ownerStore().publishOwner(createOwnerInstanceId(), Buffer.alloc(32, 7).toString("base64url"), base.deps.clock.now());
   let reply!: (value: WalletRequestResponse) => void;
   let sent!: () => void;
@@ -239,14 +239,45 @@ describe("transaction card View", () => {
     expect(test.calls.mock.calls.filter(([call]) => call.name === "activity_get_transaction")).toHaveLength(1);
     expect(test.calls.mock.calls.filter(([call]) => call.name === "activity_inspect_transaction")).toHaveLength(0);
     expect(test.send).toHaveBeenCalledOnce();
+    expect(document.body.textContent).not.toContain("Token approval confirmed.");
+  });
+  it("shows the exact approval decision and reopens its outcome without starting a swap", async () => {
+    const test = await fixture({approval: true});
+    expect(document.querySelector("h1")?.textContent).toBe("Token approval");
+    const approval = document.querySelector("table[aria-label='Token approval']")!;
+    expect(approval.textContent).toContain("Allowance limit");
+    expect(approval.textContent).toContain("Permit2");
+    expect(test.send).not.toHaveBeenCalled();
+    test.accept();
+    await test.sentRequest;
+    expect(document.body.textContent).not.toContain("Token approval confirmed.");
+    test.reply({status: "hash_returned", transactionHash: test.base.hash});
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Token approval · Succeeded"));
+    expect(document.body.textContent).not.toMatch(/fresh swap review/iu);
+    const fresh = document.createElement("div");
+    await test.reopen(fresh);
+    expect(fresh.textContent).not.toMatch(/fresh swap review/iu);
+    expect(fresh.textContent).toContain(test.base.hash);
+    expect(test.send).toHaveBeenCalledOnce();
   });
 
   it("shows the original recorded result after one decision using only the local activity read", async () => {
     const test = await fixture();
+    expect(document.querySelector("h1")?.textContent).toBe("Swap");
+    const table = document.querySelector("table[aria-label='Swap review']")!;
+    const firstRows = [...table.querySelectorAll("tr")].slice(0, 4);
+    expect(firstRows.map(row => row.querySelector("th[scope='row']")?.textContent))
+      .toEqual(["Send exactly", "Expected to receive", "Receive at least", "Maximum network fee"]);
+    expect(firstRows.map(row => row.querySelector("td")?.textContent?.split(" ")[0]))
+      .toEqual(["10", "20", "19", "0.000000000001"]);
+    expect(document.body.textContent).not.toContain("Your decision is needed");
+    expect(document.querySelector("details > summary")?.textContent).toBe("Transaction details");
     expect(test.send).not.toHaveBeenCalled(); test.accept(); await vi.waitFor(() => expect(test.send).toHaveBeenCalledOnce());
     test.reply({ status: "hash_returned", transactionHash: test.base.hash });
     await vi.waitFor(() => expect(document.body.textContent).toContain("Request check: Matches. Effect check: Matches."));
     expect(document.body.textContent).toContain("Gas charged:");
+    expect([...document.querySelectorAll("table[aria-label='Transaction amounts and fees'] th[scope='row']")].map(node => node.textContent))
+      .toEqual(["Sent", "Received", "Network fee"]);
     expect(test.calls.mock.calls.filter(([call]) => call.name === "exchange_request_transaction")).toHaveLength(1);
     expect(test.calls.mock.calls.filter(([call]) => call.name === "activity_get_transaction")).toHaveLength(1);
     expect(test.send).toHaveBeenCalledOnce();
@@ -291,9 +322,11 @@ describe("stored results and user next actions", () => {
       const admitted = entry.parseResult(entry.parseInput({symbol: data.symbol, period: data.period}), value);
       const before = captureCanonicalJson(admitted);
       const rendered = renderPresentation(entry, admitted).node;
-      const details = [...rendered.querySelectorAll("details")].find(node => node.querySelector("summary")?.textContent === "Chart data")!;
-      details.open = true; details.dispatchEvent(new dom.window.Event("toggle"));
-      const rows = [...details.querySelectorAll("tbody tr")];
+      const details = rendered.querySelector("details")!;
+      details.open = true;
+      const chartData = [...details.querySelectorAll("details")].find(section => section.querySelector("summary")?.textContent === "Chart data")!;
+      chartData.open = true; chartData.dispatchEvent(new dom.window.Event("toggle"));
+      const rows = [...chartData.querySelectorAll("tbody tr")];
       const expectations = {
         complete: "No qualifying trades occurred in this complete interval.",
         partial: "Data is incomplete for this interval. No-trade status is not confirmed.",
@@ -354,6 +387,11 @@ describe("stored results and user next actions", () => {
       }));
       expect(listed.node.textContent).not.toContain("Ask in chat");
       expect(listed.node.textContent).toContain("Pending");
+      expect(listed.node.querySelectorAll("details:not(details details)")).toHaveLength(1);
+      const transaction = listed.node.querySelector("details")!;
+      expect(transaction.querySelector("summary")?.textContent).toBe("Transaction details");
+      expect(transaction.open).toBe(false);
+      expect(transaction.querySelector(".identifier-full")?.textContent).toBe(fixture.hash);
     } finally { await fixture.close(); }
   });
 });
