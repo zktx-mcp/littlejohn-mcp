@@ -95,7 +95,7 @@ import {
 } from "./control-credential.js";
 import { ProductDatabase } from "./database.js";
 import {
-  FixedHttpOwner,
+  RuntimeHttpOwner,
   type HttpOwnerApplication,
   type HttpOwnerRootApplication,
   type RuntimeDispatchRequest,
@@ -120,9 +120,9 @@ import {
 import type { RuntimeOwnerSession } from "./owner-session.js";
 import {
   ensureOwnerOnlyDirectory,
-  resolveApplicationDataDirectory,
   runtimePaths,
 } from "./paths.js";
+import { locateRuntime, type RuntimeLocationSource } from "./runtime-location.js";
 import {
   createRpcSourceAuthority,
   createWalletSourceAuthority,
@@ -206,7 +206,9 @@ export interface MarketPriceOwnerHandoff {
 interface LocalRuntimeBaseOptions {
   readonly ethereumHistoryArchiveFactory?: EthereumHistoryArchiveFactory;
   readonly onShutdownRequested?: () => void;
-  readonly environment?: Readonly<Record<string, string | undefined>>;
+  readonly location: RuntimeLocationSource;
+  // Runtime configuration input. The data directory comes only from location.
+  readonly environment: Readonly<Record<string, string | undefined>>;
   readonly now?: () => UtcTimestamp;
   readonly robinhoodOfficialAssetSourceClient?: RobinhoodOfficialAssetSourceClient;
   readonly contractSourceVerificationFactory?: (
@@ -853,9 +855,9 @@ export const composeOwnerApplicationStages = async <ActiveWallet extends object,
 
 export class LocalRuntime {
   readonly #database: ProductDatabase;
-  readonly #createHttpOwner: (database: ProductDatabase) => FixedHttpOwner;
+  readonly #createHttpOwner: (database: ProductDatabase) => RuntimeHttpOwner;
   readonly #publicationKeys: PresentationPublicationKeyOwner;
-  #httpOwner: FixedHttpOwner | undefined;
+  #httpOwner: RuntimeHttpOwner | undefined;
   #databaseClosed = false;
   #stopRequested = false;
   #startPromise: Promise<void> | undefined;
@@ -865,7 +867,7 @@ export class LocalRuntime {
 
   private constructor(
     database: ProductDatabase,
-    createHttpOwner: (database: ProductDatabase) => FixedHttpOwner,
+    createHttpOwner: (database: ProductDatabase) => RuntimeHttpOwner,
     publicationKeys: PresentationPublicationKeyOwner,
     publishShutdown: (target: RuntimeShutdownTarget) => Promise<void>,
   ) {
@@ -875,7 +877,7 @@ export class LocalRuntime {
     this.#publishShutdown = publishShutdown;
   }
 
-  get ownerState(): FixedHttpOwner["state"] { return this.#httpOwner?.state ?? "stopped"; }
+  get ownerState(): RuntimeHttpOwner["state"] { return this.#httpOwner?.state ?? "stopped"; }
 
   presentationPublicationKeys(): PresentationPublicationKeyOwner {
     if (this.#databaseClosed) throw new RuntimeOperationError("runtime_state_unavailable");
@@ -891,13 +893,15 @@ export class LocalRuntime {
     ActiveWallet extends object = object,
     WalletOperations extends WalletManagementPort = WalletManagementPort,
   >(
-    options: LocalRuntimeOptions<ActiveWallet, WalletOperations> = {},
+    options: LocalRuntimeOptions<ActiveWallet, WalletOperations>,
   ): Promise<LocalRuntime> {
-    const environment = options.environment ?? process.env;
+    const environment = options.environment;
     const now = options.now ?? systemNow;
+    // Configuration failures precede data-directory failures.
     const configuration = readRuntimeConfiguration(environment);
     const initialSupportManifest = createInitialRuntimeSupportManifest(configuration.chain);
-    const paths = runtimePaths(resolveApplicationDataDirectory(environment));
+    const location = locateRuntime(options.location, environment);
+    const paths = runtimePaths(location.dataDirectory);
     const walletApplicationFactory = options.walletApplicationFactory;
     const chainApplicationFactory = options.chainApplicationFactory;
     const interfaceApplicationFactory = options.interfaceApplicationFactory;
@@ -913,7 +917,7 @@ export class LocalRuntime {
     const credential = await loadOrCreateControlCredential(paths.dataDirectory, paths.controlCredential);
     const configurationMac = deriveRuntimeConfigurationMac(credential, configuration);
     let runtime!: LocalRuntime;
-    const createHttpOwner = (database: ProductDatabase): FixedHttpOwner => {
+    const createHttpOwner = (database: ProductDatabase): RuntimeHttpOwner => {
       const ownerStore = database.ownerStore();
       const walletProjection = database.walletStore();
       const profile = ownerStore.readProfile();
@@ -1186,7 +1190,8 @@ export class LocalRuntime {
           initialSupportManifest,
           stages,
         );
-      return new FixedHttpOwner({
+      return new RuntimeHttpOwner({
+        endpoint: location.endpoint,
         ownerStore,
         credential,
         configurationMac,

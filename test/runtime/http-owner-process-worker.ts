@@ -12,13 +12,16 @@ import {
 } from "../../src/runtime/control-credential.js";
 import { ProductDatabase } from "../../src/runtime/database.js";
 import {
-  FixedHttpOwner,
+  RuntimeHttpOwner,
   type RuntimeDispatchResponse,
 } from "../../src/runtime/http-owner.js";
 import type { RuntimeApplicationContext } from "../../src/runtime/application-context.js";
 import { ensureOwnerOnlyDirectory, runtimePaths } from "../../src/runtime/paths.js";
 import { runtimeReleased } from "../../src/runtime/shutdown.js";
-import { fixedPort } from "../../src/runtime/http-boundary.js";
+import { RuntimeEndpoint } from "../../src/runtime/http-boundary.js";
+
+// The test that forks this worker passes its allocated endpoint port.
+const endpoint = RuntimeEndpoint.loopback(Number(process.argv[2]));
 
 type WorkerCommand =
   | {
@@ -40,7 +43,7 @@ interface PreparedStart {
 
 interface WorkerSnapshot {
   readonly processId: number;
-  readonly state: FixedHttpOwner["state"];
+  readonly state: RuntimeHttpOwner["state"];
   readonly profileId: string;
   readonly credentialDigest: string;
   readonly applicationFactoryCalls: number;
@@ -58,7 +61,7 @@ interface WorkerOperationResult extends WorkerSnapshot {
 }
 
 let database: ProductDatabase | undefined;
-let owner: FixedHttpOwner | undefined;
+let owner: RuntimeHttpOwner | undefined;
 let credential: LocalControlCredentialAuthority | undefined;
 let profileId: string | undefined;
 let credentialDigest: string | undefined;
@@ -82,11 +85,11 @@ Server.prototype.emit = function (event: string | symbol, ...args: unknown[]): b
   return Reflect.apply(emitServerEvent, this, [event, ...args]) as boolean;
 };
 
-const fixedPortSocketState = (): string | undefined => {
+const endpointSocketState = (): string | undefined => {
   if (process.platform !== "linux") return undefined;
   try {
     // Only the product test port is reported, never other sockets or payloads.
-    const port = fixedPort.toString(16).toUpperCase();
+    const port = endpoint.port.toString(16).toUpperCase();
     return readFileSync("/proc/net/tcp", "utf8").split("\n")
       .filter((line) => line.trim().split(/\s+/u).slice(1, 3).some((address) => address.endsWith(`:${port}`)))
       .join("\n");
@@ -190,7 +193,8 @@ const start = async (command: PreparedStart, notBeforeEpochMs: number): Promise<
   profileId = database.ownerStore().readProfile().profileId;
   const configuration = readRuntimeConfiguration({});
   const activeDatabase = database;
-  owner = new FixedHttpOwner({
+  owner = new RuntimeHttpOwner({
+    endpoint,
     ownerStore: activeDatabase.ownerStore(),
     credential,
     configurationMac: deriveRuntimeConfigurationMac(credential, configuration),
@@ -276,7 +280,7 @@ const handle = async (input: unknown): Promise<void> => {
       error: {
         processId: process.pid,
         state: owner?.state ?? "stopped",
-        socketState: fixedPortSocketState(),
+        socketState: endpointSocketState(),
         name: error instanceof Error ? error.name : "Error",
         message: `${error instanceof Error ? error.message : "Worker operation failed."} (${commandName})`,
         ...(error instanceof Error && error.cause instanceof Error

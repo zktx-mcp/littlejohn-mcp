@@ -36,7 +36,13 @@ import { Ajv2020 } from "ajv/dist/2020.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {accountBalanceInputSchema} from "../../src/account-assets/balance-contract.js";
-import {canonicalJsonStringify, canonicalSha256, captureCanonicalJson, createApplicationFailure, parseUtcTimestamp, projectCapabilities} from "../../src/core/index.js";
+import {canonicalJsonStringify, canonicalSha256, captureCanonicalJson, createApplicationFailure, parseUtcTimestamp, projectCapabilities, projectZodJsonSchema} from "../../src/core/index.js";
+import { poolPricesInputSchema } from "../../src/market-prices/result.js";
+import { stockTokenTradeHistoryInputSchema } from "../../src/stock-token-trade-history/period-contract.js";
+import { uniswapV4PoolsInputSchema } from "../../src/protocols/uniswap-v4/pools.js";
+import { exchangeCommandSchema } from "../../src/review/exchange.js";
+import { cardDecisionStartBinding } from "../../src/interfaces/mcp-app/card-bindings.js";
+import type { z } from "zod";
 import {
   createDeliveryUnknown,
   declaredMcpToolNames,
@@ -217,6 +223,9 @@ const addFormats = createRequire(import.meta.url)("ajv-formats") as (ajv: Ajv202
 const officialSchemaValidator = new AjvJsonSchemaValidator(addFormats(new Ajv2020({
   strict: false, validateFormats: true, validateSchema: true, allErrors: true,
 })));
+const strictInputValidator = (schema: unknown) => new Ajv2020({ strict: true })
+  .addFormat("uri", { type: "string", validate: (value: string) => { try { new URL(value); return true; } catch { return false; } } })
+  .compile(schema as object);
 const compiledOutputSchemas = new Map<string, JsonSchemaValidator<unknown>>();
 const outputSchemaValidator: jsonSchemaValidator = {
   getValidator<T>(schema: JsonSchemaType) {
@@ -825,11 +834,17 @@ describe("MCP binding projection", { timeout: DEFAULT_REQUEST_TIMEOUT_MSEC }, ()
     const client = new LocalOperationClient({ ownerSessions: runtime });
     try {
       const registry = createMcpToolRegistry(runtime, client);
-      expect(registry.get("read_get_chain_status").inputSchema).toMatchObject({$id: "urn:littlejohn:capability:chain.status:input:v1"});
-      expect(registry.get("wallet_get_connection").inputSchema).toMatchObject({$id: "urn:littlejohn:capability:wallet.connection:input:v1"});
+      expect(registry.get("read_get_chain_status").inputSchemas.standard).toMatchObject({$id: "urn:littlejohn:capability:chain.status:input:v1"});
+      expect(registry.get("wallet_get_connection").inputSchemas.standard).toMatchObject({$id: "urn:littlejohn:capability:wallet.connection:input:v1"});
       for (const definition of registry.values()) {
-        expect(() => new Ajv2020({ strict: true }).addFormat("uri", { type: "string", validate: (value: string) => { try { new URL(value); return true; } catch { return false; } } }).compile(definition.inputSchema as object))
-          .not.toThrow();
+        for (const schema of [definition.inputSchemas.standard, definition.inputSchemas.codex]) {
+          expect(() => strictInputValidator(schema)).not.toThrow();
+        }
+        // Hosts that read only root properties receive every argument name from the standard form.
+        const standard = definition.inputSchemas.standard as Readonly<Record<string, unknown>>;
+        expect({ name: definition.name, type: standard["type"], additionalProperties: standard["additionalProperties"],
+          properties: typeof standard["properties"] === "object" && standard["properties"] !== null && !Array.isArray(standard["properties"]) })
+          .toEqual({ name: definition.name, type: "object", additionalProperties: false, properties: true });
       }
     } finally {
       await client.close();
@@ -883,7 +898,7 @@ describe("MCP binding projection", { timeout: DEFAULT_REQUEST_TIMEOUT_MSEC }, ()
     const client = new LocalOperationClient({ ownerSessions: runtime });
     try {
       const registry = createMcpToolRegistry(runtime, client);
-      const token = registry.get("token_start_selection_change_review").inputSchema as {
+      const token = registry.get("token_start_selection_change_review").inputSchemas.standard as {
         readonly type?: string;
         readonly properties?: Readonly<Record<string, unknown>>;
         readonly required?: readonly string[];
@@ -894,9 +909,11 @@ describe("MCP binding projection", { timeout: DEFAULT_REQUEST_TIMEOUT_MSEC }, ()
       expect(token.properties?.["account"]).toMatchObject({ oneOf: expect.any(Array) });
       expect(token.properties?.["asset"]).toMatchObject({ type: "object" });
       expect(token.oneOf).toHaveLength(2);
-      expect(token.oneOf?.every((branch) =>
-        !("asset" in ((branch["properties"] as Readonly<Record<string, unknown>> | undefined) ?? {}))))
-        .toBe(true);
+      // Each branch keeps its owning branch completely, so a Host reading branches alone sees every field.
+      for (const branch of token.oneOf ?? []) {
+        expect((branch["properties"] as Readonly<Record<string, unknown>>)["asset"]).toEqual(token.properties?.["asset"]);
+        expect(branch["required"]).toEqual(expect.arrayContaining(["account", "asset", "kind"]));
+      }
 
       const asset = {
         kind: "erc20",
@@ -920,7 +937,7 @@ describe("MCP binding projection", { timeout: DEFAULT_REQUEST_TIMEOUT_MSEC }, ()
         expect(tokenSelectionReviewRequestSchema.safeParse(example.value).success).toBe(example.valid);
       }
 
-      const balance = registry.get("read_get_account_balance").inputSchema;
+      const balance = registry.get("read_get_account_balance").inputSchemas.standard;
       const balanceValidate = new Ajv2020({ strict: true }).compile(balance as object);
       for (const example of [
         {
@@ -948,6 +965,167 @@ describe("MCP binding projection", { timeout: DEFAULT_REQUEST_TIMEOUT_MSEC }, ()
     } finally {
       await client.close();
     }
+  });
+
+  it("publishes root input unions with the owning value set on the standard and Codex forms", async () => {
+    const runtime = new FakeRuntime();
+    const client = new LocalOperationClient({ ownerSessions: runtime });
+    try {
+      const registry = createMcpToolRegistry(runtime, client);
+      const address = `0x${"1".repeat(40)}`;
+      const hash = `0x${"2".repeat(64)}`;
+      const id = Buffer.alloc(32, 41).toString("base64url");
+      const ethereum = "eip155:1";
+      const robinhood = "eip155:4663";
+      const account = { kind: "active_wallet" } as const;
+      const fees = { maxFeePerGas: "2", maxPriorityFeePerGas: "1" };
+      const sent = { basis: "sent", inputRelation: "equal", inputAmount: "1", outputRelation: "at_least", outputAmount: "1" };
+      const received = { ...sent, basis: "received", inputRelation: "at_most", outputRelation: "equal" };
+      const swap = { account, direction: "buy", poolId: hash, conditions: sent, fees, deadline: "2026-12-06T00:00:00.000Z" };
+      const replacement = { kind: "replace_fees", account, transactionHash: hash, fees };
+      const keyed = (extra: Readonly<Record<string, unknown>> = {}) => [
+        { value: { symbol: "AAPL", ...extra }, valid: true },
+        { value: { native: true, ...extra }, valid: true },
+        { value: { chainId: ethereum, native: true, ...extra }, valid: true },
+        { value: { chainId: robinhood, tokenAddress: address, ...extra }, valid: true },
+        { value: { ...extra }, valid: false },
+        { value: { symbol: "AAPL", native: true, ...extra }, valid: false },
+        { value: { symbol: "AAPL", tokenAddress: address, ...extra }, valid: false },
+        { value: { native: false, ...extra }, valid: false },
+        { value: { native: true, extra: true, ...extra }, valid: false },
+      ];
+      const tools: readonly { readonly name: string; readonly schema: z.ZodType; readonly cases: readonly { readonly value: unknown; readonly valid: boolean }[] }[] = [
+        { name: "market_get_pool_prices", schema: poolPricesInputSchema, cases: keyed() },
+        { name: "market_get_trade_history", schema: stockTokenTradeHistoryInputSchema, cases: [
+          ...keyed(),
+          ...keyed({ period: { count: 7, unit: "day" } }),
+          { value: { symbol: "aapl" }, valid: true },
+          { value: { native: true, period: { count: 4, unit: "week" } }, valid: true },
+          { value: { native: true, period: { count: 12, unit: "month" } }, valid: true },
+          { value: { native: true, period: { count: 1, unit: "year" } }, valid: true },
+          { value: { native: true, period: { count: 2, unit: "year" } }, valid: false },
+          { value: { native: true, period: { count: 366, unit: "day" } }, valid: false },
+        ] },
+        { name: "uniswap_v4_list_pools", schema: uniswapV4PoolsInputSchema, cases: [
+          { value: { tokenAddress: address }, valid: true },
+          { value: { native: true }, valid: true },
+          { value: { chainId: ethereum, native: true }, valid: true },
+          { value: {}, valid: false },
+          { value: { tokenAddress: address, native: true }, valid: false },
+          { value: { native: false }, valid: false },
+          { value: { symbol: "AAPL" }, valid: false },
+          { value: { native: true, extra: true }, valid: false },
+        ] },
+        { name: "exchange_start_review", schema: exchangeCommandSchema, cases: [
+          { value: { ...swap, stockTokenAddress: address }, valid: true },
+          { value: { ...swap, chainId: robinhood, stockTokenAddress: address }, valid: true },
+          { value: { ...swap, chainId: ethereum }, valid: true },
+          { value: { ...swap, chainId: ethereum, conditions: received }, valid: true },
+          { value: { ...swap, chainId: ethereum, gasLimit: "21000", replaces: hash }, valid: true },
+          { value: { ...swap, chainId: ethereum, gasLimit: "-1" }, valid: false },
+          { value: { ...swap, chainId: ethereum, stockTokenAddress: address }, valid: false },
+          { value: swap, valid: false },
+          { value: replacement, valid: true },
+          { value: { ...replacement, chainId: ethereum }, valid: true },
+          { value: { ...replacement, chainId: robinhood }, valid: true },
+          { value: { ...replacement, chainId: "eip155:10" }, valid: false },
+          { value: { ...swap, ...replacement, chainId: ethereum }, valid: false },
+          { value: { ...swap, chainId: ethereum, extra: true }, valid: false },
+        ] },
+        { name: "presentation_get_card", schema: cardReadReferenceSchema, cases: [
+          { value: { kind: "card", cardId: id }, valid: true },
+          { value: { kind: "card", cardId: id, cardOpenRequestId: id }, valid: true },
+          { value: { kind: "snapshot", snapshotId: `sha256:${"3".repeat(64)}` }, valid: true },
+          { value: { kind: "card", snapshotId: `sha256:${"3".repeat(64)}` }, valid: false },
+          { value: { kind: "snapshot", snapshotId: `sha256:${"3".repeat(64)}`, cardId: id }, valid: false },
+          { value: { cardId: id }, valid: false },
+        ] },
+      ];
+      for (const tool of tools) {
+        const { standard, codex } = registry.get(tool.name).inputSchemas;
+        const owning = projectZodJsonSchema(tool.schema, "input");
+        expect(owning).toHaveProperty("anyOf");
+        expect(codex).toEqual({ ...owning, type: "object", ...("$id" in standard ? { $id: standard["$id"] } : {}) });
+        const oracles = { owning: strictInputValidator(owning), standard: strictInputValidator(standard) };
+        for (const example of tool.cases) {
+          // Owning JSON Schema vs projection isolates the projection; owning JSON Schema vs zod isolates the zod output.
+          expect({ tool: tool.name, value: example.value, owning: oracles.owning(example.value), standard: oracles.standard(example.value),
+            zod: tool.schema.safeParse(example.value).success })
+            .toEqual({ tool: tool.name, value: example.value, owning: example.valid, standard: example.valid, zod: example.valid });
+        }
+      }
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("publishes the owning input schema only to the exact Codex client name", async () => {
+    const runtime = new FakeRuntime();
+    const local = new LocalOperationClient({ ownerSessions: runtime });
+    try {
+      const registry = createMcpToolRegistry(runtime, local);
+      const unions = ["exchange_start_review", "market_get_pool_prices", "market_get_trade_history", "presentation_get_card",
+        "presentation_start_decision", "presentation_start_read", "read_get_account_balance", "token_start_selection_change_review",
+        "uniswap_v4_list_pools"];
+      expect(registry.values().filter((definition) => canonicalSha256(captureCanonicalJson(definition.inputSchemas.codex)) !==
+        canonicalSha256(captureCanonicalJson(definition.inputSchemas.standard))).map((definition) => definition.name).sort()).toEqual(unions);
+      for (const name of unions) {
+        const { standard, codex } = registry.get(name).inputSchemas as unknown as Readonly<Record<"standard" | "codex", Readonly<Record<string, unknown>>>>;
+        expect(codex).not.toHaveProperty("properties");
+        const keyword = "oneOf" in codex ? "oneOf" : "anyOf";
+        const sourceBranches = codex[keyword] as readonly Readonly<Record<string, unknown>>[];
+        const projectedBranches = standard[keyword] as readonly Readonly<Record<string, unknown>>[];
+        expect(projectedBranches.map((branch) => ({ properties: branch["properties"], required: branch["required"] })))
+          .toEqual(sourceBranches.map((branch) => ({ properties: branch["properties"],
+            ...(branch["required"] === undefined ? {} : { required: [...branch["required"] as string[]].sort() }) })));
+      }
+      for (const [name, schema] of [["token_start_selection_change_review", tokenSelectionReviewRequestSchema],
+        ["read_get_account_balance", accountBalanceInputSchema],
+        ["presentation_start_decision", cardDecisionStartBinding.contract.inputSchema]] as const) {
+        const { standard, codex } = registry.get(name).inputSchemas;
+        expect(codex).toEqual({ ...projectZodJsonSchema(schema, "input"), type: "object", ...("$id" in standard ? { $id: standard["$id"] } : {}) });
+      }
+
+      const listed = async (connection: ConnectedMcp) =>
+        new Map((await connection.client.listTools()).tools.map((tool) => [tool.name, tool.inputSchema]));
+      const expectForm = (tools: ReadonlyMap<string, unknown>, form: "standard" | "codex") => {
+        for (const [name, schema] of tools) expect({ name, schema }).toEqual({ name, schema: registry.get(name).inputSchemas[form] });
+      };
+      const codexApp = await listed(await connectCodex(new FakeRuntime()));
+      const standardApp = await listed(await connectApp(new FakeRuntime()));
+      expect([...codexApp.keys()].sort()).toEqual([...standardApp.keys()].sort());
+      expect(unions.every((name) => codexApp.has(name))).toBe(true);
+      expectForm(codexApp, "codex");
+      expectForm(standardApp, "standard");
+      expectForm(await listed(await connectMcp(new FakeRuntime(), appCapabilities, "codex-mcp-client-x")), "standard");
+      expectForm(await listed(await connectMcp(new FakeRuntime(), appCapabilities, "Codex-mcp-client")), "standard");
+
+      const ordinaryCodex = await listed(await connectMcp(new FakeRuntime(), {}, "codex-mcp-client"));
+      const ordinary = await listed(await connectOrdinary(new FakeRuntime()));
+      expect([...ordinaryCodex.keys()].sort()).toEqual([...ordinary.keys()].sort());
+      expect(ordinaryCodex.size).toBe(30);
+      expectForm(ordinaryCodex, "codex");
+      expectForm(ordinary, "standard");
+    } finally {
+      await local.close();
+    }
+  });
+
+  it("admits the same tool arguments on Codex and standard connections", async () => {
+    const outcomes = [];
+    for (const connect of [connectCodex, connectApp]) {
+      const runtime = new FakeRuntime(() => ({ status: 500, body: { ok: false } }));
+      const { client } = await connect(runtime);
+      const reads = () => runtime.requests.filter((request) => request.path === immutableReadResultIdentity.path);
+      await client.callTool({ name: "market_get_pool_prices", arguments: { chainId: "eip155:1", native: true } }).catch(() => undefined);
+      const admitted = reads().map((request) => (request.body as Record<string, unknown>)["input"]);
+      const invalid = CallToolResultSchema.parse(await client.callTool({ name: "market_get_pool_prices",
+        arguments: { chainId: "eip155:1", native: false } }));
+      outcomes.push({ admitted, invalid, reads: reads().length });
+    }
+    expect(outcomes[0]).toMatchObject({ admitted: [{ chainId: "eip155:1", native: true }], reads: 1,
+      invalid: { isError: true, structuredContent: { ok: false, error: { code: "invalid_input" } } } });
+    expect(outcomes[1]).toEqual(outcomes[0]);
   });
 
   it("keeps transaction confirmation and App-only resources outside an ordinary MCP connection", async () => {

@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { assertProductionEndpointAvailable } from "../../scripts/release/release-support.mjs";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { execFile } from "node:child_process";
@@ -21,11 +22,18 @@ const { LocalOperationClient } = await import(new URL("interfaces/operation-clie
 const { operationInterfaceBindings: bindings, walletOperationPresentationIdentity } = await import(new URL("interfaces/operation-bindings.js", dist).href) as typeof import("../../src/interfaces/operation-bindings.js");
 const { runRuntimeManagement } = await import(new URL("runtime/management-client.js", dist).href) as typeof import("../../src/runtime/management-client.js");
 const { openRuntimeProfileReader, ProductDatabase } = await import(new URL("runtime/database.js", dist).href) as typeof import("../../src/runtime/database.js");
+// The compiled backend is composed with the production location; the endpoint
+// value and its admission come from the same compiled modules.
+const { productionRuntimeEndpoint } = await import(new URL("runtime/http-boundary.js", dist).href) as typeof import("../../src/runtime/http-boundary.js");
+const { createRuntimeLocation, productionRuntimeLocationSource } = await import(new URL("runtime/runtime-location.js", dist).href) as typeof import("../../src/runtime/runtime-location.js");
 const cleanup: (() => Promise<unknown>)[] = [];
 const alive = (pid: number): boolean => {
   try { process.kill(pid, 0); return true; }
   catch (error) { if (error instanceof Error && "code" in error && error.code === "ESRCH") return false; throw error; }
 };
+// This file qualifies the compiled backend on the production runtime endpoint
+// and refuses before any backend starts when another process holds it.
+beforeAll(assertProductionEndpointAvailable);
 afterEach(async () => {
   const failures: unknown[] = [];
   for (const close of cleanup.splice(0).reverse()) {
@@ -35,7 +43,8 @@ afterEach(async () => {
 });
 
 const command = async (kind: "status" | "stop", directory: string, environment: Record<string, string> = {}) => {
-  const call = await runRuntimeManagement({ kind, json: true }, undefined, { ...environment, LITTLEJOHN_MCP_DATA_DIR: directory });
+  const call = await runRuntimeManagement({ kind, json: true },
+    { location: productionRuntimeLocationSource, environment: { ...environment, LITTLEJOHN_MCP_DATA_DIR: directory } });
   try { return call.result; } finally { await call.close(); }
 };
 
@@ -316,8 +325,9 @@ describe("compiled independent backend", () => {
       await vi.waitFor(() => { expect(alive(loser)).toBe(false); }, { timeout: 10000 });
     }
 
-    const peer = await RuntimeClient.create({ environment: { LITTLEJOHN_MCP_DATA_DIR: directory },
-      spawnBackend: () => { throw new Error("The peer must use the existing backend."); } });
+    const peer = await RuntimeClient.create({
+      location: { kind: "explicit", location: createRuntimeLocation({ endpoint: productionRuntimeEndpoint, dataDirectory: directory }) },
+      environment: {}, spawnBackend: () => { throw new Error("The peer must use the existing backend."); } });
     await peer.start(); cleanup.push(() => peer.stop());
     const operations = new LocalOperationClient({ ownerSessions: peer }); cleanup.push(() => operations.close());
     let review: unknown;
@@ -355,7 +365,8 @@ describe("compiled independent backend", () => {
     const stopped = await command("stop", directory);
     expect("status" in stopped && stopped.status).toBe("released");
     await vi.waitFor(() => { expect(alive(backendPid)).toBe(false); }, { timeout: 10000 });
-    const result = await runRuntimeManagement({ kind: "shutdown_result", ownerInstanceId: before.target.ownerInstanceId, json: true }, undefined, { LITTLEJOHN_MCP_DATA_DIR: directory });
+    const result = await runRuntimeManagement({ kind: "shutdown_result", ownerInstanceId: before.target.ownerInstanceId, json: true },
+      { location: productionRuntimeLocationSource, environment: { LITTLEJOHN_MCP_DATA_DIR: directory } });
     try { expect(result.result).toEqual({ status: "released", target: before.target }); } finally { await result.close(); }
   }, 60000);
 });

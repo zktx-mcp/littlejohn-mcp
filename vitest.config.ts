@@ -2,7 +2,8 @@ import { defineConfig } from "vitest/config";
 
 // Fixed-port cases remain exclusive. Every execution group has a nonzero
 // order so Vitest does not move a single-worker order-zero group to the end.
-const fixedPortTests = ["test/runtime/management.test.ts", "test/runtime/backend-lifecycle.test.ts", "test/runtime/http-owner.test.ts", "test/interfaces/exchange-flow.test.ts"];
+// Test files that qualify the compiled backend on the production runtime endpoint.
+const productionEndpointTests = ["test/runtime/backend-lifecycle.test.ts"];
 const releaseToolTests = ["test/release/**/*.test.ts"];
 // These checks read the source tree or use in-memory canonical fixtures.
 // Keep their CPU work separate from process, storage and elapsed-time checks.
@@ -39,6 +40,6 @@ export default defineConfig({ test: {
   projects: [
   { test: { ...common, name: "release-tools", include: releaseToolTests, sequence: { groupOrder: 1 } } },
   { test: { ...common, name: "parallel", include: parallelTests, maxWorkers: 2, fileParallelism: true, sequence: { groupOrder: 2 } } },
-  { test: { ...common, name: "independent", include: ["test/**/*.test.{ts,tsx}"], exclude: [...parallelTests, ...fixedPortTests, ...releaseToolTests], sequence: { groupOrder: 3 } } },
-  { test: { ...common, name: "fixed-port", include: fixedPortTests, sequence: { groupOrder: 4 } } },
+  { test: { ...common, name: "independent", include: ["test/**/*.test.{ts,tsx}"], exclude: [...parallelTests, ...productionEndpointTests, ...releaseToolTests], sequence: { groupOrder: 3 } } },
+  { test: { ...common, name: "production-endpoint", include: productionEndpointTests, sequence: { groupOrder: 4 } } },
 ] } });

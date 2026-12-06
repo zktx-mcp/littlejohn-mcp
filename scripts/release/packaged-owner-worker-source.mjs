@@ -22,7 +22,7 @@ import {
   officialAssetSourceDefinition,
 } from ${packageModule("registry/index.js")};
 import { ProductDatabase } from ${packageModule("runtime/database.js")};
-import { LocalRuntime } from ${packageModule("runtime/index.js")};
+import { LocalRuntime, productionRuntimeLocationSource } from ${packageModule("runtime/index.js")};
 import { openWalletConnectStorage } from ${packageModule("wallet/walletconnect-storage.js")};
 import { createWalletOwnerApplicationFactory } from ${packageModule("wallet/application.js")};
 
@@ -372,6 +372,7 @@ const createFakeClient = async (wallet, signal) => {
 };
 
 const runtime = await LocalRuntime.create({
+  location: productionRuntimeLocationSource,
   environment: process.env,
   now,
   robinhoodOfficialAssetSourceClient: createRobinhoodOfficialAssetSourceClient({

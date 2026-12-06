@@ -19,7 +19,6 @@ import {
 import { publicInterfaceRoutes } from "../../src/interfaces/http-routes.js";
 import { operationControlResources } from "../../src/interfaces/operation-bindings.js";
 import {
-  fixedOrigin,
   internalApiPathPrefix,
   localControlApiPathPrefix,
   publicApiPathPrefix,
@@ -179,7 +178,8 @@ describe("binding document authority", () => {
     const architecture = await readFile(architecturePath, "utf8");
     expect(copiedSourceIdentifiers(architecture)).toEqual([]);
     expect(copiedCompleteInterfaceCatalogs(architecture)).toEqual([]);
-    expect(architecture.match(new RegExp(escapeRegex(fixedOrigin), "gu")) ?? [])
+    // Independent literal: the production endpoint owner is src/runtime/http-boundary.ts.
+    expect(architecture.match(new RegExp(escapeRegex("http://127.0.0.1:46630"), "gu")) ?? [])
       .toHaveLength(1);
   });
 });

@@ -25,6 +25,10 @@ export function runCommand(
   options?: RunCommandOptions,
 ): Promise<CommandResult>;
 export function assertSupportedNode(version?: string): void;
+/** Refuses an occupied loopback port with the runtime maintenance procedure; other bind failures propagate. */
+export function assertLoopbackPortAvailable(port: number): Promise<void>;
+/** Refuses before work when the production runtime endpoint is occupied. */
+export function assertProductionEndpointAvailable(): Promise<void>;
 export function copyRepositorySource(
   repositoryRoot: string,
   destinationRoot: string,

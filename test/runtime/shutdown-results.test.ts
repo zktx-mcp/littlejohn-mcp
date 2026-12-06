@@ -12,6 +12,7 @@ import { ProductDatabase } from "../../src/runtime/database.js";
 import { parseUtcTimestamp } from "../../src/core/index.js";
 import { runtimePaths } from "../../src/runtime/paths.js";
 import { parseRuntimeManagementCommand, runRuntimeManagement } from "../../src/runtime/management-client.js";
+import { allocateRuntimeEndpoint, explicitRuntimeLocation } from "./runtime-endpoint.js";
 
 const readBarrier = vi.hoisted(() => ({ path: "", reads: 0,
   entered: undefined as undefined | (() => void), wait: undefined as undefined | Promise<void> }));
@@ -124,11 +125,14 @@ describe("exact Runtime shutdown results", () => {
     await publishRuntimeShutdownResult({ ...f, record: f.record(1) });
     const socket = vi.spyOn(net.Socket.prototype, "connect").mockImplementation(() => { throw new Error("Historical reads must not access a listener."); });
     const command = parseRuntimeManagementCommand(["runtime", "status", "--shutdown", f.target(1).ownerInstanceId, "--json"]);
-    const call = await runRuntimeManagement(command, undefined, { LITTLEJOHN_MCP_DATA_DIR: f.directory });
+    const location = explicitRuntimeLocation(await allocateRuntimeEndpoint(), f.directory);
+    const call = await runRuntimeManagement(command, { location, environment: {} });
     try { expect(call.result).toEqual({ status: "released", target: f.target(1) }); }
     finally { await call.close(); }
     expect(socket).not.toHaveBeenCalled();
-    const missing = await runRuntimeManagement(parseRuntimeManagementCommand(["runtime", "status", "--shutdown", f.target(3).ownerInstanceId]), undefined, { LITTLEJOHN_MCP_DATA_DIR: f.directory });
+    const missing = await runRuntimeManagement(parseRuntimeManagementCommand(["runtime", "status", "--shutdown", f.target(3).ownerInstanceId]),
+      // A historical result read does not read runtime configuration.
+      { location, environment: { LITTLEJOHN_MCP_RPC_URL: "http://insecure.example/" } });
     try { expect("status" in missing.result && missing.result.status).toBe("shutdown_unconfirmed"); }
     finally { await missing.close(); }
     expect(() => parseRuntimeManagementCommand(["runtime", "status", "--shutdown", "../other.json"])).toThrow();

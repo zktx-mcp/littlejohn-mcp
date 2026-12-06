@@ -6,10 +6,13 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { maximumSuccessUtf8Bytes } from "../../src/core/index.js";
 import {
-  fixedHostHeader,
   jsonContentType,
   parseRequestTarget,
+  productionRuntimeEndpoint,
 } from "../../src/runtime/http-boundary.js";
+import { allocateRuntimeEndpoint } from "./runtime-endpoint.js";
+
+const endpoint = await allocateRuntimeEndpoint();
 import {
   internalResponseLimitBytes,
   ownerContentionDeadlineMilliseconds,
@@ -61,7 +64,8 @@ const request = (
   overrides: Partial<RequestSecurityInput> = {},
 ): RequestSecurityInput => ({
   requestClass,
-  host: [fixedHostHeader],
+  host: [endpoint.hostHeader],
+  expectedHostHeader: endpoint.hostHeader,
   origin: [],
   authorization: [],
   cookie: [],
@@ -102,11 +106,13 @@ describe("fixed loopback HTTP authority", () => {
     expect(ownerRetryMinimumDelayMilliseconds).toBe(1);
     expect(ownerRetryDelayGrowth).toBe(2);
     expect(validateRequestEnvelopeSecurity({
-      host: [fixedHostHeader],
+      host: [endpoint.hostHeader],
+      expectedHostHeader: endpoint.hostHeader,
       bodyLength: requestBodyLimitBytes,
     })).toEqual({ ok: true });
     expect(validateRequestEnvelopeSecurity({
-      host: [fixedHostHeader],
+      host: [endpoint.hostHeader],
+      expectedHostHeader: endpoint.hostHeader,
       bodyLength: requestBodyLimitBytes + 1,
     })).toEqual({ ok: false, code: "payload_too_large" });
   });
@@ -136,8 +142,9 @@ describe("fixed loopback HTTP authority", () => {
     })).toEqual({ ok: true });
 
     const rejected = [
-      request(publicReadRequestClass, { host: ["localhost:46630"] }),
-      request(publicReadRequestClass, { origin: ["http://127.0.0.1:46630"] }),
+      request(publicReadRequestClass, { host: [`localhost:${endpoint.port}`] }),
+      request(publicReadRequestClass, { host: [productionRuntimeEndpoint.hostHeader] }),
+      request(publicReadRequestClass, { origin: [endpoint.origin] }),
       request(publicReadRequestClass, { query: "?current=true" }),
       request(publicReadRequestClass, { cookie: ["browser_session=forbidden"] }),
       request(localControlRequestClass, { authorization: [authorization] }),
@@ -155,6 +162,7 @@ describe("fixed loopback HTTP authority", () => {
       }),
     ] as const;
     expect(rejected.map((candidate) => validateRequestSecurity(candidate))).toEqual([
+      { ok: false, code: "invalid_host" },
       { ok: false, code: "invalid_host" },
       { ok: false, code: "invalid_origin" },
       { ok: false, code: "query_not_supported" },
@@ -204,7 +212,8 @@ describe("fixed loopback HTTP authority", () => {
     expect(publicRead.route.requestClass).toBe(publicReadRequestClass);
     expect(exactOperation.route.requestClass).toBe(localControlRequestClass);
     expect(routes.validateSecurity(exactOperation, {
-      host: [fixedHostHeader],
+      host: [endpoint.hostHeader],
+      expectedHostHeader: endpoint.hostHeader,
       origin: [],
       authorization: [authorization],
       cookie: [],

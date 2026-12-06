@@ -28,7 +28,7 @@ import { createSigningFailure } from "../../src/review/signing-errors.js";
 import { extendCardRoutes } from "../../src/interfaces/mcp-app/card-controls.js";
 import { internalResponseLimitBytes } from "../../src/runtime/http-limits.js";
 import { requestReviewLimits } from "../../src/review/request-limits.js";
-import { fixedOrigin } from "../../src/runtime/http-boundary.js";
+import { allocateRuntimeEndpoint } from "../runtime/runtime-endpoint.js";
 import type { CanonicalJson } from "../../src/core/index.js";
 import { extendReviewPresentationRoutes } from "../../src/interfaces/review-presentation-routes.js";
 import { extendSigningRoutes } from "../../src/interfaces/signing-routes.js";
@@ -42,7 +42,7 @@ import { dirname, resolve } from "node:path";
 import { describe, it, expect, vi } from "vitest";
 import {ChainOperationError} from "../../src/chain/errors.js";
 import { createReceiptFixture } from "../receipt-activity/fixture.js";
-import { FixedHttpOwner } from "../../src/runtime/http-owner.js";
+import { RuntimeHttpOwner } from "../../src/runtime/http-owner.js";
 import { loadOrCreateControlCredential, deriveRuntimeConfigurationMac } from "../../src/runtime/control-credential.js";
 import { readRuntimeConfiguration } from "../../src/runtime/configuration.js";
 import { runtimeReleased } from "../../src/runtime/shutdown.js";
@@ -60,6 +60,9 @@ import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { createHash } from "node:crypto";
 import {createPresentationPublicationKeyOwner} from "../../src/runtime/presentation-publication-key.js";
 import {tokenCatalogApplicationContracts} from "../../src/token-catalog/contracts.js";
+
+// One endpoint for this file; its owners run one at a time.
+const endpoint = await allocateRuntimeEndpoint();
 
 const fixture = async (signing?: ReturnType<typeof createSigningFixture>, readExecution?: CardReadExecutionPort,
   receiptKind: Parameters<typeof createReceiptFixture>[0] = "swap", allowPersonalSigning = false) => {
@@ -82,7 +85,7 @@ const fixture = async (signing?: ReturnType<typeof createSigningFixture>, readEx
   let cards!: PresentationCardApplication;
   const root = dirname(base.path);
   const credential = await loadOrCreateControlCredential(root, resolve(root, "control.key"));
-  const owner = new FixedHttpOwner({ ownerStore: base.database.ownerStore(), credential,
+  const owner = new RuntimeHttpOwner({ endpoint, ownerStore: base.database.ownerStore(), credential,
     configurationMac: deriveRuntimeConfigurationMac(credential, readRuntimeConfiguration({})), now: () => clock.now(), onPortOwnershipAcquired: () => undefined,
     applicationFactory: async ({ routes, signal }) => {
       cards = new PresentationCardApplication({work: new PresentationWorkBudget(), ownerSignal: signal, readExecution: readExecution ?? { execute: unexpected }, clock, store: base.database.presentationCardStore(),
@@ -174,7 +177,7 @@ const transactionSource = (test: Awaited<ReturnType<typeof fixture>>, cardId: st
   return exchangeReviewSchema.parse(test.application.exchange.get(record.operationId));
 };
 
-const signingActionCloseBarrier = (owner: FixedHttpOwner) => {
+const signingActionCloseBarrier = (owner: RuntimeHttpOwner) => {
   let entered!: () => void;
   const closing = new Promise<void>((resolve) => { entered = resolve; });
   let release!: () => void;
@@ -497,7 +500,7 @@ describe("card native controls", () => {
     const session = await test.owner.openOwnerSession();
     const invoke = (path: string, body: CanonicalJson) => invokeNativeControl(session, path, body);
     try {
-      const refused = await fetch(`${fixedOrigin}${cardControlResources.startDecision}`, {
+      const refused = await fetch(`${endpoint.origin}${cardControlResources.startDecision}`, {
         method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({input: cardDecisionStartContract.parseInput({kind: "signing", source: {kind: "new", input: signingCommand}}), publicationKey: null}),
       });
       expect(refused.status).toBe(401); await refused.arrayBuffer();

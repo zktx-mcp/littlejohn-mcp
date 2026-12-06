@@ -11,6 +11,7 @@ import {
   rm,
 } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { createServer } from "node:net";
 
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
 
@@ -108,6 +109,45 @@ export const runCommand = (
     ));
   });
 });
+
+/** @type {typeof import("./release-support.d.mts").assertLoopbackPortAvailable} */
+export const assertLoopbackPortAvailable = async (port) => {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new TypeError("A loopback port must be an integer from 1 to 65535.");
+  }
+  const server = createServer();
+  try {
+    /** @type {Promise<void>} */
+    const listening = new Promise((resolveListen, rejectListen) => {
+      server.once("error", rejectListen);
+      server.listen({ port, host: "127.0.0.1", exclusive: true }, () => {
+        server.off("error", rejectListen);
+        resolveListen();
+      });
+    });
+    await listening;
+  } catch (error) {
+    if (Object.getOwnPropertyDescriptor(error, "code")?.value === "EADDRINUSE") {
+      throw new TypeError(
+        `The Little John runtime endpoint http://127.0.0.1:${port} is in use. ` +
+        "Quit the MCP clients that use Little John, confirm the backend with " +
+        "`littlejohn-mcp runtime status`, stop it with `littlejohn-mcp runtime stop`, " +
+        "and run the verification again.",
+      );
+    }
+    throw error;
+  }
+  /** @type {Promise<void>} */
+  const closing = new Promise((resolveClose, rejectClose) => {
+    server.close((error) => error === undefined ? resolveClose() : rejectClose(error));
+  });
+  await closing;
+};
+
+// 46630 is this script's independent expectation of the production runtime
+// endpoint, as in the packaged integration verification.
+/** @type {typeof import("./release-support.d.mts").assertProductionEndpointAvailable} */
+export const assertProductionEndpointAvailable = () => assertLoopbackPortAvailable(46630);
 
 /** @type {typeof import("./release-support.d.mts").assertSupportedNode} */
 export const assertSupportedNode = (version = process.versions.node) => {

@@ -43,7 +43,7 @@ import {
 } from "./contracts.js";
 
 const appResourceUriPrefix = "ui://littlejohn/presentation/" as const;
-const codexMcpClientName = "codex-mcp-client" as const;
+export const codexMcpClientName = "codex-mcp-client" as const;
 const mcpAppsExtensionId = "io.modelcontextprotocol/ui" as const;
 
 export interface McpAppResource {

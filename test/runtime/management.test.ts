@@ -15,6 +15,7 @@ import { openRuntimeProfileReader, ProductDatabase } from "../../src/runtime/dat
 import { runtimeIdentityPath } from "../../src/runtime/http-boundary.js";
 import { parseUtcTimestamp } from "../../src/core/index.js";
 import { runRuntimeManagement } from "../../src/runtime/management-client.js";
+import { allocateRuntimeEndpoint, explicitRuntimeLocation } from "./runtime-endpoint.js";
 import { runCli, type CliTerminalPort } from "../../src/cli.js";
 
 const filesystem = vi.hoisted(() => ({
@@ -38,6 +39,10 @@ afterEach(async () => {
   if (failures.length !== 0) throw new AggregateError(failures, "Management verification cleanup failed.");
 });
 
+// One endpoint for this file; its runtimes run one at a time.
+const endpoint = await allocateRuntimeEndpoint();
+const at = (directory: string) => explicitRuntimeLocation(endpoint, directory);
+
 const executeCli = (args: string[], directory: string, signal = new AbortController().signal) => {
   const output: string[] = [];
   const errors: string[] = [];
@@ -50,7 +55,7 @@ const executeCli = (args: string[], directory: string, signal = new AbortControl
   };
   const completion = runCli(args, { terminal, createRuntime: forbidden, createMcp: forbidden,
     waitForPoll: forbidden,
-    runRuntimeManagement: (command, callerSignal) => runRuntimeManagement(command, callerSignal, { LITTLEJOHN_MCP_DATA_DIR: directory }),
+    runRuntimeManagement: (command, callerSignal) => runRuntimeManagement(command, { location: at(directory), environment: {} }, callerSignal),
   });
   return { output, errors, completion };
 };
@@ -77,11 +82,12 @@ describe("Runtime management result handoff", () => {
   it("serves both networks in one backend and refuses an incompatible Ethereum endpoint or trace mode", async () => {
     const directory = await mkdtemp(join(tmpdir(), "littlejohn-networks-"));
     cleanup.push(() => rm(directory, {recursive: true, force: true}));
-    const environment = {LITTLEJOHN_MCP_DATA_DIR: directory, LITTLEJOHN_MCP_RPC_URL: "https://robinhood.example/",
+    const environment = {LITTLEJOHN_MCP_RPC_URL: "https://robinhood.example/",
       LITTLEJOHN_MCP_ETHEREUM_RPC_URL: "https://ethereum.example/"};
     const empty = {proposalCount: 0, sessions: [], revision: 0n};
     const forbidden = (): never => { throw new Error("A chain read must not issue a wallet request."); };
     const runtime = await LocalRuntime.create({
+      location: at(directory),
       environment,
       walletApplicationFactory: createWalletOwnerApplicationFactory(() => ({
         observe: async () => empty, startConnection: forbidden, startRequest: forbidden, hasPendingRequest: () => false,
@@ -112,7 +118,7 @@ describe("Runtime management result handoff", () => {
       {...environment, LITTLEJOHN_MCP_ETHEREUM_RPC_URL: "https://different.example/"},
       {...environment, LITTLEJOHN_MCP_ETHEREUM_SWAP_TRACE: "flatCallTracer"},
     ]) {
-      await expect(runRuntimeManagement({kind: "status", json: true}, undefined, different))
+      await expect(runRuntimeManagement({kind: "status", json: true}, {location: at(directory), environment: different}))
         .rejects.toMatchObject({failure: {error: {code: "port_conflict"}}});
     }
   });
@@ -154,7 +160,7 @@ describe("Runtime management result handoff", () => {
     const directory = await mkdtemp(join(tmpdir(), "littlejohn-management-"));
     cleanup.push(() => rm(directory, { recursive: true, force: true }));
     let stopAdmissions = 0;
-    const runtime = await LocalRuntime.create({ environment: { LITTLEJOHN_MCP_DATA_DIR: directory },
+    const runtime = await LocalRuntime.create({ location: at(directory), environment: {},
       onShutdownRequested: () => { stopAdmissions += 1; },
     });
     cleanup.push(() => runtime.stop());
@@ -195,7 +201,7 @@ describe("Runtime management result handoff", () => {
   it.skipIf(process.platform === "win32")("preserves a local reader failure during authentication instead of blaming the peer", async () => {
     const directory = await mkdtemp(join(tmpdir(), "littlejohn-management-"));
     cleanup.push(() => rm(directory, { recursive: true, force: true }));
-    const runtime = await LocalRuntime.create({ environment: { LITTLEJOHN_MCP_DATA_DIR: directory } });
+    const runtime = await LocalRuntime.create({ location: at(directory), environment: {} });
     cleanup.push(() => runtime.stop());
     expect(await runtime.startExclusive()).toBe(true);
     const path = join(directory, "littlejohn.sqlite3");
@@ -234,7 +240,7 @@ describe("Runtime management result handoff", () => {
     };
     let stopped: Promise<unknown> | undefined;
     let stopAdmissions = 0;
-    const runtime = await LocalRuntime.create({ environment: { LITTLEJOHN_MCP_DATA_DIR: directory },
+    const runtime = await LocalRuntime.create({ location: at(directory), environment: {},
       onShutdownRequested: () => {
         stopAdmissions += 1;
         stopped ??= runtime.stop();
@@ -260,7 +266,7 @@ describe("Runtime management result handoff", () => {
     const stop = executeCli(["runtime", "stop", "--json"], directory, observer.signal);
     try {
       await publishing;
-      const live = await runRuntimeManagement({ kind: "status", json: true }, undefined, { LITTLEJOHN_MCP_DATA_DIR: directory });
+      const live = await runRuntimeManagement({ kind: "status", json: true }, { location: at(directory), environment: {} });
       try { expect(live.result).toEqual({ status: "not_running" }); } finally { await live.close(); }
       // The backend has released its resources, but the exact final result has
       // not reached publication. Cancelling this observer cannot undo stop.
@@ -277,7 +283,7 @@ describe("Runtime management result handoff", () => {
       filesystem.beforePublish = undefined;
 
       // A newer live owner cannot replace the old result or become its target.
-      const next = await LocalRuntime.create({ environment: { LITTLEJOHN_MCP_DATA_DIR: directory } });
+      const next = await LocalRuntime.create({ location: at(directory), environment: {} });
       cleanup.push(() => next.stop());
       expect(await next.startExclusive()).toBe(true);
       const current = await openRuntimeProfileReader(join(directory, "littlejohn.sqlite3"));

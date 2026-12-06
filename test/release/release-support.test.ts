@@ -8,12 +8,16 @@ import {
   unlink,
   writeFile,
 } from "node:fs/promises";
+import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
-import { resolve } from "node:path";
+import { relative, resolve, sep } from "node:path";
+
+import ts from "typescript";
 
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
+  assertLoopbackPortAvailable,
   assertSupportedNode,
   assertExactFileBytes,
   assertExactPaths,
@@ -311,4 +315,88 @@ describe("release verification support", () => {
     }
   });
 
+
+  it("refuses an occupied loopback port with the runtime maintenance procedure", async () => {
+    const listen = async (port: number): Promise<Server> => {
+      const server = createServer();
+      await new Promise<void>((resolveListen, reject) => {
+        server.once("error", reject);
+        server.listen(port, "127.0.0.1", () => resolveListen());
+      });
+      return server;
+    };
+    const close = (server: Server) => new Promise<void>((resolveClose, reject) =>
+      server.close((error) => error === undefined ? resolveClose() : reject(error)));
+    const probe = await listen(0);
+    const address = probe.address();
+    await close(probe);
+    if (address === null || typeof address === "string") throw new TypeError("The test port is unavailable.");
+    const port = address.port;
+    await expect(assertLoopbackPortAvailable(port)).resolves.toBeUndefined();
+    const holder = await listen(port);
+    try {
+      await expect(assertLoopbackPortAvailable(port)).rejects.toThrow(new TypeError(
+        `The Little John runtime endpoint http://127.0.0.1:${port} is in use. ` +
+        "Quit the MCP clients that use Little John, confirm the backend with " +
+        "`littlejohn-mcp runtime status`, stop it with `littlejohn-mcp runtime stop`, " +
+        "and run the verification again.",
+      ));
+    } finally { await close(holder); }
+    await expect(assertLoopbackPortAvailable(port)).resolves.toBeUndefined();
+    for (const invalid of [0, 65536, 1.5]) {
+      await expect(assertLoopbackPortAvailable(invalid)).rejects.toThrow(
+        new TypeError("A loopback port must be an integer from 1 to 65535."));
+    }
+  });
+
+  it("checks the production endpoint before the clean release install starts", async () => {
+    const source = ts.createSourceFile("release-check.mjs", await readFile(resolve("scripts/release-check.mjs"), "utf8"),
+      ts.ScriptTarget.Latest, true);
+    const calls: string[] = [];
+    const visit = (node: ts.Node): void => {
+      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) calls.push(node.expression.text);
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+    const precondition = calls.indexOf("assertProductionEndpointAvailable");
+    expect(calls.filter((name) => name === "assertProductionEndpointAvailable")).toHaveLength(1);
+    expect(precondition).toBeGreaterThanOrEqual(0);
+    expect(precondition).toBeLessThan(calls.indexOf("prepareReleasePackage"));
+  });
+
+  it("declares exactly the test files that require the production endpoint in its test group", async () => {
+    const config = ts.createSourceFile("vitest.config.ts", await readFile(resolve("vitest.config.ts"), "utf8"),
+      ts.ScriptTarget.Latest, true);
+    let declared: string[] | undefined;
+    const visitConfig = (node: ts.Node): void => {
+      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === "productionEndpointTests" &&
+          node.initializer !== undefined && ts.isArrayLiteralExpression(node.initializer)) {
+        declared = node.initializer.elements.map((element) => {
+          if (!ts.isStringLiteral(element)) throw new TypeError("The production-endpoint test list must be literal.");
+          return element.text;
+        });
+      }
+      ts.forEachChild(node, visitConfig);
+    };
+    visitConfig(config);
+    const { readdir } = await import("node:fs/promises");
+    const entries = await readdir(resolve("test"), { recursive: true, withFileTypes: true });
+    const callers: string[] = [];
+    for (const entry of entries) {
+      if (!entry.isFile() || !/\.(?:ts|tsx|mts|mjs)$/u.test(entry.name)) continue;
+      const path = resolve(entry.parentPath, entry.name);
+      const parsed = ts.createSourceFile(path, await readFile(path, "utf8"), ts.ScriptTarget.Latest, true);
+      let uses = false;
+      const visit = (node: ts.Node): void => {
+        if (ts.isIdentifier(node) && node.text === "assertProductionEndpointAvailable" &&
+            !ts.isImportSpecifier(node.parent)) uses = true;
+        ts.forEachChild(node, visit);
+      };
+      visit(parsed);
+      if (uses) callers.push(relative(resolve("."), path).split(sep).join("/"));
+    }
+    expect(declared).toBeDefined();
+    expect([...callers].sort()).toEqual([...(declared ?? [])].sort());
+    expect(callers.length).toBeGreaterThan(0);
+  });
 });

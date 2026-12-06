@@ -3,7 +3,6 @@ import {
   type ControlCredentialVerifier,
 } from "./control-credential.js";
 import {
-  fixedHostHeader,
   jsonContentType,
   type RouteMutation,
 } from "./http-boundary.js";
@@ -29,6 +28,8 @@ export interface RequestAuthenticationInput {
 
 export interface RequestEnvelopeSecurityInput {
   readonly host: readonly string[];
+  // The owner's runtime endpoint Host header, supplied by its composition.
+  readonly expectedHostHeader: string;
   readonly bodyLength: number;
 }
 
@@ -184,15 +185,16 @@ export const createInitialRequestPolicyRegistry = (
 
 export const validateRequestTargetSecurity = (
   host: readonly string[],
+  expectedHostHeader: string,
 ): RequestSecurityResult => {
-  if (!exactOne(host, fixedHostHeader)) return { ok: false, code: "invalid_host" };
+  if (!exactOne(host, expectedHostHeader)) return { ok: false, code: "invalid_host" };
   return { ok: true };
 };
 
 export const validateRequestEnvelopeSecurity = (
   input: RequestEnvelopeSecurityInput,
 ): RequestSecurityResult => {
-  const target = validateRequestTargetSecurity(input.host);
+  const target = validateRequestTargetSecurity(input.host, input.expectedHostHeader);
   if (!target.ok) return target;
   if (!Number.isSafeInteger(input.bodyLength) || input.bodyLength < 0 ||
     input.bodyLength > requestBodyLimitBytes) {

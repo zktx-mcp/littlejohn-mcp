@@ -1,10 +1,33 @@
 import type { CanonicalJson } from "../core/index.js";
 import { requestTargetUtf16CodeUnitLimit } from "./http-limits.js";
 
-export const fixedHost = "127.0.0.1";
-export const fixedPort = 46630;
-export const fixedOrigin = `http://${fixedHost}:${fixedPort}`;
-export const fixedHostHeader = `${fixedHost}:${fixedPort}`;
+// A runtime endpoint is the loopback address one HTTP owner binds and every
+// client of that owner connects to. Only the composition supplies it.
+export class RuntimeEndpoint {
+  readonly #admitted = true;
+  readonly host = "127.0.0.1";
+  readonly port: number;
+  readonly origin: string;
+  readonly hostHeader: string;
+
+  private constructor(port: number) {
+    this.port = port;
+    this.hostHeader = `${this.host}:${port}`;
+    this.origin = `http://${this.hostHeader}`;
+    Object.freeze(this);
+  }
+
+  static loopback(port: number): RuntimeEndpoint {
+    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new TypeError("A runtime endpoint port must be an integer from 1 to 65535.");
+    return new RuntimeEndpoint(port);
+  }
+
+  static isAdmitted(value: unknown): value is RuntimeEndpoint {
+    return typeof value === "object" && value !== null && #admitted in value;
+  }
+}
+
+export const productionRuntimeEndpoint = RuntimeEndpoint.loopback(46630);
 
 export const jsonContentType = "application/json";
 export const problemJsonContentType = "application/problem+json";

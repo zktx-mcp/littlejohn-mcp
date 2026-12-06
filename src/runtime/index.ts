@@ -1,4 +1,14 @@
 export { LocalRuntime } from "./composition.js";
+export {
+  createRuntimeLocation,
+  productionRuntimeLocationSource,
+} from "./runtime-location.js";
+export type {
+  ExplicitRuntimeLocationSource,
+  ProductionRuntimeLocationSource,
+  RuntimeLocation,
+  RuntimeLocationSource,
+} from "./runtime-location.js";
 export { createOperationId } from "./operation-id.js";
 export type {
   AccountAssetOwnerApplicationStage,
@@ -64,10 +74,7 @@ export type {
   ProblemDetails,
 } from "./errors.js";
 export {
-  fixedHost,
-  fixedHostHeader,
-  fixedOrigin,
-  fixedPort,
+  RuntimeEndpoint,
   jsonContentType,
   noStoreCacheControl,
   problemJsonContentType,

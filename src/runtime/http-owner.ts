@@ -30,13 +30,12 @@ import {
 } from "./errors.js";
 import type { RuntimeApplicationContext } from "./application-context.js";
 import {
-  fixedHost,
-  fixedPort,
   jsonContentType,
   noStoreCacheControl,
   parseRequestTarget,
   problemJsonContentType,
   runtimeIdentityPath,
+  RuntimeEndpoint,
   type RequestTarget,
 } from "./http-boundary.js";
 import {
@@ -129,7 +128,7 @@ const readBodySize = (request: IncomingMessage): number => {
   return Number.isSafeInteger(parsed) ? parsed : requestBodyLimitBytes + 1;
 };
 
-const listen = (server: Server): Promise<void> => new Promise((resolve, reject) => {
+const listen = (server: Server, endpoint: RuntimeEndpoint): Promise<void> => new Promise((resolve, reject) => {
   const onError = (error: Error): void => {
     server.off("listening", onListening);
     reject(error);
@@ -140,7 +139,7 @@ const listen = (server: Server): Promise<void> => new Promise((resolve, reject) 
   };
   server.once("error", onError);
   server.once("listening", onListening);
-  server.listen(fixedPort, fixedHost);
+  server.listen(endpoint.port, endpoint.host);
 });
 
 const closeServer = async (server: Server): Promise<void> => {
@@ -176,6 +175,7 @@ export type HttpOwnerStartupResourceRegistry = OwnedResourceRegistry;
 export type HttpOwnerStartupResourceScope = ResourceOwnershipScope;
 
 export interface HttpOwnerOptions {
+  readonly endpoint: RuntimeEndpoint;
   readonly ownerStore: RuntimeOwnerStore;
   readonly credential: LocalControlCredentialAuthority;
   readonly configurationMac: RuntimeConfigurationMac;
@@ -193,7 +193,7 @@ const ownerReleasePermitBrand: unique symbol = Symbol("littlejohn.http-owner-rel
 
 export interface HttpOwnerReleasePermit {
   readonly generation: number;
-  readonly [ownerReleasePermitBrand]: FixedHttpOwner;
+  readonly [ownerReleasePermitBrand]: RuntimeHttpOwner;
 }
 
 export type HttpOwnerApplicationShutdown =
@@ -245,7 +245,8 @@ const createLifecycleWork = (): LifecycleWork => {
   };
 };
 
-export class FixedHttpOwner {
+export class RuntimeHttpOwner {
+  readonly #endpoint: RuntimeEndpoint;
   readonly #ownerStore: RuntimeOwnerStore;
   readonly #onShutdownRequested: ((target: RuntimeShutdownTarget) => void) | undefined;
   readonly #managementRoutes: RuntimeRouteRegistry;
@@ -277,6 +278,8 @@ export class FixedHttpOwner {
   #ownerRecovery: OwnerRecovery | undefined;
 
   constructor(options: HttpOwnerOptions) {
+    if (!RuntimeEndpoint.isAdmitted(options.endpoint)) throw new TypeError("The HTTP owner requires an admitted runtime endpoint.");
+    this.#endpoint = options.endpoint;
     this.#ownerStore = options.ownerStore;
     this.#onShutdownRequested = options.onShutdownRequested;
     this.#credential = options.credential;
@@ -394,6 +397,7 @@ export class FixedHttpOwner {
           ownerStore: this.#ownerStore,
           credential: this.#credential,
           configurationMac: this.#configurationMac,
+          endpoint: this.#endpoint,
         }, AbortSignal.any([signal, contention.controller.signal]));
         contention.assertAvailable();
         if (signal.aborted || this.#stopRequested) throw new RuntimeOperationError("request_aborted");
@@ -443,7 +447,7 @@ export class FixedHttpOwner {
     this.#phase = "starting";
     const server = createServer((request, response) => { void this.#handle(request, response); });
     try {
-      await listen(server);
+      await listen(server, this.#endpoint);
     } catch (error) {
       signal.removeEventListener("abort", abort);
       this.#resetStopped(true);
@@ -678,6 +682,7 @@ export class FixedHttpOwner {
           ownerStore: this.#ownerStore,
           credential: this.#credential,
           configurationMac: this.#configurationMac,
+          endpoint: this.#endpoint,
         }, active.controller.signal);
       }
       this.#assertActiveRuntimeDispatch(active);
@@ -1063,6 +1068,7 @@ export class FixedHttpOwner {
       requestClass: ownerIdentityRequestClass,
       params: Object.freeze({}),
       host: headerValues(request, "host"),
+      expectedHostHeader: this.#endpoint.hostHeader,
       origin: headerValues(request, "origin"),
       authorization: headerValues(request, "authorization"),
       cookie: headerValues(request, "cookie"),
@@ -1114,6 +1120,7 @@ export class FixedHttpOwner {
     const bodyLength = readBodySize(request);
     const envelopeSecurity = validateRequestEnvelopeSecurity({
       host: headerValues(request, "host"),
+      expectedHostHeader: this.#endpoint.hostHeader,
       bodyLength,
     });
     if (!envelopeSecurity.ok) return writeFailure(response, envelopeSecurity.code, routes);
@@ -1135,6 +1142,7 @@ export class FixedHttpOwner {
     }
     const security = routes.validateSecurity(match, {
       host: headerValues(request, "host"),
+      expectedHostHeader: this.#endpoint.hostHeader,
       origin: headerValues(request, "origin"),
       authorization: headerValues(request, "authorization"),
       cookie: headerValues(request, "cookie"),

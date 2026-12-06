@@ -110,7 +110,7 @@ import {
   presentationUnavailableSchema,
   walletOperationQrMetadataKey,
 } from "./mcp-app/contracts.js";
-import { projectMcpInputSchema } from "./mcp-input-schema.js";
+import { projectMcpInputSchema, type McpInputSchemas } from "./mcp-input-schema.js";
 import {
   admitMcpToolResultValue,
   createMcpToolResult,
@@ -124,6 +124,7 @@ import { presentationContractRegistry } from "./mcp-app/registry.js";
 import { cardBindings, cardReadStartBinding, cardDecisionStartBinding, createCardDecisionIdentity } from "./mcp-app/card-bindings.js";
 import {
   appToolMetadata, withCardReference, chartAppResourceUri, chartAppResourceTemplate, chartCardIdFromAppResourceUri,
+  codexMcpClientName,
   createMcpAppPresentationService,
   type McpAppPresentationService,
   type McpAppResource,
@@ -154,7 +155,7 @@ export const parseMcpToolName = (value: unknown): McpToolName => {
 interface McpToolDefinitionBase {
   readonly name: McpToolName;
   readonly description: string;
-  readonly inputSchema: Tool["inputSchema"];
+  readonly inputSchemas: McpInputSchemas;
   readonly outputSchema: NonNullable<Tool["outputSchema"]>;
   readonly failureCodes: readonly string[];
   readonly annotations: ToolAnnotations;
@@ -329,7 +330,7 @@ type InterfaceApplicationContract =
 
 const contractInputSchema = (
   contract: InterfaceApplicationContract,
-): Tool["inputSchema"] =>
+): McpInputSchemas =>
   projectMcpInputSchema(zodSchema(contract.inputSchema, "input"));
 
 const contractOutputSchema = (
@@ -445,7 +446,7 @@ const cardDecisionInput = (contract: InterfaceApplicationContract, value: unknow
   const envelope = cardActionEnvelopeSchema.parse(captureCanonicalJson(value));
   return { ...envelope, decision: validateLocalToolInput(contract.parseInput, envelope.decision) };
 };
-const cardDecisionInputSchema = (contract: InterfaceApplicationContract): Tool["inputSchema"] =>
+const cardDecisionInputSchema = (contract: InterfaceApplicationContract): McpInputSchemas =>
   projectMcpInputSchema(zodSchema(cardActionEnvelopeSchema.extend({ decision: contract.inputSchema }), "input"));
 
 const capabilityInputProjections = new Map<string, unknown>(projectCapabilities(interfaceReadCapabilityRegistry)
@@ -461,7 +462,7 @@ const immutableReadTool = (
     anyOf: [canonicalBranch.schema, referenceBranch.schema]};
   return Object.freeze({
     name: parseMcpToolName(binding.mcp.name), description: binding.mcp.description,
-    inputSchema: projectMcpInputSchema(capabilityInputProjections.get(entry.contractId) ?? entry.inputJsonSchema),
+    inputSchemas: projectMcpInputSchema(capabilityInputProjections.get(entry.contractId) ?? entry.inputJsonSchema),
     outputSchema: successOrFailureSchema(successSchema, entry.failureCodes, entry.errorRegistry),
     failureCodes: entry.failureCodes,
     // Activity get is structurally bounded by its 65,535-byte row and descriptor,
@@ -507,7 +508,7 @@ const operationTool = (
   const common = {
     name: parseMcpToolName(binding.mcp.name),
     description: binding.mcp.description,
-    inputSchema: decision ? cardDecisionInputSchema(binding.contract) : contractInputSchema(binding.contract),
+    inputSchemas: decision ? cardDecisionInputSchema(binding.contract) : contractInputSchema(binding.contract),
     failureCodes: binding.contract.failureCodes,
     annotations: annotations(binding.mcp.annotations),
     visibility: binding.mcp.visibility,
@@ -548,7 +549,7 @@ const presentationToolDefinitions = (
   Object.freeze({
     name: parseMcpToolName(presentationMcpTools.getResultPart),
     description: "Read one exact immutable result part. First read the advertised resource URI for its descriptor and input. Fetch each chunk's parts in order, Base64-decode the bytes, verify total length and SHA-256, decode UTF-8 and JSON, and inspect the original result. Parts never contain a private Review, live decision, QR or signature and never create a card.",
-    inputSchema: projectMcpInputSchema(zodSchema(presentationResultPartContract.inputSchema, "input")),
+    inputSchemas: projectMcpInputSchema(zodSchema(presentationResultPartContract.inputSchema, "input")),
     outputSchema: successOrFailureSchema(zodSchema(presentationResultPartContract.successSchema, "output"), readBoundaryFailureCodes),
     failureCodes: readBoundaryFailureCodes,
     annotations: annotations({readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false}),
@@ -565,7 +566,7 @@ const presentationToolDefinitions = (
   Object.freeze({
     name: parseMcpToolName(presentationMcpTools.getSnapshot),
     description: "Read one exact retained presentation descriptor and immutable data without creating a card or action controls.",
-    inputSchema: projectMcpInputSchema(zodSchema(presentationSnapshotInputSchema, "input")),
+    inputSchemas: projectMcpInputSchema(zodSchema(presentationSnapshotInputSchema, "input")),
     outputSchema: successOrFailureSchema(zodSchema(z.union([
       presentationSnapshotReferenceSchema,
       presentationUnavailableSchema,
@@ -592,7 +593,7 @@ const presentationToolDefinitions = (
   Object.freeze({
     name: parseMcpToolName(presentationMcpTools.getSnapshotChunk),
     description: "Read one exact raw-byte slice from a retained presentation result.",
-    inputSchema: projectMcpInputSchema(zodSchema(presentationSnapshotChunkInputSchema, "input")),
+    inputSchemas: projectMcpInputSchema(zodSchema(presentationSnapshotChunkInputSchema, "input")),
     outputSchema: successOrFailureSchema(zodSchema(z.union([
       presentationSnapshotChunkSchema,
       presentationUnavailableSchema,
@@ -625,7 +626,7 @@ const exchangeToolDefinitions = (runtime: RuntimeDispatchPort, client: LocalOper
     const identity = "cardIdentity" in binding ? binding.cardIdentity : binding.identity;
     const definition: McpToolDefinition = Object.freeze({
     name: parseMcpToolName(binding.mcp.name), description: binding.mcp.description,
-    inputSchema: decision ? cardDecisionInputSchema(binding.contract) : contractInputSchema(binding.contract), outputSchema: contractOutputSchema(binding.contract, binding.contract.errorRegistry),
+    inputSchemas: decision ? cardDecisionInputSchema(binding.contract) : contractInputSchema(binding.contract), outputSchema: contractOutputSchema(binding.contract, binding.contract.errorRegistry),
     failureCodes: binding.contract.failureCodes, annotations: annotations(binding.mcp.annotations), visibility: binding.mcp.visibility,
     createsView: false,
     ...(binding === exchangeBindings.start ? { projectSuccessText: (value: CanonicalJson) => transactionSectionsText(exchangeReviewSections(exchangeReviewSchema.parse(value))) } : { resultDescriptor: true as const }),
@@ -641,7 +642,7 @@ const exchangeToolDefinitions = (runtime: RuntimeDispatchPort, client: LocalOper
   }),
   ...Object.values(activityBindings).filter(binding => binding === activityBindings.inspect).map((binding): McpToolDefinition => Object.freeze({
     name: parseMcpToolName(binding.mcp.name), description: binding.mcp.description,
-    inputSchema: contractInputSchema(binding.contract), outputSchema: contractOutputSchema(binding.contract, binding.contract.errorRegistry),
+    inputSchemas: contractInputSchema(binding.contract), outputSchema: contractOutputSchema(binding.contract, binding.contract.errorRegistry),
     failureCodes: binding.contract.failureCodes, annotations: annotations(binding.mcp.annotations), visibility: binding.mcp.visibility,
     createsView: false,
     resultDescriptor: true,
@@ -661,7 +662,7 @@ const signingToolDefinitions = (client: LocalOperationClient): readonly McpToolD
   const identity = "cardIdentity" in binding ? binding.cardIdentity : binding.identity;
   const definition: McpToolDefinition = Object.freeze({
   name: parseMcpToolName(binding.mcp.name), description: binding.mcp.description,
-  inputSchema: decision ? cardDecisionInputSchema(binding.contract) : contractInputSchema(binding.contract), outputSchema: contractOutputSchema(binding.contract, binding.contract.errorRegistry),
+  inputSchemas: decision ? cardDecisionInputSchema(binding.contract) : contractInputSchema(binding.contract), outputSchema: contractOutputSchema(binding.contract, binding.contract.errorRegistry),
   failureCodes: binding.contract.failureCodes, annotations: annotations(binding.mcp.annotations), visibility: binding.mcp.visibility,
   createsView: false,
   ...(binding === signingBindings.start ? { projectSuccessText: signingReviewText } : { resultDescriptor: true as const }),
@@ -689,7 +690,7 @@ const cardToolDefinitions = (client: LocalOperationClient): readonly McpToolDefi
   Object.values(cardBindings).map((binding) => Object.freeze({
     name: parseMcpToolName(binding.mcp.name),
     description: binding.mcp.description,
-    inputSchema: contractInputSchema(binding.contract),
+    inputSchemas: contractInputSchema(binding.contract),
     outputSchema: contractOutputSchema(binding.contract, binding.contract.errorRegistry),
     failureCodes: binding.contract.failureCodes,
     annotations: annotations(binding.mcp.annotations),
@@ -708,7 +709,7 @@ const cardToolDefinitions = (client: LocalOperationClient): readonly McpToolDefi
     },
   }));
 
-const cardReadMcpInputSchema = (): Tool["inputSchema"] => {
+const cardReadMcpInputSchema = (): McpInputSchemas => {
   const definitions: Record<string, unknown> = {};
   const branches = presentationContractRegistry.values().filter((entry) => entry.presentationKind === "immutable_result")
     .map((entry, index) => {
@@ -722,9 +723,9 @@ const cardReadMcpInputSchema = (): Tool["inputSchema"] => {
 
 const cardCreationToolDefinition = (client: LocalOperationClient,
   binding: typeof cardReadStartBinding | typeof cardDecisionStartBinding,
-  presentationTool: "start_read" | "start_decision", inputSchema: Tool["inputSchema"]): McpToolDefinition => Object.freeze({
+  presentationTool: "start_read" | "start_decision", inputSchemas: McpInputSchemas): McpToolDefinition => Object.freeze({
   name: parseMcpToolName(binding.mcp.name), description: binding.mcp.description,
-  inputSchema,
+  inputSchemas,
   outputSchema: contractOutputSchema(binding.contract, binding.contract.errorRegistry),
   failureCodes: binding.contract.failureCodes,
   visibility: binding.mcp.visibility, annotations: annotations(binding.mcp.annotations),
@@ -744,7 +745,7 @@ const walletAccountToolDefinitions = (client: LocalOperationClient): readonly Mc
   const identity = decision ? createCardDecisionIdentity(resolveLocalOperationIdentity(walletAccountBindings.select.identity)) : binding.identity;
   const definition: McpToolDefinition = Object.freeze({
     name: parseMcpToolName(binding.mcp.name), description: binding.mcp.description,
-    inputSchema: decision ? cardDecisionInputSchema(binding.contract) : contractInputSchema(binding.contract),
+    inputSchemas: decision ? cardDecisionInputSchema(binding.contract) : contractInputSchema(binding.contract),
     outputSchema: decision ? successFailureOrDeliverySchema(zodSchema(binding.contract.successSchema, "output"), binding.contract.failureCodes,
       binding.contract.errorRegistry, selectorDeliveryUnknownSchema) : contractOutputSchema(binding.contract, binding.contract.errorRegistry),
     failureCodes: binding.contract.failureCodes, annotations: annotations(binding.mcp.annotations), visibility: binding.mcp.visibility,
@@ -774,7 +775,7 @@ const createToolDefinitions = (
     projectSuccessText: (value: CanonicalJson) => capabilityCatalogInterface.projectSuccessText(
       value as unknown as z.infer<typeof capabilityCatalogSchema>,
     ),
-    inputSchema: projectMcpInputSchema(zodSchema(z.object({}).strict(), "input")),
+    inputSchemas: projectMcpInputSchema(zodSchema(z.object({}).strict(), "input")),
     outputSchema: successOrFailureSchema(
       zodSchema(capabilityCatalogSchema, "output"),
       capabilityCatalogInterface.failureCodes,
@@ -992,8 +993,13 @@ export const createMcpServer = (
   });
   const registry = createMcpToolRegistry(runtime, client, app.service);
 
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: registry.values().flatMap((definition): Tool[] => {
+  server.setRequestHandler(ListToolsRequestSchema, async () => {
+    // The Codex input-schema adapter: an exact `codex-mcp-client` connection
+    // receives the owning schema without union factoring, because Codex's
+    // measured input-schema compaction loses fields of the factored form.
+    // Admission is unchanged on every connection.
+    const codexInputSchemaAdapter = server.getClientVersion()?.name === codexMcpClientName;
+    return { tools: registry.values().flatMap((definition): Tool[] => {
       const connection = app.connection();
       if (
         connection.status === "ordinary" &&
@@ -1010,13 +1016,13 @@ export const createMcpServer = (
       return [{
         name: definition.name,
         description: definition.description,
-        inputSchema: definition.inputSchema,
+        inputSchema: codexInputSchemaAdapter ? definition.inputSchemas.codex : definition.inputSchemas.standard,
         outputSchema: definition.outputSchema,
         annotations: definition.annotations,
         ...(metadata === undefined ? {} : { _meta: metadata }),
       }];
-    }),
-  }));
+    }) };
+  });
 
   const presentationService = app.service;
   server.setRequestHandler(ListResourcesRequestSchema, async () => ({

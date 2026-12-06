@@ -41,7 +41,9 @@ import {
   type RouteMethod,
   type RuntimeRouteRegistry,
 } from "../../src/runtime/http-routing.js";
-import { fixedHostHeader } from "../../src/runtime/http-boundary.js";
+import { allocateRuntimeEndpoint } from "../runtime/runtime-endpoint.js";
+
+const endpoint = await allocateRuntimeEndpoint();
 import { runtimePaths } from "../../src/runtime/paths.js";
 import {
   createInitialRuntimeSupportManifest,
@@ -284,7 +286,7 @@ describe("public read HTTP routes", () => {
         expect(match.route).toMatchObject({method: "POST", requestClass: "local_control",
           mutation: "declared_control", successStatus: 200, responseLimitBytes: publicReadResponseLimitBytes});
         expect(routes.validateSecurity(match, {
-          host: [fixedHostHeader], origin: [], authorization: [], cookie: [],
+          host: [endpoint.hostHeader], expectedHostHeader: endpoint.hostHeader, origin: [], authorization: [], cookie: [],
           contentType: ["application/json"], bodyLength: Buffer.byteLength(JSON.stringify(body)), query: "",
         })).toEqual({ok: false, code: "unauthorized"});
         expect(routes.match("GET", path).status).toBe("method_not_allowed");
@@ -353,7 +355,7 @@ describe("public read HTTP routes", () => {
     const match = routes.match("GET", publicInterfaceRoutes.capabilities);
     if (match.status !== "matched") throw new Error("Expected catalog route.");
     const base = {
-      host: [fixedHostHeader], origin: [], authorization: [], cookie: [], csrfToken: [],
+      host: [endpoint.hostHeader], expectedHostHeader: endpoint.hostHeader, origin: [], authorization: [], cookie: [], csrfToken: [],
       contentType: [], bodyLength: 0,
     } as const;
     expect(routes.validateSecurity(match, { ...base, query: "" })).toEqual({ ok: true });

@@ -4246,7 +4246,7 @@ void import("./" + "default-stock-tokens.js");
     expect(wildcards).toEqual([]);
     for (const forbidden of [
       "ProductDatabase",
-      "FixedHttpOwner",
+      "RuntimeHttpOwner",
       "loadOrCreateControlCredential",
       "createRuntimeRouteRegistry",
       "createRuntimeStateResetRequiredError",
@@ -4752,11 +4752,11 @@ void createEscapedRuntimeStateResetRequiredError;
     const createHttpOwner = createNodes.find((node): node is ts.VariableDeclaration =>
       ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === "createHttpOwner");
     if (createHttpOwner === undefined) throw new TypeError("HTTP owner factory is unavailable.");
-    const fixedOwnerConstructions = createNodes.filter((node): node is ts.NewExpression =>
-      ts.isNewExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "FixedHttpOwner");
-    expect(fixedOwnerConstructions).toHaveLength(1);
-    expect(fixedOwnerConstructions[0]?.getStart(composition)).toBeGreaterThan(createHttpOwner.getStart(composition));
-    expect(fixedOwnerConstructions[0]?.getEnd()).toBeLessThan(createHttpOwner.getEnd());
+    const ownerConstructions = createNodes.filter((node): node is ts.NewExpression =>
+      ts.isNewExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "RuntimeHttpOwner");
+    expect(ownerConstructions).toHaveLength(1);
+    expect(ownerConstructions[0]?.getStart(composition)).toBeGreaterThan(createHttpOwner.getStart(composition));
+    expect(ownerConstructions[0]?.getEnd()).toBeLessThan(createHttpOwner.getEnd());
     const prematureFactoryCalls = createNodes.filter((node): node is ts.CallExpression =>
       ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "createHttpOwner");
     expect(prematureFactoryCalls).toEqual([]);
@@ -5221,5 +5221,119 @@ void createEscapedRuntimeStateResetRequiredError;
     }
     expect(violations).toEqual([]);
 
+  });
+});
+
+describe("runtime location ownership", () => {
+  const listFiles = async (root: string): Promise<string[]> => {
+    const { readdir } = await import("node:fs/promises");
+    const entries = await readdir(root, { recursive: true, withFileTypes: true });
+    return entries.filter(entry => entry.isFile() && /\.(?:ts|mts|cts|mjs|js)$/u.test(entry.name))
+      .map(entry => resolve(entry.parentPath, entry.name)).sort();
+  };
+  const sourceRelative = (file: string): string => relative(repositoryRoot, file).split(sep).join("/");
+  const identifierFiles = async (name: string): Promise<string[]> => {
+    const files: string[] = [];
+    for (const file of await listFiles(sourceRoot)) {
+      const parsed = await parseSource(file);
+      if (sourceDescendants(parsed).some(node => ts.isIdentifier(node) && node.text === name)) files.push(sourceRelative(file));
+    }
+    return files;
+  };
+
+  it("creates one endpoint value in source code: the production endpoint", async () => {
+    const calls: string[] = [];
+    for (const file of await listFiles(sourceRoot)) {
+      const parsed = await parseSource(file);
+      for (const node of sourceDescendants(parsed)) {
+        if (!ts.isCallExpression(node) || !ts.isPropertyAccessExpression(node.expression) ||
+          node.expression.name.text !== "loopback") continue;
+        const owner = node.parent;
+        calls.push(`${sourceRelative(file)}:${ts.isVariableDeclaration(owner) ? owner.name.getText(parsed) : "expression"}`);
+      }
+    }
+    expect(calls).toEqual(["src/runtime/http-boundary.ts:productionRuntimeEndpoint"]);
+  });
+
+  it("references the production endpoint only in its definition and the production location", async () => {
+    expect(await identifierFiles("productionRuntimeEndpoint")).toEqual(["src/runtime/http-boundary.ts", "src/runtime/runtime-location.ts"]);
+    const location = await parseSource(resolve(sourceRoot, "runtime/runtime-location.ts"));
+    const productionUses = sourceDescendants(location).filter(node => ts.isIdentifier(node) && node.text === "productionRuntimeEndpoint" &&
+      !ts.isImportSpecifier(node.parent));
+    expect(productionUses.map(node => {
+      let current: ts.Node | undefined = node;
+      while (current !== undefined && !(ts.isVariableDeclaration(current) && ts.isArrowFunction(current.initializer ?? current))) current = current.parent;
+      return current === undefined ? "module" : (current as ts.VariableDeclaration).name.getText(location);
+    })).toEqual(["locateRuntime"]);
+  });
+
+  it("resolves the user data directory only in the production location", async () => {
+    expect(await identifierFiles("resolveApplicationDataDirectory")).toEqual(["src/runtime/paths.ts", "src/runtime/runtime-location.ts"]);
+  });
+
+  it("names the data-directory variable only in its resolver and the backend spawn environment", async () => {
+    const dataDirectoryLiterals: string[] = [];
+    for (const file of await listFiles(sourceRoot)) {
+      const parsed = await parseSource(file);
+      // A string literal or a property name carries the data-directory variable.
+      if (sourceDescendants(parsed).some(node => ((ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) &&
+        node.text.includes("LITTLEJOHN_MCP_DATA_DIR")) || (ts.isIdentifier(node) && node.text === "LITTLEJOHN_MCP_DATA_DIR")))
+        dataDirectoryLiterals.push(sourceRelative(file));
+    }
+    expect(dataDirectoryLiterals).toEqual(["src/runtime/client.ts", "src/runtime/paths.ts"]);
+  });
+
+  it("uses the production backend spawn only for the production location", async () => {
+    const client = await parseSource(resolve(sourceRoot, "runtime/client.ts"));
+    const spawnUses = sourceDescendants(client).filter(node => ts.isIdentifier(node) && node.text === "spawnProductionBackend");
+    const declaration = spawnUses.find(node => ts.isVariableDeclaration(node.parent));
+    if (declaration === undefined) throw new TypeError("The production backend spawn is unavailable.");
+    const statement = declaration.parent.parent.parent;
+    if (!ts.isVariableStatement(statement)) throw new TypeError("The production backend spawn is not a variable statement.");
+    expect((statement.modifiers ?? []).some(modifier => modifier.kind === ts.SyntaxKind.ExportKeyword)).toBe(false);
+    expect(sourceDescendants(client).some(node => ts.isExportSpecifier(node) && node.name.text === "spawnProductionBackend")).toBe(false);
+    const references = spawnUses.filter(node => node !== declaration);
+    expect(references).toHaveLength(1);
+    let enclosing: ts.Node | undefined = references[0];
+    while (enclosing !== undefined && !ts.isConstructorDeclaration(enclosing)) enclosing = enclosing.parent;
+    expect(enclosing !== undefined && ts.isClassDeclaration(enclosing.parent) && enclosing.parent.name?.text).toBe("RuntimeClient");
+    let branch: ts.Node | undefined = references[0];
+    while (branch !== undefined && !ts.isIfStatement(branch)) branch = branch.parent;
+    expect(branch !== undefined && ts.isIfStatement(branch) && branch.expression.getText(client)).toBe('options.location.kind === "production"');
+  });
+
+  it("reads the process environment only at composition roots", async () => {
+    const readers: string[] = [];
+    for (const file of await listFiles(sourceRoot)) {
+      const parsed = await parseSource(file);
+      if (sourceDescendants(parsed).some(node => ts.isPropertyAccessExpression(node) && node.name.text === "env" &&
+        node.expression.getText(parsed) === "process")) readers.push(sourceRelative(file));
+    }
+    expect(readers).toEqual(["src/cli.ts", "src/runtime/backend-entry.ts", "src/wallet/external-modules.cts", "src/wallet/worker-client.ts"]);
+  });
+
+  it("keeps no removed endpoint or owner name", async () => {
+    const removed = ["fixedHost", "fixedPort", "fixedOrigin", "fixedHostHeader", "FixedHttpOwner", "fixedPortSocketState"];
+    const roots = [sourceRoot, testRoot, resolve(repositoryRoot, "scripts")];
+    const found: string[] = [];
+    for (const root of roots) {
+      for (const file of await listFiles(root)) {
+        const parsed = await parseSource(file);
+        for (const node of sourceDescendants(parsed)) {
+          if (!ts.isIdentifier(node) || !removed.includes(node.text)) continue;
+          found.push(`${sourceRelative(file)}:${node.text}`);
+        }
+      }
+    }
+    // The packaged integration keeps an independent production origin oracle.
+    expect([...new Set(found)]).toEqual(["scripts/release/packaged-integration.mjs:fixedOrigin"]);
+    // The removed test-group name is assembled so this check does not match itself.
+    const removedGroupName = ["fixed", "port"].join("-");
+    const groupFiles = [...(await Promise.all(roots.map(listFiles))).flat(), resolve(repositoryRoot, "vitest.config.ts")];
+    const removedGroup: string[] = [];
+    for (const file of groupFiles) {
+      if ((await readFile(file, "utf8")).includes(removedGroupName)) removedGroup.push(sourceRelative(file));
+    }
+    expect(removedGroup).toEqual([]);
   });
 });

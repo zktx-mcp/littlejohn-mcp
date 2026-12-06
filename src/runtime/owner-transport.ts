@@ -7,7 +7,7 @@ import { canonicalJsonStringify, captureCanonicalJson, type CanonicalJson } from
 import { createControlAuthorizationHeader, verifyControlPayload, type LocalControlCredentialAuthority } from "./control-credential.js";
 import type { RuntimeOwnerStore } from "./database.js";
 import { RuntimeOperationError } from "./errors.js";
-import { fixedHost, fixedHostHeader, fixedPort, jsonContentType, noStoreCacheControl, parseRequestTarget, routeMethods, runtimeIdentityPath, type RuntimeHttpRequest } from "./http-boundary.js";
+import { jsonContentType, noStoreCacheControl, parseRequestTarget, routeMethods, runtimeIdentityPath, type RuntimeEndpoint, type RuntimeHttpRequest } from "./http-boundary.js";
 import { internalResponseLimitBytes, publicReadResponseLimitBytes, ownerContentionDeadlineMilliseconds, ownerRetryMinimumDelayMilliseconds, ownerRetryDelayGrowth, ownerTransportDeadlineMilliseconds } from "./http-limits.js";
 import type { RouteMethod } from "./http-routing.js";
 import { localControlRequestClass, publicReadRequestClass, runtimeDispatchRequestClasses, type RuntimeDispatchRequestClass } from "./request-security.js";
@@ -60,6 +60,7 @@ export interface ResponsePacket {
 }
 
 export interface AuthenticatedOwnerChannel {
+  readonly endpoint: RuntimeEndpoint;
   readonly agent: Agent;
   readonly socket: Socket;
   close(): Promise<void>;
@@ -118,9 +119,9 @@ export class OwnerContention {
   }
 }
 
-export const connectPinnedAgent = async (signal?: AbortSignal): Promise<AuthenticatedOwnerChannel> => {
+export const connectPinnedAgent = async (endpoint: RuntimeEndpoint, signal?: AbortSignal): Promise<AuthenticatedOwnerChannel> => {
   if (signal?.aborted === true) throw new RuntimeOperationError("request_aborted");
-  const socket = connectSocket({ host: fixedHost, port: fixedPort });
+  const socket = connectSocket({ host: endpoint.host, port: endpoint.port });
   const socketClosed = new Promise<void>((resolveClose) => socket.once("close", () => resolveClose()));
   await new Promise<void>((resolve, reject) => {
     const timer = setTimeout(
@@ -171,6 +172,7 @@ export const connectPinnedAgent = async (signal?: AbortSignal): Promise<Authenti
   const agent = new Agent({ keepAlive: true, maxSockets: 1, maxFreeSockets: 1 });
   agent.createConnection = (() => socket) as typeof agent.createConnection;
   return {
+    endpoint,
     agent,
     socket,
     async close(): Promise<void> {
@@ -269,8 +271,8 @@ export const requestPacket = (
     advanceDeadlineAfterWrite();
   };
   request = httpRequest({
-    host: fixedHost,
-    port: fixedPort,
+    host: channel.endpoint.host,
+    port: channel.endpoint.port,
     method: options.method,
     path: options.path,
     agent: channel.agent,
@@ -312,15 +314,16 @@ export const openAuthenticatedOwnerChannel = async (input: {
   readonly ownerStore: Pick<RuntimeOwnerStore, "readProfile" | "readOwner">;
   readonly credential: LocalControlCredentialAuthority;
   readonly configurationMac: RuntimeConfigurationMac;
+  readonly endpoint: RuntimeEndpoint;
 }, signal?: AbortSignal): Promise<AuthenticatedOwnerConnection> => {
-  const channel = await connectPinnedAgent(signal);
+  const channel = await connectPinnedAgent(input.endpoint, signal);
   const challenge = createRuntimeIdentityChallenge();
   try {
     const packet = await requestPacket(channel, {
       method: "GET",
       path: runtimeIdentityPath,
       headers: {
-        Host: fixedHostHeader,
+        Host: channel.endpoint.hostHeader,
         "Littlejohn-Identity-Challenge": challenge,
       },
     }, internalResponseLimitBytes, "response", signal);
@@ -471,7 +474,7 @@ export const createAuthenticatedOwnerSession = (
         const body = request.body === undefined ? undefined : `${canonicalJsonStringify(request.body)}\n`;
         const packet = await requestPacket(captured.channel, {
           method: request.method, path: request.path,
-          headers: { Host: fixedHostHeader, Authorization: createControlAuthorizationHeader(credential),
+          headers: { Host: captured.channel.endpoint.hostHeader, Authorization: createControlAuthorizationHeader(credential),
             ...(body === undefined ? {} : { "Content-Type": jsonContentType, "Content-Length": Buffer.byteLength(body) }) },
           ...(body === undefined ? {} : { body }),
         }, input.maximumResponseBytes, "delivery", joined, input.responseDeadlineMilliseconds);
@@ -496,7 +499,7 @@ export const dispatchAuthenticatedRequest = async (
   if (!connection.ready) throw new RuntimeOperationError("runtime_state_unavailable");
   const body = request.body === undefined ? undefined : `${canonicalJsonStringify(request.body)}\n`;
   const packet = await requestPacket(connection.channel, { method: request.method, path: request.path,
-    headers: { Host: fixedHostHeader,
+    headers: { Host: connection.channel.endpoint.hostHeader,
       ...(request.requestClass === localControlRequestClass ? { Authorization: createControlAuthorizationHeader(credential) } : {}),
       ...(body === undefined ? {} : { "Content-Type": jsonContentType, "Content-Length": Buffer.byteLength(body) }) },
     ...(body === undefined ? {} : { body }),

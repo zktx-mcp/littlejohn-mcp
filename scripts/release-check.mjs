@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { prepareReleasePackage } from "./release/package-audit.mjs";
 import { verifyPackagedIntegration } from "./release/packaged-integration.mjs";
 import {
+  assertProductionEndpointAvailable,
   assertSupportedNode,
   sha256File,
   stageVerifiedTarball,
@@ -14,6 +15,9 @@ import {
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 assertSupportedNode();
+// The compiled backend qualification and packaged integration use the
+// production runtime endpoint; refuse before the clean install if it is held.
+await assertProductionEndpointAvailable();
 process.stdout.write("Preparing a clean repository install and staged tarball...\n");
 const prepared = await prepareReleasePackage(repositoryRoot);
 try {

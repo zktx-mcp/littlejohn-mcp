@@ -1,6 +1,6 @@
 {
   "name": "@zktx.io/littlejohn-mcp",
-  "version": "0.0.6",
+  "version": "0.0.7",
   "license": "MIT",
   "mcpName": "io.github.zktx-mcp/littlejohn-mcp",
   "description": "Inspect Robinhood Chain and Ethereum Mainnet, chart covered markets, and review configured swaps.",

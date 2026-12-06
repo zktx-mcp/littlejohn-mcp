@@ -6,7 +6,9 @@ import { parseUtcTimestamp } from "../core/index.js";
 import { readRuntimeConfiguration } from "./configuration.js";
 import { deriveRuntimeConfigurationMac, loadOrCreateControlCredential, type LocalControlCredentialAuthority } from "./control-credential.js";
 import { ProductDatabase } from "./database.js";
-import { ensureOwnerOnlyDirectory, resolveApplicationDataDirectory, runtimePaths } from "./paths.js";
+import { ensureOwnerOnlyDirectory, runtimePaths } from "./paths.js";
+import { locateRuntime, type ExplicitRuntimeLocationSource, type ProductionRuntimeLocationSource } from "./runtime-location.js";
+import type { RuntimeEndpoint } from "./http-boundary.js";
 import { createPresentationPublicationKeyOwner } from "./presentation-publication-key.js";
 import type { PresentationSnapshotStore } from "./presentation-snapshot.js";
 import { RuntimeOperationError } from "./errors.js";
@@ -21,13 +23,27 @@ import type { RuntimeOwnerSession } from "./owner-session.js";
 import type { PresentationTurnContext } from "../interfaces/mcp-app/publication-context.js";
 
 export type BackendSpawn = (environment: Readonly<Record<string, string>>) => ChildProcess;
-const spawnBackend: BackendSpawn = environment => {
+// The production backend composes the production location from the data
+// directory it receives, so only the production location source uses it.
+const spawnProductionBackend: BackendSpawn = environment => {
   const child = spawn(process.execPath, [fileURLToPath(new URL("./backend-entry.js", import.meta.url))], {
     detached: true, stdio: "ignore", windowsHide: true, env: environment,
   });
   child.unref();
   return child;
 };
+export type RuntimeClientOptions =
+  | Readonly<{
+      location: ProductionRuntimeLocationSource;
+      environment: Readonly<Record<string, string | undefined>>;
+      spawnBackend?: never;
+    }>
+  | Readonly<{
+      location: ExplicitRuntimeLocationSource;
+      environment: Readonly<Record<string, string | undefined>>;
+      spawnBackend: BackendSpawn;
+    }>;
+
 interface ClientResources {
   readonly database: ProductDatabase;
   readonly credential: LocalControlCredentialAuthority;
@@ -50,6 +66,7 @@ export class RuntimeClient {
   readonly #lifetime = new AbortController();
   readonly #configuration;
   readonly #paths;
+  readonly #endpoint: RuntimeEndpoint;
   readonly #environment: Readonly<Record<string, string>>;
   readonly #spawn: BackendSpawn;
   readonly #pending = new Set<Promise<unknown>>();
@@ -66,24 +83,34 @@ export class RuntimeClient {
   #closing: Promise<RuntimeShutdownOutcome> | undefined;
   #startedAt: number | undefined;
 
-  private constructor(environment: Readonly<Record<string, string | undefined>>, spawnProcess: BackendSpawn) {
-    // Invalid RPC configuration remains a pre-filesystem, pre-MCP failure.
+  private constructor(options: RuntimeClientOptions) {
+    const environment = options.environment;
+    // Invalid RPC configuration remains a pre-filesystem, pre-MCP failure and
+    // precedes data-directory failures.
     this.#configuration = readRuntimeConfiguration(environment);
-    this.#paths = runtimePaths(resolveApplicationDataDirectory(environment));
+    const location = locateRuntime(options.location, environment);
+    this.#endpoint = location.endpoint;
+    this.#paths = runtimePaths(location.dataDirectory);
     const selected: Record<string, string> = { NODE_ENV: "production", LITTLEJOHN_MCP_DATA_DIR: this.#paths.dataDirectory };
     for (const name of ["PATH", "SystemRoot", "WINDIR", "TEMP", "TMP", "LITTLEJOHN_MCP_RPC_URL",
       "LITTLEJOHN_MCP_ETHEREUM_RPC_URL", "LITTLEJOHN_MCP_ETHEREUM_SWAP_TRACE", "LITTLEJOHN_MCP_WALLETCONNECT_PROJECT_ID"]) {
       const value = environment[name]; if (value !== undefined) selected[name] = value;
     }
     this.#environment = Object.freeze(selected);
-    this.#spawn = spawnProcess;
+    if (options.location.kind === "production") {
+      if (options.spawnBackend !== undefined) throw new TypeError("The production runtime location uses the production backend.");
+      this.#spawn = spawnProductionBackend;
+    } else {
+      if (typeof options.spawnBackend !== "function") throw new TypeError("An explicit runtime location requires its backend spawn.");
+      this.#spawn = options.spawnBackend;
+    }
     let fail!: (error: unknown) => void;
     this.startupFailure = new Promise(resolve => { fail = resolve; });
     this.#failStartup = fail;
   }
 
-  static async create(options: { environment?: Readonly<Record<string, string | undefined>>; spawnBackend?: BackendSpawn } = {}): Promise<RuntimeClient> {
-    return new RuntimeClient(options.environment ?? process.env, options.spawnBackend ?? spawnBackend);
+  static async create(options: RuntimeClientOptions): Promise<RuntimeClient> {
+    return new RuntimeClient(options);
   }
 
   start(): Promise<void> {
@@ -138,7 +165,7 @@ export class RuntimeClient {
   async #probe(resources: ClientResources, signal: AbortSignal): Promise<AuthenticatedOwnerConnection> {
     try {
       const connection = await openAuthenticatedOwnerChannel({ ownerStore: resources.database.ownerStore(),
-        credential: resources.credential, configurationMac: resources.configurationMac }, signal);
+        credential: resources.credential, configurationMac: resources.configurationMac, endpoint: this.#endpoint }, signal);
       if (this.#closed || signal.aborted) { await connection.channel.close(); throw interrupted(); }
       return connection;
     } catch (error) {

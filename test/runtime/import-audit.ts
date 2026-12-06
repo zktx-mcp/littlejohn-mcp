@@ -1480,7 +1480,7 @@ export const packagedOwnerWorkerConsumerViolations = (
     [`./${installRelativePath}/dist/intelligence/sourcify.js`, ["createSourcifyContractSourceVerification"]],
     [`./${installRelativePath}/dist/registry/index.js`, ["createRobinhoodOfficialAssetSourceClient", "officialAssetSourceDefinition"]],
     [`./${installRelativePath}/dist/runtime/database.js`, ["ProductDatabase"]],
-    [`./${installRelativePath}/dist/runtime/index.js`, ["LocalRuntime"]],
+    [`./${installRelativePath}/dist/runtime/index.js`, ["LocalRuntime", "productionRuntimeLocationSource"]],
     [`./${installRelativePath}/dist/wallet/walletconnect-storage.js`, ["openWalletConnectStorage"]],
     [`./${installRelativePath}/dist/wallet/application.js`, ["createWalletOwnerApplicationFactory"]],
   ]);

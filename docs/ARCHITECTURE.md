@@ -47,7 +47,7 @@ classification in
 [External Integration Model](#external-integration-model); exact support,
 evidence, numeric, and protocol meanings remain in their owning sources.
 
-One authenticated fixed-port HTTP owner serves the owner-identity handshake,
+One authenticated HTTP owner on the runtime endpoint serves the owner-identity handshake,
 compatible-process controls, and public canonical reads under fixed route and
 request-security registries. Public reads and authenticated controls remain
 separate authority classes. The loopback endpoint serves no user interface,
@@ -359,6 +359,14 @@ never selects product behavior.
 
 The admitted MCP Host adapters are closed:
 
+- the Codex input-schema adapter publishes the owning parser's JSON Schema
+  without union factoring on an exact `codex-mcp-client` connection, whether or
+  not that connection admits the Apps capability. The measured Codex
+  input-schema budget compression declares `exchange_start_review` fields as
+  `unknown` under the factored form. The adapter selects only the published
+  schema and does not change admission, canonical meaning or authority. It is
+  deleted in the same Host-support change when a current Codex is measured to
+  declare the factored form without loss;
 - the Codex server adapter uses result-level `ui.resourceUri` association on
   an exact `codex-mcp-client` connection that admits the standard Apps capability.
   A successful general-card acknowledgement with disposition `created` or
@@ -683,12 +691,18 @@ consumes each registered identity and its admitted result.
   begins when the owning parser admits that machine invocation. Prompt text is
   not canonical input, evidence, snapshot identity, or authorization, and a
   direct function call is only an internal protocol-verification method.
-- MCP input JSON Schema is a derived projection of the owning parser. A closed
-  top-level discriminated object union publishes one closed object with common
-  fields declared once and discriminator-specific requirements retained in
-  its branches. The server still admits the value through the unchanged owning
-  parser. No MCP Host adapter parses a JSON string as an input object or changes
-  the owning contract's accepted value set.
+- MCP input JSON Schema is a derived projection of the owning parser. On every
+  connection except the Codex input-schema adapter, a top-level `anyOf` or
+  `oneOf` union of closed object branches, with or without a discriminator
+  field, publishes one closed object. Its root `properties` names every field
+  with a schema that covers each branch's schema for that field, its `required`
+  lists the fields every branch requires, and it sets
+  `additionalProperties: false`. Each branch keeps its original `properties`
+  and `required` and prohibits the fields that only other branches declare. An
+  input schema that cannot be published this way fails tool registration. The
+  server still admits the value through the unchanged owning parser. No MCP Host
+  adapter parses a JSON string as an input object or changes the owning
+  contract's accepted value set.
 - The MCP result owner constructs every final `CallToolResult` after attaching
   all Little John MCP content and private metadata. A result is admitted only when
   `JSON.stringify(result)` fits the complete packet budget owned by
@@ -788,6 +802,16 @@ consumes each registered identity and its admitted result.
   Only the admitted data directory, RPC and Wallet configuration, PATH,
   NODE_ENV and necessary Windows system/temporary-directory variables cross
   that boundary. Node loader options and unrelated Host secrets are excluded.
+- A runtime location pairs the HTTP owner endpoint with the data directory that
+  owner serves. `src/runtime/runtime-location.ts` alone composes the production
+  location: the production endpoint, the application data directory resolved
+  from the process environment, and, for a client, the production backend
+  entry. Runtime library modules read no process environment and default to no
+  endpoint, data directory or backend entry; the backend entry, the CLI and the
+  packaged release worker pass the production location source. A client with
+  an explicit location requires an explicit backend spawn. Each entry admits
+  runtime configuration before the data directory; a historical shutdown-result
+  read admits no runtime configuration.
 - The backend owns application composition, durable writers, temporary Reviews,
   Wallet authority and the existing SDK worker. Client EOF, termination and
   completed CLI work release only that client's transport, output and local
@@ -899,7 +923,7 @@ while its execution owner retains admitted-work cancellation and draining.
   startup scope after application cleanup completes. Another permit or scope
   cannot share or trigger that release.
 - A releasable shutdown failure keeps the owner in `stopping` and preserves the
-  fixed port and every unresolved dependency. A later release attempt uses the
+  bound endpoint and every unresolved dependency. A later release attempt uses the
   same retained resources and never reconstructs them from projections. A
   process-terminal outcome is sticky and is not retried as an in-process SDK
   close.
@@ -977,7 +1001,7 @@ to contain a malicious process already running with the same user authority.
   package/protocol/role/phase, and the persisted owner instance and revision
   before sending any authenticated control request. A process with a different exact
   RPC URI, WalletConnect project ID, or chain configuration is incompatible and
-  never shares the active fixed-port server.
+  never shares the active owner endpoint.
 - A credential-bearing owner operation is assigned only to the exact socket
   that completed identity verification. A replacement socket receives no
   credential until it completes a new identity verification.
@@ -2928,8 +2952,12 @@ Request, response, target, route and owner-transport numeric boundaries are
 owned by `docs/NUMERIC_POLICY.md#local-http-limits`. This section owns their
 transport, authority and lifecycle meaning without copying those values.
 
-- The native loopback endpoint is `http://127.0.0.1:46630`; the server binds
-  only to that loopback address and port.
+- The production runtime endpoint is `http://127.0.0.1:46630`, owned by
+  `src/runtime/http-boundary.ts`. The HTTP owner binds only the loopback
+  address and port of the endpoint its composition supplies, and owner
+  transport, request security and clients use that same endpoint. Product
+  composition supplies only the production endpoint; no user input,
+  environment variable or command argument selects an endpoint.
 - The endpoint is backend transport, not a user-facing web origin. It serves
   no HTML, App resource, navigation path, Cookie, browser session, or CSRF
   token.
@@ -2965,7 +2993,7 @@ a credential. Each route has exactly one request class.
 
 ## Verification
 
-Implementation verification covers module dependency direction, fixed-port
+Implementation verification covers module dependency direction, endpoint
 ownership and takeover, foreign-process conflict, store separation, the
 single-session invariant, exact Review purity, direct-decision revalidation,
 durable operation uniqueness and immutability, stale action rejection,
@@ -2984,3 +3012,15 @@ resolver, explicit Wallet independence, one active-Wallet capture, exact
 empty/nonempty runtime-code results, no dependent analysis after empty code,
 result-owned evidence conclusions, lossless interface and snapshot handoff,
 and independent installed-package fixtures.
+
+Owner, transport, request-security, client and management verification
+composes an operating-system-allocated loopback test endpoint with a temporary
+data directory, so it runs while a user backend holds the production endpoint.
+The port is released before the test owner binds it; another process taking it
+in between fails that test as `port_conflict` without retry. Only the compiled
+backend qualification and the packaged integration verification use the
+production endpoint. They refuse once, before any work, when another process
+holds it, so release verification requires the runtime maintenance procedure:
+quit the MCP clients, then `littlejohn-mcp runtime status` and
+`littlejohn-mcp runtime stop`. That check runs at start and does not prevent a
+client from restarting a backend during verification.

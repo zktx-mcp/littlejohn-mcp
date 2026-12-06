@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RuntimeClient } from "../../src/runtime/client.js";
+import { allocateRuntimeEndpoint, explicitRuntimeLocation } from "./runtime-endpoint.js";
 import { PeerUnavailableError, type AuthenticatedOwnerConnection } from "../../src/runtime/owner-transport.js";
 
 const clock = vi.hoisted(() => ({ now: undefined as number | undefined }));
@@ -27,8 +28,10 @@ afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await c
 const fixture = async (spawnBackend: (environment: Readonly<Record<string, string>>) => ChildProcess) => {
   const directory = await mkdtemp(join(tmpdir(), "littlejohn-client-"));
   cleanup.push(() => rm(directory, { recursive: true, force: true }));
-  const client = await RuntimeClient.create({ environment: { LITTLEJOHN_MCP_DATA_DIR: directory,
-    PATH: "/test-node-path", NODE_OPTIONS: "--invalid-loader", UNRELATED_HOST_SECRET: "excluded" }, spawnBackend });
+  // The environment's data directory is a decoy: only the location supplies it.
+  const client = await RuntimeClient.create({ location: explicitRuntimeLocation(await allocateRuntimeEndpoint(), directory),
+    environment: { LITTLEJOHN_MCP_DATA_DIR: join(directory, "environment-decoy"),
+      PATH: "/test-node-path", NODE_OPTIONS: "--invalid-loader", UNRELATED_HOST_SECRET: "excluded" }, spawnBackend });
   cleanup.push(() => client.stop());
   return { client, directory };
 };

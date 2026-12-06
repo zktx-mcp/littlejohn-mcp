@@ -19,6 +19,8 @@ import {createMcpServer} from "../../src/interfaces/mcp.js";
 import type {RobinhoodOfficialAssetSourceClient} from "../../src/registry/official-asset-source-contract.js";
 import {RuntimeClient} from "../../src/runtime/client.js";
 import {LocalRuntime} from "../../src/runtime/composition.js";
+import type {ExplicitRuntimeLocationSource} from "../../src/runtime/runtime-location.js";
+import {allocateRuntimeEndpoint, explicitRuntimeLocation} from "./runtime-endpoint.js";
 import {stockTokenTradeHistoryCapability} from "../../src/stock-token-trade-history/contracts.js";
 import {createEthereumMarketHistoryArchive} from "../../src/stock-token-trade-history/ethereum-archive.js";
 import {createWalletOwnerApplicationFactory} from "../../src/wallet/application.js";
@@ -73,8 +75,8 @@ async function readResult(client: Client, resource: PresentationSnapshotResource
   return JSON.parse(bytes.toString("utf8")) as unknown;
 }
 
-async function withMcp<T>(environment: Record<string,string>, effect: (client: Client) => Promise<T>) {
-  const runtime = await RuntimeClient.create({environment, spawnBackend:forbidden});
+async function withMcp<T>(location: ExplicitRuntimeLocationSource, environment: Record<string,string>, effect: (client: Client) => Promise<T>) {
+  const runtime = await RuntimeClient.create({location, environment, spawnBackend:forbidden});
   const operations = new LocalOperationClient({ownerSessions:runtime});
   const server = createMcpServer(runtime,operations,createMcpAppResource("<!doctype html><title>Chart</title>"));
   const client = new Client({name:"codex-mcp-client",version:"1.0"}, {capabilities:{
@@ -94,14 +96,15 @@ async function withMcp<T>(environment: Record<string,string>, effect: (client: C
 
 export async function runHistoryChartConsumers(input: ChartConsumerInputs) {
   const rhUrl = "https://robinhood.example/", ethUrl = "https://ethereum.example/";
-  const environment = {LITTLEJOHN_MCP_DATA_DIR:input.directory,LITTLEJOHN_MCP_RPC_URL:rhUrl,LITTLEJOHN_MCP_ETHEREUM_RPC_URL:ethUrl};
+  const location = explicitRuntimeLocation(await allocateRuntimeEndpoint(), input.directory);
+  const environment = {LITTLEJOHN_MCP_RPC_URL:rhUrl,LITTLEJOHN_MCP_ETHEREUM_RPC_URL:ethUrl};
   const eth = input.market !== "AAPL";
   const period = {count:input.periodDays ?? 1,unit:"day"} as const;
   const query = eth ? {chainId:"eip155:1",native:true,period} : {symbol:"AAPL",period};
   const counters = {ethereumArchive:0,robinhoodArchive:0,ethereumRpc:0,robinhoodRpc:0,officialAssets:0};
   const wallet = {proposalCount:0,sessions:[],revision:0n};
   const start = async () => {
-    const backend = await LocalRuntime.create({environment,now:input.now,
+    const backend = await LocalRuntime.create({location,environment,now:input.now,
       robinhoodOfficialAssetSourceClient:{read(signal) {
         counters.officialAssets++;
         return (input.officialAssetSourceClient ?? {read:forbidden}).read(signal);
@@ -169,7 +172,7 @@ export async function runHistoryChartConsumers(input: ChartConsumerInputs) {
         "--period",String(period.count),"--unit","day"];
       async function run(args:string[]) {
         const output:string[] = [], errors:string[] = [];
-        const cli = await runCli(args,{createRuntime:() => RuntimeClient.create({environment,spawnBackend:forbidden}),
+        const cli = await runCli(args,{createRuntime:() => RuntimeClient.create({location,environment,spawnBackend:forbidden}),
           createMcp:forbidden,waitForPoll:forbidden,terminal:{inputIsTTY:false,outputIsTTY:false,columns:undefined,rows:undefined,
             interruptSignal:new AbortController().signal,writeOutput:v => output.push(v),writeError:v => errors.push(v),
             readLine:forbidden,writeSignature:forbidden,showQr:forbidden,hideQr:() => {},dispose:() => {}}});
@@ -178,7 +181,7 @@ export async function runHistoryChartConsumers(input: ChartConsumerInputs) {
       }
       const cliResult = parseCapabilitySuccess(stockTokenTradeHistoryCapability,query,JSON.parse(await run([...args,"--json"])));
       const human = await run(args);
-      before = await withMcp(environment,async client => {
+      before = await withMcp(location,environment,async client => {
         const {result:reply,text:mcpText} = await callPacket(client,"market_get_trade_history",query);
         const data = reply["kind"] === "presentation_snapshot_resource" ? await readResult(client,admitPresentationSnapshotResource(reply)) : reply;
         const mcpResult = parseCapabilitySuccess(stockTokenTradeHistoryCapability,query,data);
@@ -191,7 +194,7 @@ export async function runHistoryChartConsumers(input: ChartConsumerInputs) {
     const readsBeforeReopen = {...counters};
     const reopenedOwner = await start();
     try {
-      const reopened = await withMcp(environment,client => readCard(client,before.cardId));
+      const reopened = await withMcp(location,environment,client => readCard(client,before.cardId));
       assert.deepEqual(counters,readsBeforeReopen,"Reopening a stored card performed a source read");
       return {...before,reopened,counters:{...counters}};
     } finally {await reopenedOwner.stop();}

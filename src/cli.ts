@@ -3,6 +3,7 @@ import {evmChainIdSchema, type EvmChainId} from "./evm/identities.js";
 import { presentationCopy as copy, statusCopy, connectionCopy, connectionStatusCopy, walletOperationCopy, networkText, requestedWalletNetworks, walletNamespaceAccountFields, permissionText, failureText, deliveryUnknownText } from "./interfaces/presentation-copy.js";
 import { runtimeCliCommandIdentities } from "./runtime/management-contract.js";
 import { RuntimeClient } from "./runtime/client.js";
+import { productionRuntimeLocationSource } from "./runtime/runtime-location.js";
 import { parseRuntimeManagementCommand, runRuntimeManagement, type RuntimeManagementCommand, type RuntimeManagementCall } from "./runtime/management-client.js";
 import {walletAccountBindings} from "./interfaces/wallet-account-bindings.js";
 import type {WalletAccountSelection} from "./wallet/account-selection-contract.js";
@@ -117,7 +118,7 @@ export interface CliDependencies {
   readonly waitForPoll: () => Promise<void>;
   readonly createMcp: (runtime: CliRuntimePort) => StdioMcpOwner;
   readonly settleOutput?: () => Promise<void>;
-  readonly runRuntimeManagement?: typeof runRuntimeManagement;
+  readonly runRuntimeManagement?: (command: RuntimeManagementCommand, signal?: AbortSignal) => Promise<RuntimeManagementCall>;
 }
 
 export interface CliRunResult {
@@ -1402,8 +1403,9 @@ export const createProcessTerminal = (
 const createDefaultDependencies = (): CliDependencies => {
   const terminal = createProcessTerminal();
   return Object.freeze({
-    createRuntime: () => RuntimeClient.create(),
-    runRuntimeManagement,
+    createRuntime: () => RuntimeClient.create({ location: productionRuntimeLocationSource, environment: process.env }),
+    runRuntimeManagement: (command: RuntimeManagementCommand, signal?: AbortSignal) =>
+      runRuntimeManagement(command, { location: productionRuntimeLocationSource, environment: process.env }, signal),
     terminal,
     waitForPoll: () => new Promise<void>((resolvePoll) => { setTimeout(resolvePoll, 500); }),
     createMcp: (runtime: CliRuntimePort) => createStdioMcp(

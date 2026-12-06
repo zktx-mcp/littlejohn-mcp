@@ -3,7 +3,8 @@ import { readRuntimeConfiguration } from "./configuration.js";
 import { deriveRuntimeConfigurationMac, readControlCredential } from "./control-credential.js";
 import { openRuntimeProfileReader } from "./database.js";
 import { RuntimeOperationError, createRuntimeFailure, toProblemDetails } from "./errors.js";
-import { resolveApplicationDataDirectory, runtimePaths } from "./paths.js";
+import { runtimePaths } from "./paths.js";
+import { locateRuntime, type RuntimeLocationSource } from "./runtime-location.js";
 import { connectPinnedAgent, openAuthenticatedOwnerChannel, createAuthenticatedOwnerSession,
   PeerIncompatibleError, PeerUnavailableError, parseHttpJson } from "./owner-transport.js";
 import { jsonContentType, problemJsonContentType, noStoreCacheControl } from "./http-boundary.js";
@@ -37,17 +38,26 @@ export const parseRuntimeManagementCommand = (args: readonly string[]): RuntimeM
   catch { return invalid(); }
 };
 
+export interface RuntimeManagementComposition {
+  readonly location: RuntimeLocationSource;
+  readonly environment: Readonly<Record<string, string | undefined>>;
+}
+
 export const runRuntimeManagement = async (
   command: RuntimeManagementCommand,
+  composition: RuntimeManagementComposition,
   signal?: AbortSignal,
-  environment: Readonly<Record<string, string | undefined>> = process.env,
 ): Promise<RuntimeManagementCall> => {
+  const environment = composition.environment;
+  // Configuration failures precede data-directory failures. A historical
+  // shutdown result read does not depend on runtime configuration.
   const configuration = command.kind === "shutdown_result" ? undefined : readRuntimeConfiguration(environment);
-  const paths = runtimePaths(resolveApplicationDataDirectory(environment));
+  const location = locateRuntime(composition.location, environment);
+  const paths = runtimePaths(location.dataDirectory);
   if (command.kind !== "shutdown_result") {
     // Refusal is a direct observation, independent of missing profile files.
     // No credential is sent on this presence-only connection.
-    try { const probe = await connectPinnedAgent(signal); await probe.close(); }
+    try { const probe = await connectPinnedAgent(location.endpoint, signal); await probe.close(); }
     catch (error) {
       if (error instanceof PeerUnavailableError && error.refused) return { result: { status: "not_running" }, close: async () => {} };
       throw error instanceof RuntimeOperationError ? error : new RuntimeOperationError("runtime_state_unavailable");
@@ -65,7 +75,7 @@ export const runRuntimeManagement = async (
     }
     const configurationMac = deriveRuntimeConfigurationMac(credential, configuration!);
     let connection;
-    try { connection = await openAuthenticatedOwnerChannel({ ownerStore: profile, credential, configurationMac }, signal); }
+    try { connection = await openAuthenticatedOwnerChannel({ ownerStore: profile, credential, configurationMac, endpoint: location.endpoint }, signal); }
     catch (error) {
       if (error instanceof PeerIncompatibleError) throw new RuntimeOperationError("port_conflict");
       throw error instanceof RuntimeOperationError ? error : new RuntimeOperationError("runtime_state_unavailable");

@@ -47,7 +47,7 @@ const closedObjectBranch = (value: CanonicalJson): ClosedObjectBranch | undefine
   }
   if (source["type"] !== "object" || source["additionalProperties"] !== false) return undefined;
   const properties = record(source["properties"]);
-  const required = stringArray(source["required"]);
+  const required = source["required"] === undefined ? [] : stringArray(source["required"]);
   if (
     properties === undefined ||
     required === undefined ||
@@ -57,87 +57,63 @@ const closedObjectBranch = (value: CanonicalJson): ClosedObjectBranch | undefine
   return Object.freeze({ properties, required: new Set(required) });
 };
 
-const literalDiscriminator = (
-  branches: readonly ClosedObjectBranch[],
-): string | undefined => {
-  const commonNames = Object.keys(branches[0]?.properties ?? {}).filter((name) =>
-    branches.every((branch) => branch.properties[name] !== undefined),
-  );
-  const candidates = commonNames.filter((name) => {
-    const values = branches.map((branch) => record(branch.properties[name])?.["const"]);
-    return values.every((value) =>
-      typeof value === "string" || typeof value === "number" || typeof value === "boolean") &&
-      new Set(values.map((value) => canonicalJsonStringify(value as CanonicalJson))).size === branches.length;
-  });
-  return candidates.length === 1 ? candidates[0] : undefined;
-};
-
-const projectedProperty = (
-  name: string,
-  discriminator: string,
-  branches: readonly ClosedObjectBranch[],
-): CanonicalJson => {
-  const variants = branches.flatMap((branch) => {
-    const schema = branch.properties[name];
-    return schema === undefined ? [] : [schema];
-  });
-  if (name === discriminator) {
-    const records = variants.map(record);
-    if (records.every((value) => value !== undefined)) {
-      const withoutConst = records.map((value) => Object.fromEntries(
-        Object.entries(value as JsonRecord).filter(([key]) => key !== "const"),
-      ));
-      if (withoutConst.every((value) => sameValue(value, withoutConst[0] as CanonicalJson))) {
-        return captureCanonicalJson({
-          ...withoutConst[0],
-          enum: variants.map((value) => (value as JsonRecord)["const"]),
-        });
+const mergedProperty = (variants: readonly CanonicalJson[]): CanonicalJson => {
+  const unique = uniqueSchemas(variants);
+  if (unique.length === 1) return unique[0] as CanonicalJson;
+  const records = variants.map(record);
+  if (records.every((value) =>
+    value !== undefined && ["string", "number", "boolean"].includes(typeof value["const"]))) {
+    const withoutConst = (records as readonly JsonRecord[]).map((value) => Object.fromEntries(
+      Object.entries(value).filter(([key]) => key !== "const"),
+    ));
+    if (withoutConst.every((value) => sameValue(value, withoutConst[0] as CanonicalJson))) {
+      const values: CanonicalJson[] = [];
+      for (const value of records as readonly JsonRecord[]) {
+        const constant = value["const"] as CanonicalJson;
+        if (!values.some((existing) => sameValue(existing, constant))) values.push(constant);
       }
+      return captureCanonicalJson({ ...withoutConst[0], enum: values });
     }
   }
-  const unique = uniqueSchemas(variants);
-  return unique.length === 1
-    ? unique[0] as CanonicalJson
-    : captureCanonicalJson({ anyOf: unique });
+  return captureCanonicalJson({ anyOf: unique });
 };
 
-const factorClosedObjectUnion = (schema: CanonicalJson): CanonicalJson => {
-  const root = record(schema);
-  const oneOf = root === undefined ? undefined : root["oneOf"];
-  if (!Array.isArray(oneOf) || oneOf.length < 2) return schema;
-  if (root === undefined) return schema;
-  const permittedRootKeys = new Set(["$schema", "$id", "$defs", "title", "description", "oneOf"]);
-  if (Object.keys(root).some((key) => !permittedRootKeys.has(key))) return schema;
-  const branches = oneOf.map(closedObjectBranch);
-  if (branches.some((branch) => branch === undefined)) return schema;
-  const closed = branches as readonly ClosedObjectBranch[];
-  const discriminator = literalDiscriminator(closed);
-  if (discriminator === undefined) return schema;
+const unionKeyword = (root: JsonRecord): "oneOf" | "anyOf" | undefined =>
+  root["oneOf"] !== undefined ? "oneOf" : root["anyOf"] !== undefined ? "anyOf" : undefined;
 
+/**
+ * Publishes a top-level union of closed object branches as one closed object:
+ * the root names every field with a schema that covers each branch's schema,
+ * and each branch keeps its complete original fields and required names plus a
+ * prohibition of fields that only other branches declare. The union keyword is
+ * retained, so the accepted value set is unchanged.
+ */
+const factorClosedObjectUnion = (root: JsonRecord): JsonRecord => {
+  const keyword = unionKeyword(root);
+  if (keyword === undefined) return root;
+  const variants = root[keyword];
+  const permittedRootKeys = new Set(["$schema", "$id", "$defs", "title", "description", "type", keyword]);
+  if (
+    !Array.isArray(variants) || variants.length < 2 ||
+    Object.keys(root).some((key) => !permittedRootKeys.has(key))
+  ) throw new TypeError("MCP input schema union cannot be published as one object.");
+  const branches = variants.map(closedObjectBranch);
+  if (branches.some((branch) => branch === undefined)) {
+    throw new TypeError("MCP input schema union branch is not a closed object.");
+  }
+  const closed = branches as readonly ClosedObjectBranch[];
   const propertyNames = sortedNames(new Set(closed.flatMap((branch) => Object.keys(branch.properties))));
   const commonRequired = sortedNames(propertyNames.filter((name) =>
     closed.every((branch) => branch.required.has(name)),
   ));
-  const properties = Object.fromEntries(propertyNames.map((name) => [
+  const properties: Record<string, CanonicalJson> = Object.fromEntries(propertyNames.map((name) => [
     name,
-    projectedProperty(name, discriminator, closed),
+    mergedProperty(closed.flatMap((branch) => {
+      const schema = branch.properties[name];
+      return schema === undefined ? [] : [schema];
+    })),
   ]));
   const projectedBranches = closed.map((branch) => {
-    const branchProperties: Record<string, CanonicalJson> = {
-      [discriminator]: branch.properties[discriminator] as CanonicalJson,
-    };
-    for (const name of propertyNames) {
-      if (name === discriminator) continue;
-      const branchSchema = branch.properties[name];
-      if (
-        branchSchema !== undefined &&
-        (
-          !sameValue(branchSchema, properties[name] as CanonicalJson) ||
-          (branch.required.has(name) && !commonRequired.includes(name))
-        )
-      ) branchProperties[name] = branchSchema;
-    }
-    const required = sortedNames([...branch.required].filter((name) => !commonRequired.includes(name)));
     const absent = propertyNames.filter((name) => branch.properties[name] === undefined);
     const forbidden = absent.length === 0
       ? undefined
@@ -149,15 +125,15 @@ const factorClosedObjectUnion = (schema: CanonicalJson): CanonicalJson => {
               required: [name],
             })),
           };
+    const required = sortedNames(branch.required);
     return captureCanonicalJson({
-      properties: branchProperties,
+      properties: branch.properties,
       ...(required.length === 0 ? {} : { required }),
       ...(forbidden === undefined ? {} : { not: forbidden }),
     });
   });
-
   const retainedRoot = Object.fromEntries(
-    Object.entries(root).filter(([key]) => key !== "oneOf"),
+    Object.entries(root).filter(([key]) => key !== keyword && key !== "type"),
   );
   return captureCanonicalJson({
     ...retainedRoot,
@@ -165,21 +141,37 @@ const factorClosedObjectUnion = (schema: CanonicalJson): CanonicalJson => {
     properties,
     required: commonRequired,
     additionalProperties: false,
-    oneOf: projectedBranches,
-  });
+    [keyword]: projectedBranches,
+  }) as JsonRecord;
 };
 
+/** The two published forms of one owning input schema. */
+export interface McpInputSchemas {
+  /** Published on every connection except the Codex input-schema adapter. */
+  readonly standard: Tool["inputSchema"];
+  /** Published only on an exact `codex-mcp-client` connection: the owning schema without union factoring. */
+  readonly codex: Tool["inputSchema"];
+}
+
 /**
- * Keeps the owning parser's accepted value set while expressing a closed
- * top-level discriminated object as one object shape. This is one standard MCP
- * schema projection for every Host; it never repairs or reinterprets input.
+ * Derives both published forms of one owning parser's input JSON Schema. The
+ * standard form always has a top-level `properties` object; the Codex form is
+ * the owning schema itself. Neither form changes the accepted value set, and the
+ * server always admits input through the unchanged owning parser.
  */
-export const projectMcpInputSchema = (value: unknown): Tool["inputSchema"] => {
+export const projectMcpInputSchema = (value: unknown): McpInputSchemas => {
   const captured = captureCanonicalJson(JSON.parse(JSON.stringify(value)) as unknown);
-  const projected = factorClosedObjectUnion(captured);
-  const root = record(projected);
+  const root = record(captured);
   if (root === undefined || (root["type"] !== undefined && root["type"] !== "object")) {
     throw new TypeError("MCP input schema must describe an object.");
   }
-  return captureCanonicalJson({ ...root, type: "object" }) as Tool["inputSchema"];
+  const codex = captureCanonicalJson({ ...root, type: "object" });
+  const standard = captureCanonicalJson({ ...factorClosedObjectUnion(root), type: "object" });
+  if (record(record(standard)?.["properties"]) === undefined) {
+    throw new TypeError("MCP input schema must publish top-level properties.");
+  }
+  return Object.freeze({
+    standard: standard as Tool["inputSchema"],
+    codex: codex as Tool["inputSchema"],
+  });
 };

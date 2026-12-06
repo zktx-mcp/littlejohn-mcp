@@ -30,7 +30,7 @@ import {
 import { ProductDatabase } from "../../src/runtime/database.js";
 import { RuntimeOperationError } from "../../src/runtime/errors.js";
 import {
-  FixedHttpOwner,
+  RuntimeHttpOwner,
   type HttpOwnerApplication,
   type HttpOwnerOptions,
   type RuntimeDispatchResponse,
@@ -40,11 +40,9 @@ import { requireProcessTermination, runtimeReleased, type RuntimeShutdownOutcome
 import type { RuntimeApplicationContext } from "../../src/runtime/application-context.js";
 import { createResourceOwnershipScope } from "../../src/runtime/resource-ownership.js";
 import type { OwnerIdentity } from "../../src/runtime/runtime-identity.js";
-import {
-  fixedHost,
-  fixedHostHeader,
-  fixedPort,
-} from "../../src/runtime/http-boundary.js";
+import { allocateRuntimeEndpoint } from "./runtime-endpoint.js";
+import { productionRuntimeEndpoint } from "../../src/runtime/http-boundary.js";
+import { openAuthenticatedOwnerChannel } from "../../src/runtime/owner-transport.js";
 import {
   internalResponseLimitBytes,
   publicReadResponseLimitBytes,
@@ -81,8 +79,10 @@ vi.mock("node:timers/promises", async (loadOriginal) => {
   };
 });
 
+// One endpoint for this file: contention cases share it across owners and processes.
+const endpoint = await allocateRuntimeEndpoint();
 const directories: string[] = [];
-const owners: FixedHttpOwner[] = [];
+const owners: RuntimeHttpOwner[] = [];
 const databases: ProductDatabase[] = [];
 const servers: Server[] = [];
 const processWorkers: ProcessWorker[] = [];
@@ -98,9 +98,9 @@ type ReleasedHttpOwnerOptions = Omit<HttpOwnerOptions, "applicationFactory"> & R
   ) => Promise<HttpOwnerApplication> | HttpOwnerApplication;
 }>;
 
-const createReleasedFixedHttpOwner = (options: ReleasedHttpOwnerOptions): FixedHttpOwner => {
+const createReleasedRuntimeHttpOwner = (options: ReleasedHttpOwnerOptions): RuntimeHttpOwner => {
   const { applicationFactory, ...ownerOptions } = options;
-  return new FixedHttpOwner({
+  return new RuntimeHttpOwner({
     ...ownerOptions,
     ...(applicationFactory === undefined ? {} : {
       applicationFactory: async (context: RuntimeApplicationContext) => {
@@ -173,11 +173,12 @@ const fixture = async (knownBytes?: Uint8Array) => {
 
 type OwnerFixture = Awaited<ReturnType<typeof fixture>>;
 
-const fixedOwnerOptions = (
+const ownerTestOptions = (
   test: OwnerFixture,
   database = test.database,
   configuration: RuntimeConfiguration = test.configuration,
 ): Omit<HttpOwnerOptions, "applicationFactory"> => ({
+  endpoint,
   ownerStore: database.ownerStore(),
   credential: test.credential,
   configurationMac: deriveRuntimeConfigurationMac(test.credential, configuration),
@@ -197,8 +198,8 @@ const startupCleanupFixture = async (cleanupFailure?: Error) => {
   let factories = 0;
   let cleanupCalls = 0;
   let executions = 0;
-  const owner = createReleasedFixedHttpOwner({
-    ...fixedOwnerOptions(test),
+  const owner = createReleasedRuntimeHttpOwner({
+    ...ownerTestOptions(test),
     applicationFactory: ({ routes, startupResources }) => {
       factories += 1;
       if (factories === 1) {
@@ -238,7 +239,7 @@ const startupCleanupFixture = async (cleanupFailure?: Error) => {
 
 const listen = (server: Server): Promise<void> => new Promise((resolveListen, reject) => {
   server.once("error", reject);
-  server.listen(fixedPort, fixedHost, resolveListen);
+  server.listen(endpoint.port, endpoint.host, resolveListen);
 });
 
 const close = (server: Server): Promise<void> => new Promise((resolveClose, reject) => {
@@ -255,11 +256,11 @@ const requestJson = (
 ): Promise<{ status: number; headers: Record<string, string | string[] | undefined>; body: unknown }> =>
   new Promise((resolveResponse, reject) => {
     const request = httpRequest({
-      host: fixedHost,
-      port: fixedPort,
+      host: endpoint.host,
+      port: endpoint.port,
       path,
       method,
-      headers: { Host: fixedHostHeader, ...headers },
+      headers: { Host: endpoint.hostHeader, ...headers },
     }, (response) => {
       const chunks: Buffer[] = [];
       response.on("data", (chunk: Buffer) => chunks.push(chunk));
@@ -284,11 +285,11 @@ const requestText = (
 ): Promise<{ status: number; headers: Record<string, string | string[] | undefined>; body: string }> =>
   new Promise((resolveResponse, reject) => {
     const request = httpRequest({
-      host: fixedHost,
-      port: fixedPort,
+      host: endpoint.host,
+      port: endpoint.port,
       path,
       method,
-      headers: { Host: fixedHostHeader, ...headers },
+      headers: { Host: endpoint.hostHeader, ...headers },
     }, (response) => {
       const chunks: Buffer[] = [];
       response.on("data", (chunk: Buffer) => chunks.push(chunk));
@@ -485,7 +486,7 @@ class ProcessWorker {
           : "Child process operation failed.";
         pending.reject(new Error(`${detail} (process=${String(response.error?.processId)}, ` +
           `state=${String(response.error?.state)})\n` +
-          `Fixed-port TCP metadata: ${String(response.error?.socketState)}\n` +
+          `Endpoint TCP metadata: ${String(response.error?.socketState)}\n` +
           `${this.#stderr.length === 0 ? "" : this.#stderr}`, {
           ...(typeof response.error?.cause === "string" ? { cause: new Error(response.error.cause) } : {}),
         }));
@@ -510,7 +511,7 @@ class ProcessWorker {
   }
 
   static async launch(path: string): Promise<ProcessWorker> {
-    const worker = new ProcessWorker(fork(path, [], {
+    const worker = new ProcessWorker(fork(path, [String(endpoint.port)], {
       execArgv: ["--import", "tsx"],
       stdio: ["ignore", "ignore", "pipe", "ipc"],
       // Native TCP diagnostics contain no HTTP headers or control credential.
@@ -599,13 +600,13 @@ const readProcessDatabase = (path: string): {
   } finally { database.close(); }
 };
 
-describe.sequential("fixed-port owner lifecycle and authenticated operations", () => {
+describe.sequential("endpoint owner lifecycle and authenticated operations", () => {
   it("rejects hostile runtime method and body combinations before transport", async () => {
     const test = await fixture();
-    const candidate = createReleasedFixedHttpOwner({ ...fixedOwnerOptions(test) });
+    const candidate = createReleasedRuntimeHttpOwner({ ...ownerTestOptions(test) });
     owners.push(candidate);
     const dispatchUntrusted = candidate.dispatchRuntimeRequest.bind(candidate) as unknown as
-      (request: unknown) => ReturnType<FixedHttpOwner["dispatchRuntimeRequest"]>;
+      (request: unknown) => ReturnType<RuntimeHttpOwner["dispatchRuntimeRequest"]>;
 
     await expect(dispatchUntrusted({
       requestClass: "local_control",
@@ -766,8 +767,8 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
   it("produces the current owner proof from the exact independent BE32 vector", async () => {
     const key = new Uint8Array(32).fill(1);
     const test = await fixture(key);
-    const owner = createReleasedFixedHttpOwner({
-      ...fixedOwnerOptions(test),
+    const owner = createReleasedRuntimeHttpOwner({
+      ...ownerTestOptions(test),
     });
     owners.push(owner);
     expect(await owner.start()).toBe("owner");
@@ -783,7 +784,7 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
   it("defers only to an owner with byte-identical runtime configuration", async () => {
     const credentialBytes = new Uint8Array(32).fill(2);
     const test = await fixture(credentialBytes);
-    const owner = createReleasedFixedHttpOwner({ ...fixedOwnerOptions(test) });
+    const owner = createReleasedRuntimeHttpOwner({ ...ownerTestOptions(test) });
     owners.push(owner);
     expect(await owner.start()).toBe("owner");
 
@@ -794,14 +795,14 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
 
     const compatibleDatabase = await ProductDatabase.open(test.paths.database, now);
     databases.push(compatibleDatabase);
-    const compatible = createReleasedFixedHttpOwner({ ...fixedOwnerOptions(test, compatibleDatabase) });
+    const compatible = createReleasedRuntimeHttpOwner({ ...ownerTestOptions(test, compatibleDatabase) });
     owners.push(compatible);
     expect(await compatible.start()).toBe("deferred");
 
     for (const configuration of configurations) {
       const database = await ProductDatabase.open(test.paths.database, now);
       databases.push(database);
-      const candidate = createReleasedFixedHttpOwner({ ...fixedOwnerOptions(test, database, configuration) });
+      const candidate = createReleasedRuntimeHttpOwner({ ...ownerTestOptions(test, database, configuration) });
       owners.push(candidate);
       await expect(candidate.start()).rejects.toMatchObject({
         failure: { error: { code: "port_conflict" } },
@@ -811,7 +812,8 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
     const alternateChainId = parseEvmChainId("eip155:1");
     const alternateChainDatabase = await ProductDatabase.open(test.paths.database, now);
     databases.push(alternateChainDatabase);
-    const alternateChain = createReleasedFixedHttpOwner({
+    const alternateChain = createReleasedRuntimeHttpOwner({
+      endpoint,
       ownerStore: alternateChainDatabase.ownerStore(),
       credential: test.credential,
       configurationMac: independentConfigurationMac(
@@ -840,8 +842,8 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
     const secondDatabase = await ProductDatabase.open(test.paths.database, now);
     databases.push(secondDatabase);
     const events: string[] = [];
-    const ownerOptions = fixedOwnerOptions(test);
-    const owner = createReleasedFixedHttpOwner({
+    const ownerOptions = ownerTestOptions(test);
+    const owner = createReleasedRuntimeHttpOwner({
       ...ownerOptions,
       onPortOwnershipAcquired: () => {
         events.push("ownership");
@@ -856,8 +858,8 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
       },
     });
     let deferredOwnershipCalls = 0;
-    const peer = createReleasedFixedHttpOwner({
-      ...fixedOwnerOptions(test, secondDatabase),
+    const peer = createReleasedRuntimeHttpOwner({
+      ...ownerTestOptions(test, secondDatabase),
       onPortOwnershipAcquired: () => { deferredOwnershipCalls += 1; },
     });
     owners.push(owner, peer);
@@ -872,8 +874,8 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
     const test = await fixture();
     const failure = new Error("configured chain insertion failed");
     let applicationCalls = 0;
-    const owner = createReleasedFixedHttpOwner({
-      ...fixedOwnerOptions(test),
+    const owner = createReleasedRuntimeHttpOwner({
+      ...ownerTestOptions(test),
       onPortOwnershipAcquired: () => { throw failure; },
       applicationFactory: ({ routes }) => {
         applicationCalls += 1;
@@ -1084,14 +1086,14 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
     expect(events).toEqual(["dependent:close", "dependent:close", "dependency:close"]);
   });
 
-  it("keeps the application and fixed port owned until a failed shutdown is retried", async () => {
+  it("keeps the application and endpoint owned until a failed shutdown is retried", async () => {
     const test = await fixture();
     const peerDatabase = await ProductDatabase.open(test.paths.database, now);
     databases.push(peerDatabase);
     const closeFailure = new Error("application close failed");
     let closeCalls = 0;
-    const owner = createReleasedFixedHttpOwner({
-      ...fixedOwnerOptions(test),
+    const owner = createReleasedRuntimeHttpOwner({
+      ...ownerTestOptions(test),
       applicationFactory: ({ routes }) => ({
         routes,
         close(): void {
@@ -1100,8 +1102,8 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
         },
       }),
     });
-    const peer = createReleasedFixedHttpOwner({
-      ...fixedOwnerOptions(test, peerDatabase),
+    const peer = createReleasedRuntimeHttpOwner({
+      ...ownerTestOptions(test, peerDatabase),
     });
     owners.push(owner, peer);
     await owner.start();
@@ -1140,8 +1142,8 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
     const pending = new Promise<void>((resolve) => { release = resolve; });
     let executions = 0;
     let factoryCalls = 0;
-    const owner = new FixedHttpOwner({
-      ...fixedOwnerOptions(test),
+    const owner = new RuntimeHttpOwner({
+      ...ownerTestOptions(test),
       applicationFactory: ({ routes }) => ({
         routes,
         close: () => undefined,
@@ -1153,8 +1155,8 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
         },
       }),
     });
-    const peer = createReleasedFixedHttpOwner({
-      ...fixedOwnerOptions(test, peerDatabase),
+    const peer = createReleasedRuntimeHttpOwner({
+      ...ownerTestOptions(test, peerDatabase),
       applicationFactory: ({ routes }) => {
         factoryCalls += 1;
         return {
@@ -1217,11 +1219,11 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
     const test = await fixture();
     let setups = 0;
     let factories = 0;
-    const candidate = createReleasedFixedHttpOwner({
-      ...fixedOwnerOptions(test),
+    const candidate = createReleasedRuntimeHttpOwner({
+      ...ownerTestOptions(test),
       onPortOwnershipAcquired: () => {
         setups += 1;
-        return fixedOwnerOptions(test).onPortOwnershipAcquired();
+        return ownerTestOptions(test).onPortOwnershipAcquired();
       },
       applicationFactory: ({ routes }) => { factories += 1; return { routes, close: () => undefined }; },
     });
@@ -1318,11 +1320,11 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
   it("admits new callers while closing a canceled listener that opened late", async () => {
     const test = await fixture();
     let setups = 0;
-    const candidate = createReleasedFixedHttpOwner({
-      ...fixedOwnerOptions(test),
+    const candidate = createReleasedRuntimeHttpOwner({
+      ...ownerTestOptions(test),
       onPortOwnershipAcquired: () => {
         setups += 1;
-        return fixedOwnerOptions(test).onPortOwnershipAcquired();
+        return ownerTestOptions(test).onPortOwnershipAcquired();
       },
       applicationFactory: ({ routes }) => ({
         routes: routes.extend([{
@@ -1475,7 +1477,7 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
     const drain = new Promise<void>(resolve => { releaseDrain = resolve; });
     let shutdown: Promise<RuntimeShutdownOutcome> | undefined;
     let closed = 0;
-    const owner = createReleasedFixedHttpOwner({ ...fixedOwnerOptions(test),
+    const owner = createReleasedRuntimeHttpOwner({ ...ownerTestOptions(test),
       onShutdownRequested: () => { shutdown ??= owner.stop(); },
       applicationFactory: async ({ routes }) => {
         await startup;
@@ -1551,7 +1553,7 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
     });
     servers.push(compatible);
     await listen(compatible);
-    const candidate = createReleasedFixedHttpOwner(fixedOwnerOptions(test));
+    const candidate = createReleasedRuntimeHttpOwner(ownerTestOptions(test));
     owners.push(candidate);
     await expect(candidate.start()).resolves.toBe("deferred");
     retryClock.now = 0;
@@ -1595,7 +1597,7 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
     });
     servers.push(unavailable);
     await listen(unavailable);
-    const candidate = createReleasedFixedHttpOwner(fixedOwnerOptions(test));
+    const candidate = createReleasedRuntimeHttpOwner(ownerTestOptions(test));
     owners.push(candidate);
     retryClock.now = 0;
     vi.spyOn(performance, "now").mockImplementation(() => retryClock.now ?? 0);
@@ -1630,7 +1632,7 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
     });
     servers.push(foreign);
     await listen(foreign);
-    const candidate = createReleasedFixedHttpOwner(fixedOwnerOptions(test));
+    const candidate = createReleasedRuntimeHttpOwner(ownerTestOptions(test));
     owners.push(candidate);
     try {
       await expect(candidate.start()).rejects.toMatchObject({ failure: { error: { code: "port_conflict" } } });
@@ -1641,11 +1643,11 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
 
   it("installs the shared stop promise before synchronous abort listeners can reenter", async () => {
     const test = await fixture();
-    let owner!: FixedHttpOwner;
+    let owner!: RuntimeHttpOwner;
     let reentered: Promise<RuntimeShutdownOutcome> | undefined;
     let closeCalls = 0;
-    owner = createReleasedFixedHttpOwner({
-      ...fixedOwnerOptions(test),
+    owner = createReleasedRuntimeHttpOwner({
+      ...ownerTestOptions(test),
       applicationFactory: ({ routes, signal }) => {
         signal.addEventListener("abort", () => { reentered = owner.stop(); }, { once: true });
         return { routes, close: () => { closeCalls += 1; } };
@@ -1660,10 +1662,10 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
     expect(closeCalls).toBe(1);
   });
 
-  it("requires the exact application-close permit before releasing the fixed port", async () => {
+  it("requires the exact application-close permit before releasing the endpoint", async () => {
     const test = await fixture();
-    const owner = createReleasedFixedHttpOwner({
-      ...fixedOwnerOptions(test),
+    const owner = createReleasedRuntimeHttpOwner({
+      ...ownerTestOptions(test),
     });
     owners.push(owner);
     await owner.start();
@@ -1692,8 +1694,8 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
   it("seals the startup registry when application production completes", async () => {
     const test = await fixture();
     let retainedRegistry!: RuntimeApplicationContext["startupResources"];
-    const owner = createReleasedFixedHttpOwner({
-      ...fixedOwnerOptions(test),
+    const owner = createReleasedRuntimeHttpOwner({
+      ...ownerTestOptions(test),
       applicationFactory: ({ routes, startupResources }) => {
         retainedRegistry = startupResources;
         return { routes, close: () => undefined };
@@ -1709,8 +1711,8 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
   it("rejects an application that leaves startup ownership behind and closes every retained resource", async () => {
     const test = await fixture();
     const events: string[] = [];
-    const owner = createReleasedFixedHttpOwner({
-      ...fixedOwnerOptions(test),
+    const owner = createReleasedRuntimeHttpOwner({
+      ...ownerTestOptions(test),
       applicationFactory: ({ routes, startupResources }) => {
         startupResources.register({ close(): void { events.push("startup:close"); } });
         return { routes, close: () => { events.push("application:close"); } };
@@ -1730,8 +1732,8 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
     const cleanupFailure = new Error("application cleanup failed");
     let applicationCloseCalls = 0;
     let dependencyCloseCalls = 0;
-    const owner = createReleasedFixedHttpOwner({
-      ...fixedOwnerOptions(test),
+    const owner = createReleasedRuntimeHttpOwner({
+      ...ownerTestOptions(test),
       applicationFactory: ({ routes, startupResources }) => {
         startupResources.register({ close: () => { dependencyCloseCalls += 1; } });
         return {
@@ -1743,8 +1745,8 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
         };
       },
     });
-    const peer = createReleasedFixedHttpOwner({
-      ...fixedOwnerOptions(test, peerDatabase),
+    const peer = createReleasedRuntimeHttpOwner({
+      ...ownerTestOptions(test, peerDatabase),
     });
     owners.push(owner, peer);
 
@@ -1772,8 +1774,8 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
   it("does not close the same application twice when a factory registers and returns it", async () => {
     const test = await fixture();
     let closeCalls = 0;
-    const owner = new FixedHttpOwner({
-      ...fixedOwnerOptions(test),
+    const owner = new RuntimeHttpOwner({
+      ...ownerTestOptions(test),
       applicationFactory: ({ routes, startupResources }) => {
         const application = {
           routes,
@@ -1791,11 +1793,11 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
     expect(owner.state).toBe("stopped");
   });
 
-  it("classifies EADDRINUSE only when the fixed-port listen itself fails", async () => {
+  it("classifies EADDRINUSE only when the endpoint listen itself fails", async () => {
     const test = await fixture();
     const applicationFailure = Object.assign(new Error("application startup failed"), { code: "EADDRINUSE" });
-    const owner = createReleasedFixedHttpOwner({
-      ...fixedOwnerOptions(test),
+    const owner = createReleasedRuntimeHttpOwner({
+      ...ownerTestOptions(test),
       applicationFactory: () => { throw applicationFailure; },
     });
     owners.push(owner);
@@ -1822,8 +1824,8 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
     });
     servers.push(foreign);
     await listen(foreign);
-    const candidate = createReleasedFixedHttpOwner({
-      ...fixedOwnerOptions(test),
+    const candidate = createReleasedRuntimeHttpOwner({
+      ...ownerTestOptions(test),
     });
     owners.push(candidate);
     const startOutcome = candidate.start().then((value) => value, (error: unknown) => error);
@@ -1864,11 +1866,11 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
       ]),
       close: () => undefined,
     });
-    const first = createReleasedFixedHttpOwner({
-      ...fixedOwnerOptions(test), applicationFactory,
+    const first = createReleasedRuntimeHttpOwner({
+      ...ownerTestOptions(test), applicationFactory,
     });
-    const second = createReleasedFixedHttpOwner({
-      ...fixedOwnerOptions(test, secondDatabase), applicationFactory,
+    const second = createReleasedRuntimeHttpOwner({
+      ...ownerTestOptions(test, secondDatabase), applicationFactory,
     });
     owners.push(first, second);
     expect(await first.start()).toBe("owner");
@@ -1915,8 +1917,8 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
       }]),
       close: () => undefined,
     });
-    const first = createReleasedFixedHttpOwner({ ...fixedOwnerOptions(test), applicationFactory });
-    const second = createReleasedFixedHttpOwner({ ...fixedOwnerOptions(test, secondDatabase), applicationFactory });
+    const first = createReleasedRuntimeHttpOwner({ ...ownerTestOptions(test), applicationFactory });
+    const second = createReleasedRuntimeHttpOwner({ ...ownerTestOptions(test, secondDatabase), applicationFactory });
     owners.push(first, second);
     expect(await first.start()).toBe("owner");
     expect(await second.start()).toBe("deferred");
@@ -1951,9 +1953,9 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
     const peerDatabase = await ProductDatabase.open(test.paths.database, now);
     databases.push(peerDatabase);
     let executions = 0;
-    const original = createReleasedFixedHttpOwner(fixedOwnerOptions(test));
-    const peer = createReleasedFixedHttpOwner({
-      ...fixedOwnerOptions(test, peerDatabase),
+    const original = createReleasedRuntimeHttpOwner(ownerTestOptions(test));
+    const peer = createReleasedRuntimeHttpOwner({
+      ...ownerTestOptions(test, peerDatabase),
       applicationFactory: ({ routes }) => ({
         routes: routes.extend([{
           method: "GET", pathPattern: ownerOperationPath, mutation: "none", successStatus: 200,
@@ -1968,7 +1970,7 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
     const initialRevision = peerDatabase.ownerStore().readOwner()?.ownerRevision;
     await original.stop();
 
-    // Select the fixed port as the client's source port instead of relying on
+    // Select the endpoint port as the client's source port instead of relying on
     // Linux's ephemeral-port allocator to select it by chance. The kernel,
     // connection admission, reset, bind, authentication and dispatch are real.
     const realConnect = Socket.prototype.connect;
@@ -1985,7 +1987,7 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
         this.once("connect", () => {
           endpoints = [this.localAddress, this.localPort, this.remoteAddress, this.remotePort];
         });
-        return Reflect.apply(realConnect, this, [{ host: fixedHost, port: fixedPort, localPort: fixedPort }]) as Socket;
+        return Reflect.apply(realConnect, this, [{ host: endpoint.host, port: endpoint.port, localPort: endpoint.port }]) as Socket;
       }
       return Reflect.apply(realConnect, this, args) as Socket;
     });
@@ -2012,7 +2014,7 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
           expect(response.response.statusCode).toBe(200);
         } finally { session.close(); }
       }
-      expect(endpoints).toEqual([fixedHost, fixedPort, fixedHost, fixedPort]);
+      expect(endpoints).toEqual([endpoint.host, endpoint.port, endpoint.host, endpoint.port]);
       expect(resetting).toHaveBeenCalledTimes(1);
       expect(selfConnection?.bytesWritten).toBe(0);
       expect(closedBeforeListen).toBe(true);
@@ -2039,9 +2041,9 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
       }]),
       close: () => undefined,
     });
-    const original = createReleasedFixedHttpOwner(fixedOwnerOptions(test));
-    const peer = createReleasedFixedHttpOwner(fixedOwnerOptions(test, peerDatabase));
-    const winner = createReleasedFixedHttpOwner({ ...fixedOwnerOptions(test), applicationFactory });
+    const original = createReleasedRuntimeHttpOwner(ownerTestOptions(test));
+    const peer = createReleasedRuntimeHttpOwner(ownerTestOptions(test, peerDatabase));
+    const winner = createReleasedRuntimeHttpOwner({ ...ownerTestOptions(test), applicationFactory });
     owners.push(original, peer, winner);
     expect(await original.start()).toBe("owner");
     expect(await peer.start()).toBe("deferred");
@@ -2051,7 +2053,7 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
     // Reproduce the recorded EADDRINUSE -> ECONNREFUSED boundary without
     // depending on the operating system's scheduling between bind and listen.
     const listening = vi.spyOn(Server.prototype, "listen").mockImplementationOnce(function (this: Server) {
-      process.nextTick(() => this.emit("error", Object.assign(new Error("Lost fixed bind."), { code: "EADDRINUSE" })));
+      process.nextTick(() => this.emit("error", Object.assign(new Error("Lost endpoint bind."), { code: "EADDRINUSE" })));
       return this;
     });
     const realConnect = Socket.prototype.connect;
@@ -2103,9 +2105,9 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
     databases.push(...peerDatabases);
     let executions = 0;
     let factories = 0;
-    const original = createReleasedFixedHttpOwner(fixedOwnerOptions(test));
-    const peers = peerDatabases.map((database) => createReleasedFixedHttpOwner({
-      ...fixedOwnerOptions(test, database),
+    const original = createReleasedRuntimeHttpOwner(ownerTestOptions(test));
+    const peers = peerDatabases.map((database) => createReleasedRuntimeHttpOwner({
+      ...ownerTestOptions(test, database),
       applicationFactory: ({ routes }) => {
         factories += 1;
         return {
@@ -2123,7 +2125,7 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
     const previous = test.database.ownerStore().readOwner();
     await original.stop();
     const lost = function (this: Server): Server {
-      process.nextTick(() => this.emit("error", Object.assign(new Error("Lost fixed bind."), { code: "EADDRINUSE" })));
+      process.nextTick(() => this.emit("error", Object.assign(new Error("Lost endpoint bind."), { code: "EADDRINUSE" })));
       return this;
     };
     const listening = vi.spyOn(Server.prototype, "listen").mockImplementationOnce(lost).mockImplementationOnce(lost);
@@ -2146,9 +2148,9 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
     const failure = new RuntimeOperationError("internal_error");
     let factoryCalls = 0;
     let resourceCloses = 0;
-    const first = createReleasedFixedHttpOwner(fixedOwnerOptions(test));
-    const second = createReleasedFixedHttpOwner({
-      ...fixedOwnerOptions(test, secondDatabase),
+    const first = createReleasedRuntimeHttpOwner(ownerTestOptions(test));
+    const second = createReleasedRuntimeHttpOwner({
+      ...ownerTestOptions(test, secondDatabase),
       applicationFactory: ({ startupResources }) => {
         factoryCalls += 1;
         startupResources.register({ close: () => { resourceCloses += 1; } });
@@ -2182,8 +2184,8 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
     const timeoutEntered = new Promise<void>((resolveEnter) => { enterTimeout = resolveEnter; });
     let releaseTimeout!: () => void;
     const timeoutRelease = new Promise<void>((resolveRelease) => { releaseTimeout = resolveRelease; });
-    const owner = createReleasedFixedHttpOwner({
-      ...fixedOwnerOptions(test),
+    const owner = createReleasedRuntimeHttpOwner({
+      ...ownerTestOptions(test),
       applicationFactory: ({ routes }) => ({
         routes: routes.extend([
           {
@@ -2311,11 +2313,11 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
       ]),
       close: () => undefined,
     });
-    const first = createReleasedFixedHttpOwner({
-      ...fixedOwnerOptions(test), applicationFactory,
+    const first = createReleasedRuntimeHttpOwner({
+      ...ownerTestOptions(test), applicationFactory,
     });
-    const second = createReleasedFixedHttpOwner({
-      ...fixedOwnerOptions(test, secondDatabase), applicationFactory,
+    const second = createReleasedRuntimeHttpOwner({
+      ...ownerTestOptions(test, secondDatabase), applicationFactory,
     });
     owners.push(first, second);
 
@@ -2342,8 +2344,8 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
       .toBe(responseBoundaryBytes);
     expect(Buffer.byteLength(`${canonicalJsonStringify({ value: oversizedValue })}\n`))
       .toBe(responseBoundaryBytes + 1);
-    const owner = createReleasedFixedHttpOwner({
-      ...fixedOwnerOptions(test),
+    const owner = createReleasedRuntimeHttpOwner({
+      ...ownerTestOptions(test),
       applicationFactory: ({ routes }) => ({
         routes: routes.extend([
           {
@@ -2427,8 +2429,8 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
     });
     servers.push(compatible);
     await listen(compatible);
-    const candidate = createReleasedFixedHttpOwner({
-      ...fixedOwnerOptions(test),
+    const candidate = createReleasedRuntimeHttpOwner({
+      ...ownerTestOptions(test),
     });
     owners.push(candidate);
     expect(await candidate.start()).toBe("deferred");
@@ -2475,8 +2477,8 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
     });
     servers.push(compatible);
     await listen(compatible);
-    const candidate = createReleasedFixedHttpOwner({
-      ...fixedOwnerOptions(test),
+    const candidate = createReleasedRuntimeHttpOwner({
+      ...ownerTestOptions(test),
     });
     owners.push(candidate);
     expect(await candidate.start()).toBe("deferred");
@@ -2555,8 +2557,8 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
     });
     servers.push(original);
     await listen(original);
-    const candidate = createReleasedFixedHttpOwner({
-      ...fixedOwnerOptions(test),
+    const candidate = createReleasedRuntimeHttpOwner({
+      ...ownerTestOptions(test),
     });
     owners.push(candidate);
     expect(await candidate.start()).toBe("deferred");
@@ -2639,8 +2641,8 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
     });
     servers.push(foreign);
     await listen(foreign);
-    const candidate = createReleasedFixedHttpOwner({
-      ...fixedOwnerOptions(test),
+    const candidate = createReleasedRuntimeHttpOwner({
+      ...ownerTestOptions(test),
     });
     owners.push(candidate);
     expect(await candidate.start()).toBe("deferred");
@@ -2782,8 +2784,8 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
       });
       servers.push(foreign);
       await listen(foreign);
-      const candidate = createReleasedFixedHttpOwner({
-        ...fixedOwnerOptions(test),
+      const candidate = createReleasedRuntimeHttpOwner({
+        ...ownerTestOptions(test),
       });
       owners.push(candidate);
       await expect(candidate.start(), testCase.name)
@@ -2845,8 +2847,8 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
     });
     servers.push(foreign);
     await listen(foreign);
-    const candidate = createReleasedFixedHttpOwner({
-      ...fixedOwnerOptions(test),
+    const candidate = createReleasedRuntimeHttpOwner({
+      ...ownerTestOptions(test),
     });
     owners.push(candidate);
     await expect(candidate.start())
@@ -2892,8 +2894,8 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
     });
     servers.push(foreign);
     await listen(foreign);
-    const candidate = createReleasedFixedHttpOwner({
-      ...fixedOwnerOptions(test),
+    const candidate = createReleasedRuntimeHttpOwner({
+      ...ownerTestOptions(test),
     });
     owners.push(candidate);
     expect(await candidate.start()).toBe("deferred");
@@ -2945,8 +2947,8 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
     });
     servers.push(foreign);
     await listen(foreign);
-    const candidate = createReleasedFixedHttpOwner({
-      ...fixedOwnerOptions(test),
+    const candidate = createReleasedRuntimeHttpOwner({
+      ...ownerTestOptions(test),
     });
     owners.push(candidate);
     expect(await candidate.start()).toBe("deferred");
@@ -2999,8 +3001,8 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
     });
     servers.push(foreign);
     await listen(foreign);
-    const candidate = createReleasedFixedHttpOwner({
-      ...fixedOwnerOptions(test),
+    const candidate = createReleasedRuntimeHttpOwner({
+      ...ownerTestOptions(test),
     });
     owners.push(candidate);
     expect(await candidate.start()).toBe("deferred");
@@ -3026,8 +3028,8 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
     let release!: () => void;
     let closes = 0;
     const pending = new Promise<void>((resolvePending) => { release = resolvePending; });
-    const owner = createReleasedFixedHttpOwner({
-      ...fixedOwnerOptions(test),
+    const owner = createReleasedRuntimeHttpOwner({
+      ...ownerTestOptions(test),
       applicationFactory: async (input) => {
         context = input;
         await pending;
@@ -3063,8 +3065,8 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
       readonly routes: RuntimeApplicationContext["routes"];
       close(): void;
     } | undefined;
-    const owner = createReleasedFixedHttpOwner({
-      ...fixedOwnerOptions(test),
+    const owner = createReleasedRuntimeHttpOwner({
+      ...ownerTestOptions(test),
       applicationFactory: async (input) => {
         context = input;
         application = {
@@ -3110,8 +3112,8 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
     let applicationClosed = false;
     let handlerCalls = 0;
     const lifecycleEvents: string[] = [];
-    const owner = createReleasedFixedHttpOwner({
-      ...fixedOwnerOptions(test),
+    const owner = createReleasedRuntimeHttpOwner({
+      ...ownerTestOptions(test),
       applicationFactory: ({ routes }) => ({
         routes: routes.extend([{
           method: "GET",
@@ -3167,8 +3169,8 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
   it("rejects malformed UTF-8 before the handler and derives the connection-attempt status", async () => {
     const test = await fixture();
     let handlerCalls = 0;
-    const owner = createReleasedFixedHttpOwner({
-      ...fixedOwnerOptions(test),
+    const owner = createReleasedRuntimeHttpOwner({
+      ...ownerTestOptions(test),
       applicationFactory: ({ routes }) => ({
         routes: routes.extend([{
           method: "POST",
@@ -3220,8 +3222,8 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
     const test = await fixture();
     const requestBoundaryBytes = 65_536;
     let handlerCalls = 0;
-    const owner = createReleasedFixedHttpOwner({
-      ...fixedOwnerOptions(test),
+    const owner = createReleasedRuntimeHttpOwner({
+      ...ownerTestOptions(test),
       applicationFactory: ({ routes }) => ({
         routes: routes.extend([{
           method: "POST",
@@ -3275,8 +3277,8 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
 
   it("enforces the global envelope and matched-path request class before method errors", async () => {
     const test = await fixture();
-    const owner = createReleasedFixedHttpOwner({
-      ...fixedOwnerOptions(test),
+    const owner = createReleasedRuntimeHttpOwner({
+      ...ownerTestOptions(test),
       applicationFactory: ({ routes }) => ({
         routes: routes.extend([{
           method: "GET",
@@ -3293,9 +3295,23 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
     const authorization = await credentialAuthorization(test.paths.controlCredential);
 
     const invalidHost = await requestJson(
-      "/api/v1/internal/control/example", "POST", { Host: "localhost:46630" },
+      "/api/v1/internal/control/example", "POST", { Host: `localhost:${endpoint.port}` },
     );
     expect(invalidHost).toMatchObject({ status: 400, body: { code: "invalid_host" } });
+    // The owner admits only its composed endpoint, not the production endpoint.
+    const productionHost = await requestJson(
+      "/api/v1/internal/control/example", "POST", { Host: productionRuntimeEndpoint.hostHeader },
+    );
+    expect(productionHost).toMatchObject({ status: 400, body: { code: "invalid_host" } });
+    // A client composed with the same endpoint authenticates to this owner
+    // over a socket to that endpoint.
+    const connection = await openAuthenticatedOwnerChannel({ ownerStore: test.database.ownerStore(),
+      credential: test.credential, configurationMac: test.configurationMac, endpoint });
+    try {
+      expect(connection.ready).toBe(true);
+      expect(connection.channel.endpoint).toBe(endpoint);
+      expect([connection.channel.socket.remoteAddress, connection.channel.socket.remotePort]).toEqual([endpoint.host, endpoint.port]);
+    } finally { await connection.channel.close(); }
     const invalidQuery = await requestJson("/api/v1/internal/control/example?x=1", "GET");
     expect(invalidQuery).toMatchObject({ status: 400, body: { code: "query_not_supported" } });
     const invalidMethodQuery = await requestJson(
@@ -3307,7 +3323,7 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
       body: { code: "query_not_supported" },
     });
     const invalidOrigin = await requestJson(
-      "/api/v1/internal/control/example", "POST", { Origin: "http://127.0.0.1:46630" },
+      "/api/v1/internal/control/example", "POST", { Origin: endpoint.origin },
     );
     expect(invalidOrigin).toMatchObject({ status: 403, body: { code: "invalid_origin" } });
     const unauthorized = await requestJson("/api/v1/internal/control/example", "POST");
@@ -3334,8 +3350,8 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
   it("does not invoke a handler after a request body is abandoned", async () => {
     const test = await fixture();
     let handlerCalls = 0;
-    const owner = createReleasedFixedHttpOwner({
-      ...fixedOwnerOptions(test),
+    const owner = createReleasedRuntimeHttpOwner({
+      ...ownerTestOptions(test),
       applicationFactory: ({ routes }) => ({
         routes: routes.extend([{
           method: "POST",
@@ -3353,14 +3369,14 @@ describe.sequential("fixed-port owner lifecycle and authenticated operations", (
     owners.push(owner);
     await owner.start();
     const authorization = await credentialAuthorization(test.paths.controlCredential);
-    const socket = connectSocket({ host: fixedHost, port: fixedPort });
+    const socket = connectSocket({ host: endpoint.host, port: endpoint.port });
     await new Promise<void>((resolveConnect, reject) => {
       socket.once("connect", resolveConnect);
       socket.once("error", reject);
     });
     socket.write([
       "POST /api/v1/internal/control/examples HTTP/1.1",
-      `Host: ${fixedHostHeader}`,
+      `Host: ${endpoint.hostHeader}`,
       `Authorization: ${authorization}`,
       "Content-Type: application/json",
       "Content-Length: 20",

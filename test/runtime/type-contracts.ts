@@ -38,7 +38,7 @@ import type {
 import type {
   WalletConnectConfiguration,
 } from "../../src/wallet/walletconnect-configuration.js";
-import type { LocalRuntime, WalletSessionSource } from "../../src/runtime/index.js";
+import type { LocalRuntime, RuntimeLocationSource, WalletSessionSource } from "../../src/runtime/index.js";
 import {
   acquireOwnerOnlyStateFileLease,
   type OwnerOnlyStateFileSize,
@@ -178,31 +178,38 @@ type _RuntimeHandleKeys = Assert<Equal<
 >>;
 type _RuntimeOptionKeys = Assert<Equal<
   keyof LocalRuntimeOptions<TestActiveWallet, TestWalletOperations>,
-  "environment" | "now" | "onShutdownRequested" | "robinhoodOfficialAssetSourceClient" |
+  "location" | "environment" | "now" | "onShutdownRequested" | "robinhoodOfficialAssetSourceClient" |
     "contractSourceVerificationFactory" | "ethereumHistoryArchiveFactory" | "walletApplicationFactory" |
     "chainApplicationFactory" | "interfaceApplicationFactory"
 >>;
-type _NoFactoryPrefix = Assert<{} extends LocalRuntimeOptions<TestActiveWallet, TestWalletOperations> ? true : false>;
-type _WalletFactoryPrefix = Assert<{
+type RequiredRuntimeInputs = {
+  location: RuntimeLocationSource;
+  environment: Readonly<Record<string, string | undefined>>;
+};
+// The required composition inputs are part of every prefix case, so each
+// rejection below is attributed to the factory prefix rule alone.
+type _BaseInputRequired = AssertFalse<{} extends LocalRuntimeOptions<TestActiveWallet, TestWalletOperations> ? true : false>;
+type _NoFactoryPrefix = Assert<RequiredRuntimeInputs extends LocalRuntimeOptions<TestActiveWallet, TestWalletOperations> ? true : false>;
+type _WalletFactoryPrefix = Assert<RequiredRuntimeInputs & {
   walletApplicationFactory: TestWalletApplicationFactory;
 } extends LocalRuntimeOptions<TestActiveWallet, TestWalletOperations> ? true : false>;
-type _ChainFactoryPrefix = Assert<{
+type _ChainFactoryPrefix = Assert<RequiredRuntimeInputs & {
   walletApplicationFactory: TestWalletApplicationFactory;
   chainApplicationFactory: TestChainApplicationFactory;
 } extends LocalRuntimeOptions<TestActiveWallet, TestWalletOperations> ? true : false>;
-type _InterfaceFactoryPrefix = Assert<{
+type _InterfaceFactoryPrefix = Assert<RequiredRuntimeInputs & {
   walletApplicationFactory: TestWalletApplicationFactory;
   chainApplicationFactory: TestChainApplicationFactory;
   interfaceApplicationFactory: TestInterfaceApplicationFactory;
 } extends LocalRuntimeOptions<TestActiveWallet, TestWalletOperations> ? true : false>;
-type _ChainWithoutWalletRejected = AssertFalse<{
+type _ChainWithoutWalletRejected = AssertFalse<RequiredRuntimeInputs & {
   chainApplicationFactory: TestChainApplicationFactory;
 } extends LocalRuntimeOptions<TestActiveWallet, TestWalletOperations> ? true : false>;
-type _InterfaceWithoutChainRejected = AssertFalse<{
+type _InterfaceWithoutChainRejected = AssertFalse<RequiredRuntimeInputs & {
   walletApplicationFactory: TestWalletApplicationFactory;
   interfaceApplicationFactory: TestInterfaceApplicationFactory;
 } extends LocalRuntimeOptions<TestActiveWallet, TestWalletOperations> ? true : false>;
-type _MismatchedActiveWalletRejected = AssertFalse<{
+type _MismatchedActiveWalletRejected = AssertFalse<RequiredRuntimeInputs & {
   walletApplicationFactory: TestWalletApplicationFactory;
   chainApplicationFactory: ChainOwnerApplicationFactory<OtherActiveWallet>;
 } extends LocalRuntimeOptions<TestActiveWallet, TestWalletOperations> ? true : false>;
