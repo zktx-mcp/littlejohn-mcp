@@ -341,6 +341,10 @@ Detailed rules are owned by
 [Transaction Policy](https://github.com/zktx-mcp/littlejohn-mcp/blob/main/docs/TRANSACTION_POLICY.md),
 and [Architecture](https://github.com/zktx-mcp/littlejohn-mcp/blob/main/docs/ARCHITECTURE.md).
 
+The Uniswap v4 integration, the difficulties found while building it and
+suggestions for the Uniswap documentation are described in
+[FEEDBACK.md](https://github.com/zktx-mcp/littlejohn-mcp/blob/main/FEEDBACK.md).
+
 Source license: [MIT](https://github.com/zktx-mcp/littlejohn-mcp/blob/main/LICENSE).
 Dependencies retain their separate terms, including the WalletConnect Community
 License, in the distributed
